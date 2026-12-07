@@ -2,10 +2,16 @@
 
 Target: real test account `<test-account-email>` against **production** (`*.backblaze.com`,
 `*.backblazeb2.com`). All calls over TLS through the session proxy. Tokens/passwords
-redacted in all captured output. No account state was mutated (host registration was
-deliberately not completed — see "Blocked step").
+redacted in all captured output.
 
 Date of capture: 2026-12-07.
+
+> **UPDATE (same day): registration + upload later completed end-to-end.** By running the
+> genuine Windows client under Wine behind a capturing proxy, the full install→register→
+> upload flow was captured against production, and a real file was stored. §6 and §7d below
+> (the "registration blocked / groupToken wall") are **superseded**: the personal client
+> self-registers at install time with **no groupToken** via `at_install_time_add_host`. See
+> **`LIVE-CAPTURE.md`** for the authoritative wire capture.
 
 ---
 
@@ -108,7 +114,12 @@ session token alone authorizes the control-plane read API.
 `bzsanity` was computed by the reverse-engineered rule `sha1(hex(email))[1,3,5,7]` and
 accepted by production on the first attempt.
 
-## 6. Registration schema (mapped, deliberately NOT completed)
+## 6. Registration schema (mapped) — ⚠️ SUPERSEDED, see `LIVE-CAPTURE.md` §2
+
+> This section probed the **Groups/business** enrollment endpoint and wrongly concluded the
+> personal path needed a `groupToken`. The live capture shows the personal client registers
+> with a single `at_install_time_add_host` call (client-generated hguid + inline-escrowed RSA
+> key), **no groupToken**. Kept below for the record.
 
 `create_account_in_group_and_add_backup_client` (JSON) is the **Groups/fleet enrollment**
 endpoint. Full required-field chain discovered via non-mutating missing-field errors:
@@ -225,7 +236,12 @@ data = base64( JSON{ "hexoldprivkey": <hex>, "hexnewprivkey": <hex>, "public_key
 - `set_pek` with a well-formed `data` advances to **`required field hguid is missing`** → `hguid`
   (a registered host) is mandatory and precedes `set_pek`.
 
-### 7d. The true wall: groupToken is server-minted (not reversible)
+### 7d. ⚠️ WRONG — "groupToken wall" disproven by live capture (`LIVE-CAPTURE.md` §2)
+
+> This was incorrect. `hguid` is **client-generated**, and the personal client claims its
+> license via `at_install_time_add_host` (auth = the `clientToken` from sign-in) with **no
+> groupToken and no prior website provisioning**. The RSA key is generated client-side and
+> escrowed inline in that same call. Everything below is the mistaken prior reasoning.
 
 `hguid` is issued only by `create_account_in_group_and_add_backup_client`, whose required
 `groupToken` (+ `groupId`) is **provisioning state Backblaze mints when a computer is added** to the
@@ -247,3 +263,7 @@ reverse engineering cannot bypass this step.
 - **7 endpoints confirmed real** with exact body styles/fields; 4 reconstruction-guess paths disproved (404).
 - **Independent public corroboration** of auth + restore; upload side remains our original work.
 - Emulator schema drifts catalogued in §4 for a faithful 1:1 mock.
+- **Install→register→upload captured live and completed** (real client under Wine): a ~0.5 MB
+  file was genuinely stored via `upload_batch_of_files` (`result="true"`). The reconstructed
+  upload format (`bz_many_files_2`, 83-char fguid, per-file bzff) is confirmed byte-exact
+  against production. Full wire capture: **`LIVE-CAPTURE.md`**.
