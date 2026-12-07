@@ -1,0 +1,27 @@
+{
+  "name": "backblaze-backend-emulator",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "1:1 emulator of the Backblaze Personal Backup datacenter API (CA control cluster + B2 storage vault), reconstructed from client v10.0.4.1082. TypeScript, Node 24 (native type stripping).",
+  "main": "src/server.ts",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "smoke": "node scripts/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "morgan": "^1.10.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0",
+    "@types/express": "^4.17.21",
+    "@types/morgan": "^1.9.9"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

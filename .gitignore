@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+# emulator runtime state / stored vault blobs
+backend/data/
+# secrets / keys / local env (none should ever be committed)
+*.pem
+*.key
+*.p12
+.env
+.env.*
+# proprietary Backblaze binaries & installers (never commit)
+*.arm64
+*.dmg
+*.exe
+# capture artifacts
+*.mitm
+mitm*.log
+# OS cruft
+.DS_Store
+# Swift build
+client-swift/.build/

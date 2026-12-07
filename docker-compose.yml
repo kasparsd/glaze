@@ -1,0 +1,58 @@
+# Two-tier Backblaze backend emulator, mirroring the real split:
+#   ca-cluster  → designated-authority control plane (caNNN.backblaze.com)
+#   b2-api      → B2 storage / vault + restore        (apiNNN.backblazeb2.com)
+# Same image, different BZ_TIER. The Swift client points its two base URLs here.
+
+services:
+  ca-cluster:
+    build: ./backend
+    image: backblaze-emulator:latest
+    environment:
+      BZ_TIER: ca
+      PORT: "8080"
+      BZ_DATA_DIR: /data
+      LOG_FORMAT: tiny
+    ports:
+      - "8081:8080"      # http://localhost:8081  == caNNN.backblaze.com
+    volumes:
+      - ca-data:/data
+    restart: unless-stopped
+
+  b2-api:
+    build: ./backend
+    image: backblaze-emulator:latest
+    environment:
+      BZ_TIER: b2
+      PORT: "8080"
+      BZ_DATA_DIR: /data
+      LOG_FORMAT: tiny
+      # B2 validates auth tokens against the CA identity authority (service DNS).
+      BZ_CA_INTROSPECT_URL: http://ca-cluster:8080
+    ports:
+      - "8082:8080"      # http://localhost:8082  == apiNNN.backblazeb2.com
+    volumes:
+      - b2-data:/data
+    restart: unless-stopped
+    depends_on:
+      ca-cluster:
+        condition: service_healthy
+
+  # Optional convenience: one process serving every endpoint (BZ_TIER=all).
+  # `docker compose --profile dev up all-in-one`
+  all-in-one:
+    build: ./backend
+    image: backblaze-emulator:latest
+    profiles: ["dev"]
+    environment:
+      BZ_TIER: all
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    volumes:
+      - all-data:/data
+    restart: unless-stopped
+
+volumes:
+  ca-data:
+  b2-data:
+  all-data:
