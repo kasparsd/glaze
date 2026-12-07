@@ -50,7 +50,31 @@ src/watch.ts        fs.watch (recursive) event-driven change detection
 src/proxy.ts        installs an undici proxy dispatcher so fetch honors HTTPS_PROXY
 src/cli.ts          CLI (signin/backup/watch/status/restore)
 src/validate.ts     the protocol validation suite (npm run validate[:prod])
+src/production.ts    REAL captured production flow (see ../../LIVE-CAPTURE.md)
+src/prod-flow.ts     demo/driver for the production flow (npm run prod-flow)
 ```
+
+## Production flow (real, captured)
+
+`src/production.ts` implements the genuine wire flow captured from the real client
+(`../../LIVE-CAPTURE.md`), matching production hosts, headers, auth and encodings:
+
+```
+signIn (b2_create_session → b2_present_credentials: password → sms/totp)
+  → atInstallTimeAddHost   (client-generated hguid + inline-escrowed RSA key → license; NO groupToken)
+  → syncHostInfo           (→ bzUploadUrl, bzAuthToken, bzCvt)
+  → getB1UploadUrls        (→ rotating pod targets)
+  → uploadBatchOfFiles     (POST pod/api/upload_batch_of_files, bz_many_files_2 batch → result="true")
+```
+
+```bash
+npm run prod-flow                 # dry run: verify encoders (hguid/nqhostHex/fguid/batch) — no network
+BZ_LIVE=1 BZ_EMAIL=… BZ_PASSWORD=… npm run prod-flow   # live: sign in + register + open session
+```
+
+The only piece not yet byte-exact is the **per-record** framing inside a `bz_many_files_2`
+batch (the ASCII-hex record header seen in the capture); `buildBzMany2Batch` writes the
+confirmed outer framing (magic + `<83-char fguid><record>`) and documents the rest.
 
 ## Design (same as Swift client, see ../client-swift/README.md)
 Event-driven (fs.watch, no periodic full scans), dirty-gated

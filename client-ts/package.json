@@ -10,6 +10,7 @@
   "scripts": {
     "validate": "node src/validate.ts",
     "validate:prod": "BZ_PROD=1 node src/validate.ts",
+    "prod-flow": "node src/prod-flow.ts",
     "cli": "node src/cli.ts",
     "typecheck": "tsc --noEmit"
   },

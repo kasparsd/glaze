@@ -79,3 +79,24 @@ export function decodeBzcomb(buf: Buffer): { count: number; entries: BzcombEntry
 export function makeFguid(hostHex40: string, fileSha1Hex40: string): string {
   return ('f' + hostHex40 + fileSha1Hex40 + '00').slice(0, FGUID_LEN).padEnd(FGUID_LEN, '0');
 }
+
+/**
+ * Production fguid (83 chars), confirmed against the live capture (LIVE-CAPTURE.md §4):
+ *   <ver>_h<hguid:24hex>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster:3>_v<vault:7>_t<target:4>
+ * e.g. 4_h11d4…0212_f0000000000000000_d20261207_m225836_c000_v0001418_t0012
+ */
+export function makeProdFguid(opts: {
+  ver?: number; hguid: string; fileId: number | bigint; when?: Date;
+  cluster: string; vault: string; target: string;
+}): string {
+  const d = opts.when ?? new Date();
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}`;
+  const hms = `${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}${p2(d.getUTCSeconds())}`;
+  const fileId = BigInt(opts.fileId).toString(16).padStart(16, '0');
+  const fguid =
+    `${opts.ver ?? 4}_h${opts.hguid}_f${fileId}_d${ymd}_m${hms}` +
+    `_c${opts.cluster.padStart(3, '0')}_v${opts.vault.padStart(7, '0')}_t${opts.target.padStart(4, '0')}`;
+  if (fguid.length !== FGUID_LEN) throw new Error(`prod fguid wrong length ${fguid.length}: ${fguid}`);
+  return fguid;
+}
