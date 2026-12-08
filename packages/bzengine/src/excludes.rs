@@ -6,19 +6,69 @@ use crate::error::Result;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::Path;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rule {
     Contains(String),
     EndsWith(String),
     Extension(String),
+    /// Compound rule matching Backblaze's `bzexcluderules_*.xml` schema: every `Some` clause must
+    /// match simultaneously (and `does_not_contain`, when set, must NOT match).
+    Compound {
+        starts_with: Option<String>,
+        contains_1: Option<String>,
+        contains_2: Option<String>,
+        does_not_contain: Option<String>,
+        ends_with: Option<String>,
+        has_file_extension: Option<String>,
+    },
 }
 
 impl Rule {
-    fn matches(&self, norm: &str) -> bool {
+    fn matches(&self, norm: &str, is_dir: bool) -> bool {
         match self {
             Rule::Contains(s) => norm.contains(s.as_str()),
             Rule::EndsWith(s) => norm.ends_with(s.as_str()),
             Rule::Extension(x) => norm.rsplit_once('.').is_some_and(|(_, e)| e == x),
+            Rule::Compound {
+                starts_with,
+                contains_1,
+                contains_2,
+                does_not_contain,
+                ends_with,
+                has_file_extension,
+            } => {
+                // Never prune a whole directory when a file-level or negative clause could pass
+                // on descendants inside it.
+                if is_dir
+                    && (does_not_contain.is_some()
+                        || ends_with.is_some()
+                        || has_file_extension.is_some())
+                {
+                    return false;
+                }
+                let trimmed = norm.trim_start_matches('/');
+                // `map_or(true, …)` instead of `is_none_or` (stabilized in Rust 1.82; the
+                // workspace MSRV is 1.80).
+                starts_with.as_ref().map_or(true, |s| {
+                    norm.starts_with(s.as_str()) || trimmed.starts_with(s.as_str())
+                }) && contains_1
+                    .as_ref()
+                    .map_or(true, |c| norm.contains(c.as_str()))
+                    && contains_2
+                        .as_ref()
+                        .map_or(true, |c| norm.contains(c.as_str()))
+                    && does_not_contain
+                        .as_ref()
+                        .map_or(true, |d| !norm.contains(d.as_str()))
+                    && ends_with
+                        .as_ref()
+                        .map_or(true, |e| norm.ends_with(e.as_str()))
+                    && has_file_extension.as_ref().map_or(true, |x| {
+                        norm.trim_end_matches('/')
+                            .rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext == x)
+                    })
+            }
         }
     }
 }
@@ -115,7 +165,7 @@ impl Excludes {
         self.prefixes.iter().any(|p| {
             norm.starts_with(p.as_str())
                 && (norm.len() == p.len() || p.ends_with('/') || norm.as_bytes()[p.len()] == b'/')
-        }) || self.rules.iter().any(|r| r.matches(&norm))
+        }) || self.rules.iter().any(|r| r.matches(&norm, is_dir))
             || self.globs.is_match(norm.trim_end_matches('/'))
     }
 }
@@ -153,5 +203,37 @@ mod tests {
         );
         assert!(!f("/home/u/docs/report.pdf"));
         assert!(!f("/home/u/notes.tmpl"));
+    }
+
+    #[test]
+    fn compound_rule_supports_multi_clause_and_does_not_contain() {
+        let rule = Rule::Compound {
+            starts_with: Some("users/".into()),
+            contains_1: Some("/appdata/".into()),
+            contains_2: Some("/cache/".into()),
+            does_not_contain: Some("/keep/".into()),
+            ends_with: None,
+            has_file_extension: Some("dat".into()),
+        };
+        let ex = Excludes::new(vec![rule], &[], &[]).unwrap();
+        assert!(ex.is_excluded(
+            Path::new("/Users/alice/AppData/Local/Cache/state.dat"),
+            false
+        ));
+        assert!(
+            !ex.is_excluded(
+                Path::new("/Users/alice/AppData/Local/Cache/keep/state.dat"),
+                false
+            ),
+            "does_not_contain prevents exclusion"
+        );
+        assert!(
+            !ex.is_excluded(Path::new("/Users/alice/AppData/Local/Cache"), true),
+            "directory is not pruned when does_not_contain or extension is present"
+        );
+        assert!(!ex.is_excluded(
+            Path::new("/Users/alice/AppData/Local/Cache/state.txt"),
+            false
+        ));
     }
 }

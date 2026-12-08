@@ -14,6 +14,7 @@
 //!
 //! The engine never talks to the network: the caller (bzclient) uploads each sealed batch.
 
+use crate::drives::DriveCache;
 use crate::error::{Error, Result};
 use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
 use bzkit::crypto;
@@ -25,6 +26,7 @@ use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
 pub struct UploadOptions {
@@ -129,11 +131,43 @@ fn preview_format(index: &Index, opts: &UploadOptions, native: bool) -> Result<P
 }
 
 fn pending_files(index: &Index, native: bool) -> Result<Vec<(String, Stat)>> {
-    if native {
-        index.pending_backblaze()
+    let mut raw = if native {
+        index.pending_backblaze()?
     } else {
-        index.pending()
+        index.pending()?
+    };
+    if raw.len() <= 1 {
+        return Ok(raw);
     }
+    // Sort smallest-first, breaking ties by path.
+    raw.sort_by(|(pa, sa), (pb, sb)| sa.size.cmp(&sb.size).then_with(|| pa.cmp(pb)));
+
+    // Follow bztransmit's queue discipline (docs/protocol/spec.md §4): promote the smallest
+    // pending file from each distinct drive so every attached volume immediately records backup
+    // activity, then keep the remaining files in (size ASC, path ASC) order. Every pass always
+    // starts files at byte 0 with fresh fileIds, so there is no mid-file resumption to schedule.
+    let mut drives = DriveCache::default();
+    let mut seen_drives = HashSet::new();
+
+    let mut drive_leads = Vec::new();
+    let mut rest = Vec::new();
+
+    for (path, stat) in raw {
+        let drive_id = drives
+            .drive_of(Path::new(&path))
+            .map(|d| d.id)
+            .unwrap_or_default();
+        if seen_drives.insert(drive_id) {
+            drive_leads.push((path, stat));
+        } else {
+            rest.push((path, stat));
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(drive_leads.len() + rest.len());
+    ordered.extend(drive_leads);
+    ordered.extend(rest);
+    Ok(ordered)
 }
 
 fn plan_batches(sizes: &[u64], opts: &UploadOptions, native: bool) -> Result<Vec<BatchPlan>> {
