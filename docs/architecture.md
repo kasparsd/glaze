@@ -17,7 +17,7 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 
 | Package | Path | Language | Purpose |
 |---|---|---|---|
-| `@glaze/protocol-ts` | `packages/protocol-ts` | TypeScript | **canonical** codec + validator |
+| `@glaze/protocol-ts` | `packages/protocol-ts` | TypeScript | **canonical** codec + validator + TS client |
 | `bzkit` | `packages/bzkit` | Rust | protocol codec, crypto, HTTP client |
 | `bzengine` | `packages/bzengine` | Rust | **the engine**: index, scan, upload/restore, recovery, catalog, profiles, native watcher |
 | `BackblazeKit` | `packages/BackblazeKit` | Swift | protocol library for Apple apps; engine via Rust bindings ([one-engine.md](approach/one-engine.md)) |

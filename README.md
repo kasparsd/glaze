@@ -20,7 +20,7 @@ glaze/
 │   ├── bzclient/          Rust — cross-platform CLI (Windows/macOS/Linux)
 │   └── mocks/             Svelte + Vite — interactive UI mocks (macOS, Windows, Linux, iOS)
 ├── packages/
-│   ├── protocol-ts/       TypeScript — CANONICAL codec + validator
+│   ├── protocol-ts/       TypeScript — CANONICAL codec + validator + TS client
 │   ├── bzkit/             Rust — protocol codec, crypto, HTTP client
 │   ├── bzengine/          Rust — THE engine: index, scan, upload/restore, recovery, watcher
 │   └── BackblazeKit/      Swift — protocol library for Apple apps (engine via Rust)

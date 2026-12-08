@@ -6,7 +6,7 @@ conformance vectors. They no longer re-implement engine behaviour.
 
 ## Why
 
-The engine was implemented three times: the TS reference engine, Rust, and Swift
+The engine was implemented three times: the TS client, Rust, and Swift
 (`BackblazeKit` engine plus `bzclient-swift`). Every feature (prefixes, recovery, drives,
 health) would have been paid for three times. Conformance vectors only catch codec drift.
 Behaviour drift (excludes, the dirty gate, retry, catalog publication) went unchecked, and it
@@ -21,7 +21,7 @@ only client the end-to-end suite exercises.
 | | Owns | Retired |
 |---|---|---|
 | **Rust** (`bzkit`, `bzengine`, `apps/bzclient`) | the engine: index, scan, upload pipeline, restore, recovery, catalog, health, profile layout and flows (`bzengine::profile`) | — |
-| **TypeScript** (`protocol-ts`, `apps/emulator`) | the canonical codec, conformance vector generation, protocol validation tools, the server | reference engine, CLI and watcher (`src/{cli,engine,index-store,watch}.ts`) |
+| **TypeScript** (`protocol-ts`, `apps/emulator`) | the canonical codec, conformance vector generation, protocol validation tools, the TS client (`bzclient-ts`, kept as an independent protocol client) and the server | — |
 | **Swift** (`BackblazeKit`) | codec, crypto and API client, checked against the vectors | `apps/bzclient-swift`, and the engine copies (`Engine/`, `Index/`, `Scan/`, `Watch/`, `Auth/`) |
 
 ## How Apple apps get the engine
