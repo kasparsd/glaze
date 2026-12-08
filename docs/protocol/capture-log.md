@@ -740,6 +740,28 @@ web session, and the sign-in page returned a Cloudflare challenge from the test
 network. The native session handoff, restore creation, and vault response remain
 unverified.
 
+**Update 2026-12-08 (live, Restore app 10.0.4.1082, new account, app tracing): the SSO-wall hypothesis
+above is wrong for `list_b1_computers`.** Captured from the app's own trace log (`bzrestore.cfg` →
+`05:tracing`), values redacted:
+
+- Login: `b2_create_session` → `b2_present_credentials` (password) → `isAuthenticated:true` with a
+  `clientToken` (`ct_1_…`) on an account without 2FA. The present-credentials request asks
+  `infoRequested: ["accountProfile","legacyTreeRestore","b2Profile","marketing"]` (the earlier note
+  listed only `accountProfile`). The SMS step sends
+  `{"credentials":{"credentialsType":"sms","code":"…","enableTrustedClient":false}}`; a wrong code
+  returns `credentialProblem:{credentialProblemType:"sms",reason:"incorrect"}`.
+- The account's cluster picks the hosts: `apiNNN.backblazeb2.com` and `caNNN.secure.backblaze.com`
+  (this account `003`, the earlier one `000`).
+- **`api2/list_b1_computers` is a bearer call, not a web-session call:**
+  `POST https://ca003.secure.backblaze.com/api2/list_b1_computers?cluster_num=003&bz_device_id=restoreclient&bz_user_id=<id>`,
+  body `{}`, headers `Authorization: 5_003-<session authToken>` and `Account-Id: <accountId>`. No cookies.
+  Response `200`, `[]` for an account with no backed-up computer. The earlier `empty_input` and
+  `timeout` replies came from a request missing these headers or this host form, not from a missing
+  `JSESSIONID`/`bz_sso`.
+- Still open: whether `user_b1_build_file_tree`, `candidate_list_status`, `download_b1_files_from_vault`
+  take the same header pair (expected from the shared base class, unverified), and what the vault
+  response contains. Needs an account with a backup (see [capture-plan.md](capture-plan.md)).
+
 ### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
 
 Setting up a **new/replacement** computer offers to *inherit* an existing host's backup — the
