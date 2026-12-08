@@ -8,32 +8,31 @@ public struct MenuActions {
     public var restoreFile: () -> Void
     public var openLogs: () -> Void
     public var openPrivacySettings: () -> Void
-    public var copySigninCommand: () -> Void
+    public var openSetup: () -> Void
+    public var startService: () -> Void
     public var quit: () -> Void
 
     public init(backUpNow: @escaping () -> Void, togglePause: @escaping () -> Void,
                 restoreFile: @escaping () -> Void, openLogs: @escaping () -> Void,
                 openPrivacySettings: @escaping () -> Void = {},
-                copySigninCommand: @escaping () -> Void, quit: @escaping () -> Void) {
+                openSetup: @escaping () -> Void, startService: @escaping () -> Void = {}, quit: @escaping () -> Void) {
         self.backUpNow = backUpNow; self.togglePause = togglePause; self.restoreFile = restoreFile
-        self.openLogs = openLogs; self.openPrivacySettings = openPrivacySettings; self.copySigninCommand = copySigninCommand; self.quit = quit
+        self.openLogs = openLogs; self.openPrivacySettings = openPrivacySettings; self.openSetup = openSetup; self.startService = startService; self.quit = quit
     }
 
     public static let none = MenuActions(backUpNow: {}, togglePause: {}, restoreFile: {},
-                                         openLogs: {}, openPrivacySettings: {}, copySigninCommand: {}, quit: {})
+                                         openLogs: {}, openPrivacySettings: {}, openSetup: {}, quit: {})
 
     @MainActor
-    public static func live(store: StatusStore) -> MenuActions {
+    public static func live(store: StatusStore, openSetup: @escaping () -> Void = {}) -> MenuActions {
         MenuActions(
             backUpNow: { Task { await store.backUpNow() } },
             togglePause: { Task { await store.togglePause() } },
             restoreFile: { restoreFlow(store: store) },
             openLogs: { openLogs(dataDirectory: store.dataDirectory) },
             openPrivacySettings: { NSWorkspace.shared.open(Strings.privacySettingsURL) },
-            copySigninCommand: {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(Strings.signinCommand, forType: .string)
-            },
+            openSetup: openSetup,
+            startService: { Task { await store.startService() } },
             quit: { NSApp.terminate(nil) })
     }
 

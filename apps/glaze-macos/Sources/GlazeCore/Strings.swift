@@ -9,8 +9,62 @@ public enum Strings {
     public static let backblazeStillProtects = "Backblaze app still protects this Mac"
     public static let serviceCommand = "bzclient service install"
 
-    public static func plural(_ n: Int, _ one: String, _ many: String) -> String {
-        "\(n) \(n == 1 ? one : many)"
+    /// Locale for numbers; the user's own, except in snapshots, which pin it so images are reproducible.
+    public static var displayLocale: Locale = .current
+
+    /// 30345 -> "30,345" (the locale's grouping).
+    public static func count(_ n: Int, locale: Locale = Strings.displayLocale) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = locale
+        return f.string(from: NSNumber(value: n)) ?? String(n)
+    }
+
+    public static func plural(_ n: Int, _ one: String, _ many: String, locale: Locale = Strings.displayLocale) -> String {
+        "\(count(n, locale: locale)) \(n == 1 ? one : many)"
+    }
+
+    // MARK: Setup
+
+    public static let backblazeChoiceTitle = "Backblaze (experimental — runs alongside the Backblaze app)"
+    public static let glazeChoiceTitle = "My Glaze server"
+    public static let recoveryKeyExplanation = "Keep this somewhere safe, like a password manager. With your sign-in, it restores your files on a new Mac."
+    public static let setupDoneTitle = "Glaze is backing up in the background."
+    public static let setupDoneDetailGlaze = "You can close this window. Glaze lives in your menu bar and tells you if anything needs attention."
+    public static let setupDoneDetailBackblaze = "Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work."
+
+    public static func setupDoneDetail(backblaze: Bool) -> String {
+        backblaze ? setupDoneDetailBackblaze : setupDoneDetailGlaze
+    }
+
+    public static func challengePrompt(_ type: String) -> String {
+        switch type {
+        case "password": return "Enter your password"
+        case "totp": return "Enter the 6-digit code from your authenticator app"
+        case "sms": return "We texted you a code"
+        case "email": return "We emailed you a code"
+        default: return "Enter your verification code"
+        }
+    }
+
+    /// Strips the engine's prefix noise from error text, e.g. "credential problem: bad_password".
+    public static func friendlySigninError(_ message: String) -> String {
+        let m = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if m.hasSuffix("bad_password") { return "That password didn't work. Please try again." }
+        return m.isEmpty ? "Sign-in failed" : m
+    }
+
+    /// "ABCD-EFGH-IJKL-MNOP-QRST-UVWX" -> rows of groups for display.
+    public static func recoveryKeyRows(_ key: String, perRow: Int? = nil) -> [[String]] {
+        var groups = key.split(separator: "-").map(String.init)
+        if groups.count == 1, let g = groups.first, g.count > 4 {
+            groups = stride(from: 0, to: g.count, by: 4).map {
+                String(g[g.index(g.startIndex, offsetBy: $0)..<g.index(g.startIndex, offsetBy: min($0 + 4, g.count))])
+            }
+        }
+        // Balanced rows: 6 groups read as 3 + 3, not 4 + 2.
+        let n = perRow ?? (groups.count <= 6 ? 3 : 4)
+        return stride(from: 0, to: groups.count, by: n).map { Array(groups[$0..<min($0 + n, groups.count)]) }
     }
 
     /// "just now", "5 minutes ago", "yesterday", "3 days ago"...
@@ -48,7 +102,7 @@ public extension OverallState {
         case .needsFullDiskAccess: return "Glaze needs Full Disk Access"
         case .needsAttention: return "Needs attention"
         case .notSetUp: return "Glaze isn't set up yet"
-        case .daemonStopped: return "Backups aren't running"
+        case .daemonStopped: return "Glaze backups are stopped"
         }
     }
 
@@ -63,7 +117,7 @@ public extension OverallState {
         case .needsFullDiskAccess: return "Some of your files can't be read yet"
         case .needsAttention(let reason): return reason
         case .notSetUp: return "Sign in to start your first backup"
-        case .daemonStopped: return "The background service has stopped"
+        case .daemonStopped: return "Backups are not running."
         }
     }
 

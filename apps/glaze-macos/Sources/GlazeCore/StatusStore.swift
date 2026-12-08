@@ -56,6 +56,9 @@ public final class StatusStore: ObservableObject {
         }
     }
 
+    /// Start Glaze Backups needs only the engine, not a running daemon.
+    public var canStartService: Bool { (runner != nil || isFixture) && !isWorking }
+
     public func start() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
@@ -92,6 +95,9 @@ public final class StatusStore: ObservableObject {
     }
 
     // MARK: Actions
+
+    /// `bzclient service install` with the bundled binary: (re)starts the background daemon.
+    public func startService() async { await perform(["service", "install"], success: "Backups started") }
 
     public func backUpNow() async { await perform(["backup", "--all"], success: "Backup finished") }
 

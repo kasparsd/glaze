@@ -52,7 +52,12 @@ public struct MenuView: View {
     }
 
     @ViewBuilder private var primaryButton: some View {
-        if store.overall == .needsFullDiskAccess {
+        if store.overall == .notSetUp {
+            PrimaryButton(title: "Set Up Glaze…", symbol: "person.crop.circle.badge.plus", enabled: true, action: actions.openSetup)
+        } else if store.overall == .daemonStopped {
+            PrimaryButton(title: store.isWorking ? "Starting…" : "Start Glaze Backups", symbol: "play.fill",
+                          enabled: store.canStartService, action: actions.startService)
+        } else if store.overall == .needsFullDiskAccess {
             PrimaryButton(title: "Open Privacy Settings…", symbol: "lock.shield.fill", enabled: true, action: actions.openPrivacySettings)
         } else if store.isPaused {
             PrimaryButton(title: "Resume Backups", symbol: "play.fill", enabled: store.canAct, action: actions.togglePause)
@@ -65,18 +70,14 @@ public struct MenuView: View {
     private var firstRunHint: AnyView? {
         switch store.overall {
         case .notSetUp:
-            return AnyView(HintBox(title: "Set up your first backup",
-                                   text: "Open Terminal and run this command, then follow the steps:",
-                                   command: Strings.signinCommand, copy: actions.copySigninCommand))
+            return nil
         case .needsFullDiskAccess:
             return AnyView(Text(Strings.fullDiskAccessHint)
                 .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading))
         case .daemonStopped:
-            return AnyView(HintBox(title: "Start the background service",
-                                   text: "Open Terminal and run:",
-                                   command: Strings.serviceCommand, copy: nil))
+            return nil
         default:
             return nil
         }
