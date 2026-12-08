@@ -24,19 +24,12 @@
   import { providePlatform } from '../model/platform';
   import { status } from '../model/status';
   import { isPage, type PageId, type PaneId, type Target } from '../screens/settings/panes';
-  import StatusMenu from '../screens/StatusMenu.svelte';
-  import AppContent from '../screens/app/AppContent.svelte';
-  import AppWindowPlaceholder from '../shells/AppWindowPlaceholder.svelte';
-  import SettingsContent from '../screens/settings/SettingsContent.svelte';
   import IosApp from '../screens/ios/IosApp.svelte';
   import IosWidgetHome from '../screens/ios/IosWidgetHome.svelte';
   import Phone from '../shells/ios/Phone.svelte';
-  import MacDesktop from '../shells/macos/MacDesktop.svelte';
-  import MacSettingsWindow from '../shells/macos/MacSettingsWindow.svelte';
-  import WinDesktop from '../shells/windows/WinDesktop.svelte';
-  import WinSettingsWindow from '../shells/windows/WinSettingsWindow.svelte';
-  import GnomeDesktop from '../shells/linux/GnomeDesktop.svelte';
-  import AdwSettingsWindow from '../shells/linux/AdwSettingsWindow.svelte';
+  import MacSurfaces from '../shells/macos/MacSurfaces.svelte';
+  import WinSurfaces from '../shells/windows/WinSurfaces.svelte';
+  import LinuxSurfaces from '../shells/linux/LinuxSurfaces.svelte';
 
   let { platform, surface, dark = false, page, onpage, pane, onpane, onsurface }: {
     platform: Platform; surface: Surface; dark?: boolean; page: PageId; onpage: (p: PageId) => void; pane: PaneId;
@@ -46,12 +39,9 @@
   // svelte-ignore state_referenced_locally
   providePlatform(platform);
 
-  let trayOpen = $state(true);
   const s = $derived(status(platform));
-  const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
-  const windows = { macos: MacSettingsWindow, windows: WinSettingsWindow, linux: AdwSettingsWindow };
-  const Desktop = $derived(platform === 'ios' ? null : desktops[platform]);
-  const Win = $derived(platform === 'ios' ? null : windows[platform]);
+  const surfaces = { macos: MacSurfaces, windows: WinSurfaces, linux: LinuxSurfaces };
+  const Surfaces = $derived(platform === 'ios' ? null : surfaces[platform]);
 
   /** Pages open the app window, panes open Settings. */
   function open(t: Target) {
@@ -65,29 +55,11 @@
     <Phone light={surface === 'menubar'}>
       {#if surface === 'menubar'}<IosWidgetHome onopen={() => onsurface?.('settings')} />{:else}<IosApp />{/if}
     </Phone>
-  {:else if Desktop && Win}
-    {#if surface === 'menubar'}
-      <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-        {#snippet popover()}<StatusMenu onopen={open} />{/snippet}
-      </Desktop>
-    {:else if surface === 'app'}
-      <!-- Platform agents: replace AppWindowPlaceholder per platform here. -->
-      <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <AppWindowPlaceholder {page} {onpage} onopen={open} />
-      </Desktop>
-    {:else if surface === 'setup'}
-      <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <div class="setup">Setup flow</div>
-      </Desktop>
-    {:else}
-      <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <Win {pane} {onpane}><SettingsContent {pane} onopen={open} /></Win>
-      </Desktop>
-    {/if}
+  {:else if Surfaces}
+    <Surfaces {surface} status={s} {page} {onpage} {pane} {onpane} {onsurface} {open} />
   {/if}
 </div>
 
 <style>
   .mock { width: 100%; height: 100%; }
-  .setup { padding: 40px 60px; border-radius: 12px; background: var(--bg-window); color: var(--text); box-shadow: var(--shadow-pop); }
 </style>
