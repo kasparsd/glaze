@@ -1,5 +1,5 @@
 // livestore.ts — durable state for the LIVE protocol surface (the flow real clients speak:
-// b2_create_session → present_credentials → at_install_time_add_host → sync_host_info →
+// (sign-in state lives in src/auth) at_install_time_add_host → sync_host_info →
 // get_b1_upload_urls → upload_batch_of_files). Kept apart from the legacy stand-in store so the
 // stand-in surface can be deleted without touching this.
 //
@@ -15,9 +15,6 @@ const DATA_DIR = process.env.BZ_DATA_DIR || '/data';
 const DB_FILE = path.join(DATA_DIR, 'live.json');
 const VAULT_DIR = path.join(DATA_DIR, 'live-vault');
 
-export interface User { email: string; accountId: string; salt: string; passwordHash: string; createdAt: number }
-export type Stage = 'password' | 'totp' | 'done';
-export interface Session { token: string; email: string; accountId: string | null; stage: Stage; createdAt: number }
 export interface LiveHost {
   hguid: string; accountId: string; nqhost: string; license: string;
   /** PKCS#1 PEM escrowed inline at registration, exactly as the protocol sends it. */
@@ -27,15 +24,13 @@ export interface WriteToken { token: string; hguid: string; accountId: string; c
 export interface ChunkRecord { hguid: string; fileId: string; size: number; sha1: string; batchFguid: string; storedAt: number }
 
 interface DB {
-  users: Record<string, User>;              // by email
-  sessions: Record<string, Session>;        // by token
   hosts: Record<string, LiveHost>;          // by hguid
   writeTokens: Record<string, WriteToken>;  // by token
   chunks: Record<string, ChunkRecord>;      // by `${hguid}:${fileId}`
   cvtVersion: number;
 }
 
-const empty = (): DB => ({ users: {}, sessions: {}, hosts: {}, writeTokens: {}, chunks: {}, cvtVersion: 1 });
+const empty = (): DB => ({ hosts: {}, writeTokens: {}, chunks: {}, cvtVersion: 1 });
 let db: DB = empty();
 
 export function init(): void {
@@ -53,37 +48,6 @@ function persist(): void {
 }
 
 const rand = (n: number): string => crypto.randomBytes(n).toString('hex');
-const hashPassword = (password: string, salt: string): string =>
-  crypto.scryptSync(password, salt, 32).toString('hex');
-
-// ---- users / sessions ----
-
-export function user(email: string): User | null { return db.users[email.toLowerCase()] ?? null; }
-
-export function createUser(email: string, password: string): User {
-  const salt = rand(16);
-  const u: User = { email: email.toLowerCase(), accountId: rand(6), salt, passwordHash: hashPassword(password, salt), createdAt: Date.now() };
-  db.users[u.email] = u;
-  persist();
-  return u;
-}
-
-export function checkPassword(u: User, password: string): boolean {
-  const want = Buffer.from(u.passwordHash, 'hex');
-  const got = Buffer.from(hashPassword(password, u.salt), 'hex');
-  return want.length === got.length && crypto.timingSafeEqual(want, got);
-}
-
-export function createSession(email: string): Session {
-  const s: Session = { token: 'sess_' + rand(24), email: email.toLowerCase(), accountId: null, stage: 'password', createdAt: Date.now() };
-  db.sessions[s.token] = s;
-  persist();
-  return s;
-}
-export function session(token: string | undefined): Session | null { return (token && db.sessions[token]) || null; }
-export function advanceSession(s: Session, stage: Stage, accountId: string | null): void {
-  s.stage = stage; s.accountId = accountId; persist();
-}
 
 // ---- hosts ----
 
@@ -143,10 +107,9 @@ export function chunksForHost(hguid: string): ChunkRecord[] {
   return Object.values(db.chunks).filter(c => c.hguid === hguid);
 }
 
-/** Debug view without secrets (no password hashes, tokens or escrowed keys). */
+/** Debug view without secrets (no tokens or escrowed keys; accounts are in auth/store.ts). */
 export function snapshot(): unknown {
   return {
-    users: Object.values(db.users).map(u => ({ email: u.email, accountId: u.accountId })),
     hosts: Object.values(db.hosts).map(h => ({ hguid: h.hguid, accountId: h.accountId, lastSync: h.lastSync })),
     chunks: Object.values(db.chunks),
   };

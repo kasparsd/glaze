@@ -25,6 +25,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run verify:protocol
       - run: npm run conformance
+      - name: Emulator sign-in modes (owner, replica)
+        run: npm run test -w @glaze/emulator
       - name: Emulator smoke (all-in-one tier)
         working-directory: apps/emulator
         env:

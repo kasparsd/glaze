@@ -12,12 +12,17 @@ import storage from './routes/storage.ts';
 import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
 import live from './routes/live.ts';
+import * as authStore from './auth/store.ts';
+import { config as authConfig } from './auth/router.ts';
+import * as owner from './auth/owner.ts';
 
 const TIER = process.env.BZ_TIER || 'all';
 const PORT = Number(process.env.PORT || 8080);
 
 store.init();
 livestore.init();
+// Owner mode, first start without a configured password: generate one (shown once, below).
+const generatedOwnerPassword = TIER === 'all' && authConfig.mode === 'owner' ? owner.bootstrap(authConfig) : null;
 const app = express();
 app.disable('x-powered-by');
 app.use(morgan(process.env.LOG_FORMAT || 'tiny'));
@@ -46,7 +51,11 @@ app.get('/', (_req: Request, res: Response) => res.json({
   service: 'backblaze-backend-emulator', tier: TIER, version: '10.0.4.1082',
   note: 'Reconstructed 1:1 API. Not affiliated with Backblaze.'
 }));
-app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot() }));
+// Debug state lists accounts, hosts and chunks (and the legacy store's tokens): never on by
+// default, since a self-hosted server may face the internet. BZ_DEBUG=1 for tests and dev.
+if (process.env.BZ_DEBUG === '1') {
+  app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot(), auth: authStore.snapshot() }));
+}
 
 // The live flow mints write tokens on the control plane and checks them at the pod, so it needs
 // both planes' state: it runs in the all-in-one tier (the split tiers serve the legacy surface).
@@ -58,5 +67,6 @@ app.use((req: Request, res: Response) =>
   res.status(404).json({ result: 'fail', reason: 'no such endpoint', path: req.path, tier: TIER }));
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[bz-emulator] tier=${TIER} listening on :${PORT}`);
+  console.log(`[bz-emulator] tier=${TIER} auth=${authConfig.mode} listening on :${PORT}`);
+  if (generatedOwnerPassword) console.log(owner.banner(generatedOwnerPassword, process.env.BZ_PUBLIC_URL || `http://localhost:${PORT}`));
 });

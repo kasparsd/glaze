@@ -42,6 +42,11 @@ From the production capture (`docs/protocol/capture-log.md` §1, `api-verificati
 - **Brute-force limit:** 5 wrong answers in one session invalidate it (401 on the next call).
   10 wrong passwords for one account within 15 minutes lock password sign-in for 15 minutes,
   answered as `credentialProblem:{type:"locked"}`.
+- In owner mode the password-lockout counter is a single key, so anyone who can reach the
+  server can lock **new** sign-ins for 15 minutes at a time. Registered hosts keep backing up
+  (refreshing a write token needs no sign-in), so this is a nuisance, not an outage. Keep the
+  server behind TLS and, ideally, a VPN or allow-list.
+- `/debug/state` exists only with `BZ_DEBUG=1`.
 - Secrets are stored as scrypt hashes with a per-user salt and compared in constant time.
   Neither TOTP secrets nor password hashes ever appear in `/debug/state` or logs.
 
@@ -82,6 +87,8 @@ From the production capture (`docs/protocol/capture-log.md` §1, `api-verificati
 - `authSetting` reports `"none"`, `"totp"` or `"smsSevenDays"` (production's value for SMS).
 
 ## Admin CLI (`npm run admin -w @glaze/emulator -- <command>`)
+
+In Docker: `docker compose exec glaze node scripts/admin.ts <command>`.
 
 Operates directly on `$BZ_DATA_DIR` (run it with the server stopped or not; state writes are
 atomic and the server re-reads auth state on each sign-in).

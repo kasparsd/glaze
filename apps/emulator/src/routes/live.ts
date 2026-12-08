@@ -11,9 +11,8 @@
 //
 // Uploads are decoded with the canonical codec (packages/protocol-ts), never a stand-in.
 //
-// Accounts: with BZ_OPEN_SIGNUP (default on) the first sign-in for an email creates the account
-// with that password; later sign-ins must match it. BZ_TOTP_CODE, when set, adds a second
-// "totp" challenge that must be answered with that code (exercises the challenge loop).
+// Sign-in (create_session / present_credentials) lives in src/auth; modes and rules are in
+// docs/approach/self-hosting-auth.md.
 
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -22,19 +21,11 @@ import {
   decodeBzmany2, decodeBzffChunk, verifyBzffTrailer, BZFF_PAYLOAD_TERMINATOR,
 } from '@glaze/protocol-ts/src/bzmany2.ts';
 import * as live from '../lib/livestore.ts';
+import authRouter from '../auth/router.ts';
+import { accountForInstall, accountForSync } from '../auth/sessions.ts';
+import { b2Error, publicUrl } from '../lib/http.ts';
 
 const r: Router = Router();
-const OPEN_SIGNUP = process.env.BZ_OPEN_SIGNUP !== '0';
-const TOTP_CODE = process.env.BZ_TOTP_CODE || '';
-
-/** The URL clients should use to reach this server (override behind a reverse proxy). */
-function publicUrl(req: Request): string {
-  return (process.env.BZ_PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
-}
-
-function b2Error(res: Response, status: number, code: string, message: string): void {
-  res.status(status).json({ status, code, message });
-}
 
 function xmlAttr(v: string): string {
   return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -46,70 +37,22 @@ function xmlResponse(res: Response, status: number, attrs: Record<string, string
   res.status(status).type('text/xml').send(`<?xml version="1.0" encoding="UTF-8" ?><content><response ${a}/></content>`);
 }
 
-// ---------------------------------------------------------------------------
 // 1–2. auth
-// ---------------------------------------------------------------------------
-
-r.post('/b2api/v1/b2_create_session', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { identity?: { email?: string }; clientInfo?: unknown };
-  const email = b.identity?.email;
-  if (typeof email !== 'string' || !email.includes('@') || !b.clientInfo) {
-    return b2Error(res, 400, 'bad_request', 'identity.email and clientInfo are required');
-  }
-  const s = live.createSession(email);
-  res.json({ authToken: s.token, apiUrl: publicUrl(req), challenge: 'password', isAuthenticated: false });
-});
-
-r.post('/b2api/v1/b2_present_credentials', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { authToken?: string; credentials?: { credentialsType?: string; password?: string; code?: string } };
-  const s = live.session(b.authToken);
-  if (!s) return b2Error(res, 401, 'bad_auth_token', 'unknown session');
-  const c = b.credentials ?? {};
-  const authenticated = (accountId: string) => {
-    live.advanceSession(s, 'done', accountId);
-    res.json({
-      authToken: s.token, apiUrl: publicUrl(req), isAuthenticated: true, clientToken: 'ct_' + s.token.slice(5, 21),
-      info: { accountProfile: { accountId, clusterNum: '000' } },
-    });
-  };
-
-  if (s.stage === 'password') {
-    if (c.credentialsType !== 'password' || typeof c.password !== 'string' || !c.password) {
-      return b2Error(res, 400, 'bad_request', 'expected password credentials');
-    }
-    let u = live.user(s.email);
-    if (!u) {
-      if (!OPEN_SIGNUP) return res.json({ credentialProblem: 'unknown_account' });
-      u = live.createUser(s.email, c.password);
-    } else if (!live.checkPassword(u, c.password)) {
-      return res.json({ credentialProblem: 'bad_password' });
-    }
-    if (TOTP_CODE) {
-      live.advanceSession(s, 'totp', u.accountId);
-      return res.json({ authToken: s.token, challenge: { challengeType: 'totp' }, isAuthenticated: false });
-    }
-    return authenticated(u.accountId);
-  }
-  if (s.stage === 'totp') {
-    if (c.code !== TOTP_CODE) return res.json({ credentialProblem: 'bad_code' });
-    return authenticated(s.accountId!);
-  }
-  return authenticated(s.accountId!);
-});
+r.use(authRouter);
 
 // ---------------------------------------------------------------------------
 // 3. registration
 // ---------------------------------------------------------------------------
 
 r.post('/api2/at_install_time_add_host', (req: Request, res: Response) => {
-  const s = live.session(req.get('authorization'));
-  if (!s || s.stage !== 'done' || !s.accountId) return b2Error(res, 401, 'unauthorized', 'sign in first');
+  const sessionAccount = accountForInstall(req.get('authorization'));
+  if (!sessionAccount) return b2Error(res, 401, 'unauthorized', 'sign in first');
   let j: Record<string, unknown>;
   try { j = JSON.parse(typeof req.body === 'string' ? req.body : '') as Record<string, unknown>; }
   catch { return b2Error(res, 400, 'bad_request', 'body must be JSON'); }
 
   const { accountId, hguid, nqhostHex, privateKey, version } = j as Record<string, string | undefined>;
-  if (accountId !== s.accountId) return b2Error(res, 403, 'unauthorized', 'accountId does not match the session');
+  if (accountId !== sessionAccount) return b2Error(res, 403, 'unauthorized', 'accountId does not match the session');
   if (!hguid || !/^[0-9a-f]{24}$/.test(hguid)) return b2Error(res, 400, 'bad_request', 'hguid must be 24 lowercase hex');
   if (!privateKey?.startsWith('-----BEGIN RSA PRIVATE KEY-----')) return b2Error(res, 400, 'bad_request', 'privateKey must be PKCS#1 PEM');
   if ('groupToken' in j) return b2Error(res, 400, 'bad_request', 'groupToken is not used by personal backup');
@@ -148,10 +91,10 @@ r.post('/api/sync_host_info', (req: Request, res: Response, next: NextFunction) 
   if (!ct.startsWith('multipart/form-data')) return next(); // legacy stand-in surface
   const f = Buffer.isBuffer(req.body) ? multipartFields(req.body, ct) : null;
   if (!f) return xmlResponse(res, 400, { result: 'false', reason: 'bad_request' });
-  const s = live.session(req.get('authorization'));
-  if (!s || s.stage !== 'done') return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+  const account = accountForSync(req.get('authorization'));
+  if (!account) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
   const h = f.hguid ? live.host(f.hguid) : null;
-  if (!h || h.accountId !== s.accountId) return xmlResponse(res, 403, { result: 'false', reason: 'unknown_host' });
+  if (!h || h.accountId !== account) return xmlResponse(res, 403, { result: 'false', reason: 'unknown_host' });
   if (f.bzchk !== '1234') return xmlResponse(res, 400, { result: 'false', reason: 'bad_bzchk' });
 
   live.touchHost(h.hguid);

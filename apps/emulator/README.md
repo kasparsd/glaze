@@ -12,7 +12,7 @@ client and verified against production. That makes it a server you can run yours
 
 | Step | Endpoint |
 |---|---|
-| auth | `POST /b2api/v1/b2_create_session` → `b2_present_credentials` (password, then optional TOTP) |
+| auth | `POST /b2api/v1/b2_create_session` → `b2_present_credentials` (password, then TOTP or SMS if the account has one) |
 | register | `POST /api2/at_install_time_add_host` (client hguid + inline PKCS#1 key) |
 | session | `POST /api/sync_host_info` (multipart) → `bz_auth_token`, `bz_upload_url`, `bz_cvt` |
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
@@ -26,9 +26,14 @@ client and verified against production. That makes it a server you can run yours
 - **Tenancy.** Hosts belong to one account; a write token is bound to one host; chunks are
   stored per `(hguid, fileId)` under `$BZ_DATA_DIR/live-vault/`. A token can only read or write
   its own host's chunks. State is in `$BZ_DATA_DIR/live.json`, written atomically.
-- **Accounts.** `BZ_OPEN_SIGNUP` (default on): the first sign-in for an email creates the
-  account with that password (scrypt-hashed). Set `BZ_OPEN_SIGNUP=0` to refuse unknown emails.
-  `BZ_TOTP_CODE=<code>` adds a TOTP challenge answered with that fixed code (dev/testing).
+- **Accounts.** `BZ_AUTH_MODE=owner` (default): one account, the owner. Set
+  `BZ_OWNER_PASSWORD` (or `_FILE`), or let the first start generate one and print it once.
+  `BZ_OWNER_TOTP_SECRET` adds a real TOTP challenge; `BZ_OWNER_EMAIL` restricts the email.
+  `BZ_AUTH_MODE=replica`: many users provisioned with `npm run admin -w @glaze/emulator -- users add …`
+  (second factor none, TOTP or simulated SMS; `BZ_OPEN_SIGNUP=1` lets unknown emails sign up,
+  off by default). Passwords are scrypt-hashed; wrong answers are rate limited. Sign-in state is
+  `$BZ_DATA_DIR/auth.json`. Full spec: [docs/approach/self-hosting-auth.md](../../docs/approach/self-hosting-auth.md).
+  `npm test -w @glaze/emulator` checks it over HTTP.
 - **`BZ_PUBLIC_URL`**: the URL handed to clients (set it behind a reverse proxy).
 - **Why `get_chunk` exists.** Backblaze restores by decrypting server-side into a zip. That
   can't work for data sealed with the client's own key, so a glaze server returns a chunk's exact

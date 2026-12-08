@@ -1,7 +1,7 @@
 // End-to-end: the real Rust client against our own server (apps/emulator), real wire format
 // both ways. Nothing here talks to Backblaze. This is the definition of "works":
 //
-//   signin (password + TOTP challenge loop) → backup → restore (byte-compare) → change → backup
+//   signin (password + real RFC 6238 TOTP challenge loop) → backup → restore (byte-compare) → change → backup
 //   → restore new version → second prefix on the same account → isolation + refusal checks
 //   → server restart (durability) → restore again.
 //
@@ -18,7 +18,34 @@ import crypto from 'node:crypto';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BIN = process.env.BZCLIENT_BIN
   || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'bzclient.exe' : 'bzclient');
-const TOTP = '135790';
+const OWNER_PASSWORD = 'pw-1';
+const OWNER_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'; // base32
+
+// RFC 6238 (HMAC-SHA1, 6 digits, 30 s). The server refuses a step it has already accepted, so
+// each signin takes a code for a later step than the last one used: the current step, or the next
+// one (inside the server's ±1 window) — waiting for the clock only if neither is free.
+function b32decode(s: string): Buffer {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, v = 0;
+  const out: number[] = [];
+  for (const ch of s) { v = (v << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { out.push((v >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+function totpAt(step: number): string {
+  const ctr = Buffer.alloc(8);
+  ctr.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', b32decode(OWNER_TOTP_SECRET)).update(ctr).digest();
+  const o = h[h.length - 1]! & 15;
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+let lastStep = 0;
+async function nextTotp(): Promise<string> {
+  const now = () => Math.floor(Date.now() / 30_000);
+  const step = Math.max(now(), lastStep + 1);
+  while (step > now() + 1) await new Promise((r) => setTimeout(r, 500));
+  lastStep = step;
+  return totpAt(step);
+}
 
 if (!fs.existsSync(BIN)) {
   console.error(`bzclient not found at ${BIN} — run \`cargo build -p bzclient\` first`);
@@ -51,7 +78,7 @@ let server: ChildProcess | null = null;
 async function startServer(): Promise<void> {
   server = spawn(process.execPath, ['src/server.ts'], {
     cwd: path.join(ROOT, 'apps', 'emulator'),
-    env: { ...process.env, BZ_TIER: 'all', PORT: String(port), BZ_DATA_DIR: dataDir, BZ_TOTP_CODE: TOTP, LOG_FORMAT: 'tiny' },
+    env: { ...process.env, BZ_TIER: 'all', BZ_DEBUG: '1', PORT: String(port), BZ_DATA_DIR: dataDir, BZ_AUTH_MODE: 'owner', BZ_OWNER_PASSWORD: OWNER_PASSWORD, BZ_OWNER_TOTP_SECRET: OWNER_TOTP_SECRET, LOG_FORMAT: 'tiny' },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   for (let i = 0; i < 100; i++) {
@@ -103,7 +130,7 @@ try {
   let r = bz(['signin', '--email', 'e2e@example.test']);
   check(!r.ok && r.out.includes('no destination'), 'signin without --server asks for a destination', r.out);
 
-  r = bz(['signin', '--server', URL_, '--email', 'e2e@example.test', '--host', 'e2e-box'], { BZ_PASSWORD: 'pw-1', BZ_CODE: TOTP });
+  r = bz(['signin', '--server', URL_, '--email', 'e2e@example.test', '--host', 'e2e-box'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
   check(r.ok && r.out.includes(`registered with ${URL_}`), 'signin: password + TOTP challenge loop, host registered', r.out);
 
   // --- backup + restore -----------------------------------------------------
@@ -126,9 +153,9 @@ try {
   check(r.ok && sameBytes(v2, path.join(tree, 'note.txt')), 'restore returns the new version', r.out);
 
   // --- a second prefix on the same account (destination recorded per prefix) --
-  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'wrong', BZ_CODE: TOTP });
-  check(!r.ok && r.out.includes('bad_password'), 'wrong password is refused', r.out);
-  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'pw-1', BZ_CODE: TOTP });
+  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'wrong', BZ_CODE: '000000' });
+  check(!r.ok && /credential problem: .*"type":"bad_password"/.test(r.out), 'wrong password is refused', r.out);
+  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
   check(r.ok, 'second prefix registers its own host', r.out);
   r = bz(['--prefix', 'photos', 'backup', photos]);
   check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'second prefix backs up', r.out);
