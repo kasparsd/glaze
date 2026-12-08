@@ -47,3 +47,11 @@ body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-se
 .status p { margin: 6px 0 0; font-size: 12.5px; }
 .status .tag { margin-left: 0; }
 .tabs .tag { margin-left: 8px; }
+
+/* Showcase: the main surfaces of each desktop platform together on one desktop. */
+.showcase { display: grid; gap: 28px; padding: 14px 20px 40px; width: 100%; box-sizing: border-box; max-width: 1640px; margin: 0 auto; }
+.show { margin: 0; display: grid; gap: 8px; }
+.show figcaption { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.show figcaption strong { font-size: 15px; }
+.show .what { opacity: .7; }
+.show-stage { width: 100%; border-radius: 10px; overflow: hidden; }

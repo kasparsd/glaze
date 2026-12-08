@@ -1,0 +1,67 @@
+<script lang="ts" module>
+  /** Natural pixel size of a showcase desktop: room for the menu and two windows side by side. */
+  export const showcaseSize = { w: 1600, h: 1000 };
+</script>
+
+<script lang="ts">
+  /**
+   * The most important surfaces of one desktop platform on a single desktop: the menu bar
+   * (or tray) menu open, the app window and the Settings window. Built from the same shells
+   * and screens as Mock.svelte, only arranged together. macOS shows its Restore Files window
+   * as the app window; Windows and Linux have only the Settings window.
+   */
+  import { providePlatform } from '../model/platform';
+  import { status } from '../model/status';
+  import type { PaneId } from '../screens/settings/panes';
+  import type { Platform } from '../model/types';
+  import StatusMenu from '../screens/StatusMenu.svelte';
+  import SettingsContent from '../screens/settings/SettingsContent.svelte';
+  import RestoreBrowser from '../screens/RestoreBrowser.svelte';
+  import MacDesktop from '../shells/macos/MacDesktop.svelte';
+  import MacSettingsWindow from '../shells/macos/MacSettingsWindow.svelte';
+  import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
+  import WinDesktop from '../shells/windows/WinDesktop.svelte';
+  import WinSettingsWindow from '../shells/windows/WinSettingsWindow.svelte';
+  import GnomeDesktop from '../shells/linux/GnomeDesktop.svelte';
+  import AdwSettingsWindow from '../shells/linux/AdwSettingsWindow.svelte';
+
+  let { platform, dark = false }: { platform: Exclude<Platform, 'ios'>; dark?: boolean } = $props();
+
+  // svelte-ignore state_referenced_locally
+  providePlatform(platform);
+
+  let pane = $state<PaneId>('general');
+  let trayOpen = $state(true);
+  const s = $derived(status(platform));
+  const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
+  const windows = { macos: MacSettingsWindow, windows: WinSettingsWindow, linux: AdwSettingsWindow };
+  const Desktop = $derived(desktops[platform]);
+  const Win = $derived(windows[platform]);
+  const onpane = (p: PaneId) => (pane = p);
+</script>
+
+<div class="p-root p-{platform} mock" class:dark>
+  <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
+    {#snippet popover()}<StatusMenu onsetup={() => onpane('account')} onrestore={() => {}} />{/snippet}
+    <div class="layout {platform}">
+      <div class="settings"><Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win></div>
+      {#if platform === 'macos'}
+        <div class="app">
+          <MacRestoreWindow onclose={() => {}}>{#snippet children({ sidebar })}<RestoreBrowser {sidebar} />{/snippet}</MacRestoreWindow>
+        </div>
+      {/if}
+    </div>
+  </Desktop>
+</div>
+
+<style>
+  .mock { width: 100%; height: 100%; }
+  .layout { position: relative; width: 100%; height: 100%; }
+  .layout > div { position: absolute; }
+  /* macOS: Settings behind on the left, Restore Files in front on the right, menu open top right. */
+  .macos .settings { left: 60px; top: 40px; }
+  .macos .app { left: 500px; top: 400px; }
+  /* Windows: flyout bottom right above the tray; Linux: popover top right under the indicator. */
+  .windows .settings { left: 110px; top: 110px; }
+  .linux .settings { left: 110px; top: 150px; }
+</style>
