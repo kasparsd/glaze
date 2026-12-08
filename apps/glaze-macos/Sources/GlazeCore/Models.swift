@@ -55,10 +55,34 @@ public struct HealthProblem: Codable, Equatable {
         self.condition = condition; self.detail = detail
     }
 
-    /// `pending` only says files are waiting; it is progress, not a problem.
-    public var isProblem: Bool { condition != "pending" }
+    public enum Kind: Equatable {
+        /// Files are waiting: progress, not a problem.
+        case progress
+        /// True but not actionable (`unverified`).
+        case informational
+        /// The backup isn't registered yet.
+        case notSetUp
+        /// Needs the user's attention.
+        case problem
+    }
+
+    /// Every condition in bzengine's HEALTH_CONDITIONS, classified; unknown future ones are problems.
+    public var kind: Kind {
+        switch condition {
+        case "pending": return .progress
+        case "unverified": return .informational
+        // The engine reports `catalog` only when publication is overdue.
+        case "unregistered": return .notSetUp
+        // stale, rejected, unreadable (Full Disk Access), drives, recovery, and anything unknown.
+        default: return .problem
+        }
+    }
+
+    public var isProblem: Bool { kind == .problem }
 
     public var text: String {
+        if condition == "recovery" { return "Recovery key not set up" }
+        if condition == "catalog", (detail ?? "").isEmpty { return "Recovery catalog not published" }
         if let d = detail, !d.isEmpty { return d }
         return condition.replacingOccurrences(of: "_", with: " ")
     }
@@ -108,7 +132,7 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
         health = try c.decodeIfPresent([HealthProblem].self, forKey: .health) ?? []
     }
 
-    public var isRegistered: Bool { registered != false }
+    public var isRegistered: Bool { registered != false && !health.contains { $0.kind == .notSetUp } }
     public var isBackblaze: Bool { destination == "backblaze" }
     public var lastBackupDate: Date? { lastBackupAt.map { Date(timeIntervalSince1970: $0) } }
     /// Files Glaze can't read: macOS needs Full Disk Access granted.

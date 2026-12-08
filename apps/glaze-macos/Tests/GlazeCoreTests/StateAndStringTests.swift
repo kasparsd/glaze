@@ -42,6 +42,40 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(OverallState.derive(report: nil, fetchError: "boom"), .needsAttention("boom"))
     }
 
+    func testBackblazeWithOnlyUnverifiedIsUploaded() {
+        let b = BackupStatus(name: "a", destination: "backblaze", lastBackupAt: ago(60), health: [
+            HealthProblem(condition: "unverified", detail: "Backblaze destination: restore is unverified")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .uploadedToBackblaze(lastUploadAt: Date(timeIntervalSince1970: ago(60))))
+    }
+
+    func testCatalogIsAProblem() {
+        let b = BackupStatus(name: "a", lastBackupAt: ago(60),
+                             health: [HealthProblem(condition: "catalog", detail: "recovery catalog publication pending for 1h")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("recovery catalog publication pending for 1h"))
+        let bare = BackupStatus(name: "a", lastBackupAt: ago(60), health: [HealthProblem(condition: "catalog")])
+        XCTAssertEqual(OverallState.derive(report: report([bare])), .needsAttention("Recovery catalog not published"))
+    }
+
+    func testStaleIsAProblem() {
+        let b = BackupStatus(name: "a", health: [HealthProblem(condition: "stale", detail: "last backup 2d0h ago >24h")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("last backup 2d0h ago >24h"))
+    }
+
+    func testRecoveryHasASpecificMessage() {
+        let b = BackupStatus(name: "a", health: [HealthProblem(condition: "recovery", detail: "recovery key not set up (data key escrowed with server)")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("Recovery key not set up"))
+    }
+
+    func testUnknownConditionIsAProblemWithItsDetail() {
+        let b = BackupStatus(name: "a", health: [HealthProblem(condition: "future_thing", detail: "something new broke")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("something new broke"))
+    }
+
+    func testUnregisteredConditionIsNotSetUp() {
+        let b = BackupStatus(name: "a", registered: nil, health: [HealthProblem(condition: "unregistered", detail: "host not registered")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .notSetUp)
+    }
+
     func testNotSetUp() {
         XCTAssertEqual(OverallState.derive(report: nil), .notSetUp)
         XCTAssertEqual(OverallState.derive(report: report([])), .notSetUp)

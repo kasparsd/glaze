@@ -39,4 +39,41 @@ final class RealContractTests: XCTestCase {
         XCTAssertTrue(report.backups.filter(\.isRegistered).isEmpty)
         XCTAssertEqual(OverallState.derive(report: report), .notSetUp)
     }
+
+    func run(_ bin: URL, _ args: [String]) throws -> (status: Int32, out: Data, err: String) {
+        let p = Process()
+        p.executableURL = bin
+        p.arguments = args
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+        try p.run()
+        let o = out.fileHandleForReading.readDataToEndOfFile()
+        let e = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, o, String(decoding: e, as: UTF8.self))
+    }
+
+    /// A scanned but never registered backup reports `unregistered` and `stale`: the app says "not set up".
+    func testUnregisteredBackupWithRealConditionsIsNotSetUp() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["GLAZE_BZCLIENT"] != nil, "GLAZE_BZCLIENT is set")
+        let bin = try XCTUnwrap(realBinary(), "no target/debug/bzclient")
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("glaze-real-\(UUID().uuidString)")
+        let data = root.appendingPathComponent("data"), src = root.appendingPathComponent("src")
+        try fm.createDirectory(at: data, withIntermediateDirectories: true)
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        try "hello".write(to: src.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: root) }
+
+        let scan = try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path])
+        XCTAssertEqual(scan.status, 0, scan.err)
+        let status = try run(bin, ["--data", data.path, "status", "--all", "--json"])
+        XCTAssertEqual(status.status, 0, status.err)
+
+        let report = try StatusReport.decode(status.out)
+        let conditions = Set(report.backups.flatMap(\.health).map(\.condition))
+        XCTAssertTrue(conditions.contains("unregistered"), "got \(conditions)")
+        XCTAssertTrue(conditions.contains("stale"), "got \(conditions)")
+        XCTAssertEqual(OverallState.derive(report: report), .notSetUp)
+    }
 }

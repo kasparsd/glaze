@@ -80,9 +80,23 @@ export type FutureKind = 'seeding' | 'offline';
 /** Everything a surface can show. */
 export type Health = OverallKind | FutureKind;
 
-/** `pending` only says files are waiting: progress, not a problem. */
-const isProblem = (h: HealthItem) => h.condition !== 'pending';
-const problemText = (h: HealthItem) => (h.detail ? h.detail : h.condition.replaceAll('_', ' '));
+/** Mirrors HealthProblem.kind in Models.swift: every HEALTH_CONDITIONS entry is classified. */
+type ConditionKind = 'progress' | 'informational' | 'not-set-up' | 'problem';
+function conditionKind(h: HealthItem): ConditionKind {
+  switch (h.condition) {
+    case 'pending': return 'progress';
+    case 'unverified': return 'informational';
+    // The engine reports `catalog` only when publication is overdue.
+    case 'unregistered': return 'not-set-up';
+    default: return 'problem'; // stale, rejected, unreadable, drives, recovery, and unknown ones
+  }
+}
+const isProblem = (h: HealthItem) => conditionKind(h) === 'problem';
+const problemText = (h: HealthItem) =>
+  h.condition === 'recovery' ? 'Recovery key not set up'
+  : h.condition === 'catalog' && !h.detail ? 'Recovery catalog not published'
+  : h.detail ? h.detail : h.condition.replaceAll('_', ' ');
+const isRegistered = (b: BackupStatus) => b.registered && !b.health.some((h) => conditionKind(h) === 'not-set-up');
 const problems = (b: BackupStatus) => b.health.filter(isProblem);
 
 /** Files Glaze can't read: macOS needs Full Disk Access granted. */
@@ -97,7 +111,7 @@ function hasPermissionProblem(b: BackupStatus) {
 export function deriveOverall(report: StatusReport | null, fetchError: string | null = null): Overall {
   if (fetchError) return { kind: 'needs-attention', reason: fetchError };
   if (!report) return { kind: 'not-set-up' };
-  const active = report.backups.filter((b) => b.registered);
+  const active = report.backups.filter(isRegistered);
   if (!active.length) return { kind: 'not-set-up' };
 
   const d = report.daemon;
@@ -349,6 +363,7 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
     case 'backblaze':
       return wrap({}, [backup({
         destination: 'backblaze', recovery: 'unsupported', server: null, files: 98_000, uploaded: 98_000, last_backup_at: ago(1500),
+        health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified' }],
       })]);
   }
 }

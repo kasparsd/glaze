@@ -28,7 +28,8 @@ let fixtures: [(String, StatusReport?, String?)] = [
                               HealthProblem(condition: "pending", detail: "45 files waiting")])]), nil),
     ("backblaze-alongside", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", destination: "backblaze", recovery: "unsupported",
-                     sources: home, files: 98000, uploaded: 98000, lastBackupAt: at(1500))]), nil),
+                     sources: home, files: 98000, uploaded: 98000, lastBackupAt: at(1500),
+                     health: [HealthProblem(condition: "unverified", detail: "Backblaze destination: restore is unverified")])]), nil),
     ("full-disk-access", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 90000, pending: 30345,
                      lastBackupAt: at(3600),
