@@ -1,124 +1,156 @@
 <script lang="ts">
   /**
-   * The menu bar / tray / indicator panel. Its job, in order:
-   *  1. Answer "am I protected?" in one glance.
-   *  2. Offer the one action that state calls for.
-   *  3. Get out of the way: everything else lives in Settings.
+   * The menu bar / tray panel. It mirrors the implemented macOS menu
+   * (apps/glaze-macos/Sources/GlazeUI/MenuView.swift) section by section:
+   *
+   *   status header (shape, headline, one-line detail)
+   *   one row per backup (name, last upload, files waiting, problems, Backblaze note)
+   *   hint (Full Disk Access only)
+   *   the one primary action the state calls for
+   *   Back Up Now (Full Disk Access only), Pause Backups (hidden while paused)
+   *   Restore a File…, Open Logs…
+   *   Quit
+   *
+   * Windows and Linux reuse it with their own button wording; the set never differs.
+   * The CPU sparkline, progress bar, Settings… and Open Glaze that earlier mocks had
+   * are not in the app: they are Future and live in the Settings mock only.
    */
-  import { Button, Icon, ProgressBar, Sparkline, StatusMark } from '../ui';
+  import { Icon } from '../ui';
   import { store } from '../model/store.svelte';
   import { status } from '../model/status';
-  import { homePath, terms, usePlatform } from '../model/platform';
-  import * as f from '../model/format';
-  import { HOUR } from '../model/fixtures';
+  import { menuLabels, thisComputer, usePlatform } from '../model/platform';
+  import {
+    backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint,
+  } from '../model/contract';
 
-  let { onopen }: { onopen?: (pane: string) => void } = $props();
+  let { onsetup, onprivacy }: { onsetup?: () => void; onprivacy?: () => void } = $props();
 
   const p = usePlatform();
-  const t = terms[p];
+  const L = menuLabels(p);
   const s = $derived(status(p));
-  const issues = $derived(store.issuesOn(p));
-  const run = $derived(store.engine.run);
-  const cpu = $derived(store.engine.cpu.at(-1) ?? 0);
+  const kind = $derived(s.health);
+  const backups = $derived(store.report.backups.filter((b) => b.registered));
+  const nowMs = $derived(store.now.getTime());
+  const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
+  const quitKey = p === 'macos' ? '⌘Q' : p === 'linux' ? 'Ctrl+Q' : '';
+
+  function privacy() {
+    // The app opens System Settings; the mock can only say so.
+    store.message = { text: 'Opens System Settings › Privacy & Security › Full Disk Access', isError: false };
+    onprivacy?.();
+  }
 </script>
 
 <div class="menu">
   <header class="tone-{s.tone}">
-    <StatusMark status={s} size={p === 'windows' ? 44 : 38} />
+    <Icon name={s.icon} size={30} />
     <div class="head">
       <strong>{s.headline}</strong>
       <span>{s.detail}</span>
     </div>
   </header>
 
-  {#if run && store.engine.phase === 'uploading'}
-    <div class="run">
-      <ProgressBar value={s.progress} />
-      <div class="meta">
-        <span class="file" title={homePath(p, run.current)}>{run.current.at(-1)}</span>
-        <span>{f.rate(run.rate)}</span>
-      </div>
-    </div>
-  {/if}
-
-  {#if issues.length}
-    <ul class="issues">
-      {#each issues.slice(0, 2) as i (i.id)}
-        <li class="tone-{i.severity === 'error' ? 'error' : 'warn'}">
-          <Icon name={i.severity === 'error' ? 'alert-circle' : 'alert-triangle'} size={14} />
-          <span>{i.title}</span>
-        </li>
+  {#if backups.length}
+    <hr class="div" />
+    <div class="backups">
+      {#each backups as b (b.name)}
+        <div class="backup">
+          <div class="name">
+            <strong>{name(b.name)}</strong>
+            {#if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
+          </div>
+          <span class="line">{backupDetailLine(b, nowMs)}</span>
+          {#each backupProblems(b) as t (t)}
+            <span class="note"><Icon name="alert-triangle" size={11} class="warn" />{t}</span>
+          {/each}
+          {#if b.destination === 'backblaze'}
+            <span class="note quiet"><Icon name="info" size={11} />{backblazeNote}</span>
+          {/if}
+        </div>
       {/each}
-      {#if issues.length > 2}<li class="more">and {issues.length - 2} more</li>{/if}
-    </ul>
-  {/if}
-
-  <div class="actions">
-    {#if !store.signedIn}
-      <Button variant="primary" full onclick={() => onopen?.('account')}>Sign in…</Button>
-    {:else if store.engine.phase === 'paused'}
-      <Button variant="primary" icon="play" full onclick={() => store.resume()}>Resume backup</Button>
-    {:else if store.engine.phase === 'offline'}
-      <Button icon="refresh" full onclick={() => store.goOnline()}>Try again</Button>
-    {:else if issues.length}
-      <Button variant="primary" full onclick={() => onopen?.('activity')}>Review issues</Button>
-      <Button icon="pause" onclick={() => store.pause('user', HOUR)}>Pause</Button>
-    {:else if store.engine.phase === 'uploading'}
-      <Button icon="pause" full onclick={() => store.pause('user', HOUR)}>Pause for 1 hour</Button>
-    {:else}
-      <Button variant="primary" icon="upload" full onclick={() => store.backUpNow()}>Back up now</Button>
-    {/if}
-  </div>
-
-  {#if store.signedIn}
-    <div class="stats">
-      <div><strong>{f.bytes(store.protectedBytes)}</strong><span>protected</span></div>
-      <div><strong>{f.count(store.protectedFiles)}</strong><span>files</span></div>
-      <div class="cpu" title="Glaze engine CPU use, last 40 seconds">
-        <Sparkline values={store.engine.cpu} max={25} width={64} height={20} />
-        <span>{cpu.toFixed(1)}% CPU</span>
-      </div>
     </div>
   {/if}
 
-  <nav>
-    <button onclick={() => onopen?.('restore')}><Icon name="history" size={15} />Restore files…</button>
-    <button onclick={() => onopen?.('general')}><Icon name="settings" size={15} />{t.settings}</button>
+  {#if kind === 'needs-full-disk-access'}<p class="hint">{fullDiskAccessHint}</p>{/if}
+
+  {#if store.message}
+    <p class="msg" class:err={store.message.isError}>
+      <Icon name={store.message.isError ? 'x-circle' : 'check-circle'} size={13} />{store.message.text}
+    </p>
+  {/if}
+
+  <hr class="div" />
+  <div class="actions">
+    {#if kind === 'not-set-up'}
+      <button class="primary" onclick={() => onsetup?.()}><Icon name="user-plus" size={15} />{L.setUp}</button>
+    {:else if kind === 'daemon-stopped'}
+      <button class="primary" disabled={store.working} onclick={() => store.startService()}><Icon name="play" size={13} fill />{L.start}</button>
+    {:else if kind === 'needs-full-disk-access'}
+      <button class="primary" onclick={privacy}><Icon name="shield" size={15} />{L.openPrivacy}</button>
+    {:else if store.isPaused}
+      <button class="primary" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="play" size={13} fill />{L.resume}</button>
+    {:else}
+      <button class="primary" disabled={!store.canAct} onclick={() => store.backUpNow()}><Icon name="upload" size={15} />{store.working ? L.working : L.backUpNow}</button>
+    {/if}
+
+    {#if kind === 'needs-full-disk-access'}
+      <button class="row" disabled={!store.canAct} onclick={() => store.backUpNow()}><Icon name="upload" size={15} />{L.backUpNow}</button>
+    {/if}
+    {#if !store.isPaused}
+      <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
+    {/if}
+    <button class="row" onclick={() => store.restoreFile()}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
+    <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
     <hr />
-    <button class="quiet"><Icon name="power" size={15} />{t.quit}</button>
-  </nav>
+    <button class="row"><Icon name="power" size={15} />{L.quit}{#if quitKey}<kbd>{quitKey}</kbd>{/if}</button>
+  </div>
 </div>
 
 <style>
-  .menu { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
-  header { display: flex; align-items: center; gap: 12px; }
+  .menu { display: flex; flex-direction: column; width: 100%; }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
+  header > :global(.g-icon) { color: var(--tone); width: 34px; height: 30px; }
   .head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .head strong { font-size: calc(var(--fs) + 2px); font-weight: 600; }
-  .head span { color: var(--text-2); font-size: var(--fs-small); }
-  .run { display: flex; flex-direction: column; gap: 6px; }
-  .meta { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-small); color: var(--text-2); }
-  .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .issues { list-style: none; margin: 0; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; border-radius: var(--r-sm); background: var(--bg-group); }
-  .issues li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-small); }
-  .issues li :global(.g-icon) { color: var(--tone); margin-top: 1px; }
-  .issues .more { color: var(--text-2); padding-left: 22px; }
-  .actions { display: flex; gap: 8px; }
-  .stats { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; padding: 10px 0 0; border-top: 1px solid var(--separator); }
-  .stats div { display: flex; flex-direction: column; gap: 1px; }
-  .stats strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-  .stats span { font-size: var(--fs-small); color: var(--text-2); }
-  .cpu { align-items: flex-end; }
-  nav { display: flex; flex-direction: column; margin: 0 -8px -6px; padding-top: 6px; border-top: 1px solid var(--separator); }
-  nav button { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; background: none; border-radius: var(--r-sm); text-align: left; cursor: default; }
-  nav button :global(.g-icon) { color: var(--text-2); }
-  nav button:hover { background: var(--accent); color: var(--accent-text); }
-  nav button:hover :global(.g-icon) { color: inherit; }
-  nav hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 8px; }
+  .head strong { font-size: 14px; font-weight: 600; }
+  .head span { color: var(--text-2); font-size: 12px; }
+  .div { border: 0; border-top: 1px solid var(--separator); margin: 0 12px; }
 
-  :global(.p-windows) .menu { padding: 16px; gap: 14px; }
-  :global(.p-windows) nav button:hover { background: var(--bg-hover); color: var(--text); }
-  :global(.p-windows) nav button { padding: 9px 10px; }
-  :global(.p-linux) nav button { padding: 8px 10px; }
-  :global(.p-linux) nav button:hover { background: var(--bg-hover); color: var(--text); }
-  :global(.p-linux) nav button:hover :global(.g-icon) { color: var(--text-2); }
+  .backups { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
+  .backup { display: flex; flex-direction: column; gap: 3px; }
+  .name { display: flex; align-items: center; gap: 6px; }
+  .name strong { font-size: 13px; font-weight: 500; }
+  .cap { font-size: 10px; font-weight: 500; color: var(--text-2); padding: 1px 5px; border-radius: 99px; background: var(--bg-selected); }
+  .line, .note { font-size: 11.5px; color: var(--text-2); }
+  .note { display: flex; align-items: baseline; gap: 5px; color: var(--text); }
+  .note :global(.g-icon) { flex: none; transform: translateY(1px); }
+  .note :global(.warn) { color: var(--warn); }
+  .note.quiet { color: var(--text-2); }
+
+  .hint { margin: 0; padding: 0 16px 12px; font-size: 11.5px; color: var(--text-2); }
+  .msg { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 0 16px 10px; font-size: 11.5px; }
+  .msg :global(.g-icon) { color: var(--ok); margin-top: 1px; }
+  .msg.err :global(.g-icon) { color: var(--error); }
+
+  .actions { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+  button { font: inherit; border: 0; background: none; cursor: default; text-align: left; }
+  button:disabled { opacity: .4; pointer-events: none; }
+  .primary {
+    display: flex; align-items: center; justify-content: center; gap: 6px; margin-bottom: 4px;
+    padding: 7px 0; border-radius: 7px; background: var(--accent); color: var(--accent-text); font-weight: 500;
+  }
+  .row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 5px; color: var(--text); }
+  .row :global(.g-icon) { width: 18px; color: var(--text-2); }
+  kbd { margin-left: auto; font: inherit; color: var(--text-2); }
+  .row:hover { background: var(--accent); color: var(--accent-text); }
+  .row:hover :global(.g-icon), .row:hover kbd { color: inherit; }
+  hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 0; }
+
+  :global(.p-windows) .row { padding: 8px 10px; border-radius: 4px; }
+  :global(.p-windows) .row:hover { background: var(--bg-hover); color: var(--text); }
+  :global(.p-windows) .row:hover :global(.g-icon), :global(.p-windows) .row:hover kbd { color: var(--text-2); }
+  :global(.p-windows) .primary { border-radius: 4px; padding: 9px 0; }
+  :global(.p-linux) .row { padding: 8px 10px; }
+  :global(.p-linux) .row:hover { background: var(--bg-hover); color: var(--text); }
+  :global(.p-linux) .row:hover :global(.g-icon), :global(.p-linux) .row:hover kbd { color: var(--text-2); }
+  :global(.p-linux) .primary { border-radius: 8px; font-weight: 700; }
 </style>

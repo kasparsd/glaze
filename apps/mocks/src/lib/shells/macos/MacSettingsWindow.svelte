@@ -14,7 +14,7 @@
     <div class="lights"><span class="r"></span><span class="y"></span><span class="g"></span></div>
     <div class="me">
       <Logo size={30} />
-      <div><strong>Glaze</strong><span>{store.signedIn ? store.account.email : 'Not signed in'}</span></div>
+      <div><strong>Glaze</strong><span>{store.signedIn ? store.account.email : 'Not set up'}</span></div>
     </div>
     <nav>
       {#each panes as p (p.id)}

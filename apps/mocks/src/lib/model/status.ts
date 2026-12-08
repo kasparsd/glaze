@@ -1,49 +1,40 @@
 import * as f from './format';
+import { detailOf, headlines, symbols, tones, type Health, type Overall, type Tone } from './contract';
 import { store } from './store.svelte';
-import type { Health, Platform } from './types';
+import type { Platform } from './types';
 
-export type Tone = 'ok' | 'busy' | 'warn' | 'error' | 'muted';
+export type { Tone } from './contract';
 
 export interface Status {
-  health: Health | 'signed-out';
+  health: Health;
   tone: Tone;
   icon: string;
   headline: string;
   detail: string;
-  /** 0–100 when a run is in progress. */
+  /** 0–100 while a run is in progress (drives the iOS ring), else null. The macOS menu shows no progress bar. */
   progress: number | null;
 }
 
 /**
  * One sentence of product language per state, shared by every surface so the
- * menu bar, the settings window and the phone never disagree.
+ * menu bar, the settings window and the phone never disagree. The sentences
+ * are the macOS app's (`Strings.swift`, via contract.ts); the two Future states
+ * (first backup, offline) keep their design wording.
  */
 export function status(p: Platform): Status {
   const e = store.engine;
+  const o = store.overall(p);
   const now = store.now;
-  const h = store.health(p);
   const r = e.run;
-  const progress = r ? f.pct(r.bytesDone, r.bytesTotal) : null;
-  const eta = r ? f.duration((r.bytesTotal - r.bytesDone) / Math.max(1, r.rate)) : '';
+  const progress = r && o.kind === 'backing-up' ? f.pct(r.bytesDone, r.bytesTotal) : null;
+  const base = { health: o.kind, tone: tones[o.kind], icon: symbols[o.kind], headline: headlines[o.kind] } as const;
 
-  switch (h) {
-    case 'signed-out':
-      return { health: h, tone: 'muted', icon: 'user', headline: 'Not backing up', detail: 'Sign in to start protecting this computer.', progress: null };
-    case 'protected':
-      return { health: h, tone: 'ok', icon: 'check-circle', headline: 'Backed up', detail: `Everything up to date · ${f.ago(e.lastCompleted, now)}`, progress: null };
-    case 'running':
-      return { health: h, tone: 'busy', icon: 'upload', headline: 'Backing up', detail: `${f.count(r!.filesTotal - r!.filesDone)} files left · about ${eta}`, progress };
-    case 'seeding':
-      return { health: h, tone: 'busy', icon: 'upload', headline: 'First backup in progress', detail: `${f.bytes(r!.bytesDone)} of ${f.bytes(r!.bytesTotal)} · about ${eta} left`, progress };
-    case 'attention': {
-      const n = store.issuesOn(p).length;
-      return { health: h, tone: 'warn', icon: 'alert-triangle', headline: `${n} ${n === 1 ? 'thing needs' : 'things need'} attention`, detail: `Last backup ${f.ago(e.lastCompleted, now)}`, progress: null };
-    }
-    case 'paused': {
-      const why = e.pausedReason === 'battery' ? 'On battery power' : e.pausedReason === 'metered' ? 'On a metered network' : e.pausedUntil ? `Resumes in ${f.until(e.pausedUntil, now)}` : 'Paused by you';
-      return { health: h, tone: 'muted', icon: 'pause-circle', headline: 'Backup paused', detail: `${why} · ${f.count(e.pendingChanges)} changes waiting`, progress };
-    }
-    case 'offline':
-      return { health: h, tone: 'muted', icon: 'cloud-off', headline: 'Waiting for network', detail: `${f.count(e.pendingChanges)} changes saved locally · last backup ${f.ago(e.lastCompleted, now)}`, progress: null };
+  if (o.kind === 'seeding') {
+    const eta = f.duration((r!.bytesTotal - r!.bytesDone) / Math.max(1, r!.rate));
+    return { ...base, detail: `${f.bytes(r!.bytesDone)} of ${f.bytes(r!.bytesTotal)} · about ${eta} left`, progress: f.pct(r!.bytesDone, r!.bytesTotal) };
   }
+  if (o.kind === 'offline') {
+    return { ...base, detail: `${f.count(e.pendingChanges)} changes saved locally · last backup ${f.ago(e.lastCompleted, now)}`, progress: null };
+  }
+  return { ...base, detail: detailOf(o as Overall, now.getTime()), progress };
 }

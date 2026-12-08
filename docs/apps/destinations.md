@@ -1,8 +1,15 @@
 # Destinations: one app, any backup server
 
-Glaze backs up to a **destination**: Backblaze Personal Backup (the default) or your own Glaze server. Backblaze
-is the default in every choice the app offers, but it is one destination among others: screens
-read capabilities and never assume it. This page is how that shapes every app, above all setup and sign-in.
+Glaze backs up to a **destination**: your own Glaze server (fully supported: backup, restore and recovery
+are verified end to end in CI) or Backblaze Personal Backup (experimental: it runs alongside the Backblaze
+app, and restore of Glaze uploads there is unverified). In the macOS app "My Glaze server" is the first,
+preselected choice. Screens read capabilities and never assume either. This page is how that shapes every app,
+above all setup and sign-in.
+
+**Source of truth.** The macOS app (`apps/glaze-macos`) and [macos-app.md](../approach/macos-app.md) define
+what is implemented: the `destination` field is `glaze` or `backblaze`, `recovery` is `ready`, `not_set_up`,
+`unsupported` or `unregistered`, and the destination decides the safety wording (below). Sections here marked
+**Future** are design the app doesn't have yet.
 
 Sources: [self-hosting sign-in modes](../approach/self-hosting-auth.md),
 [backups and drives](../approach/backups-and-drives.md),
@@ -26,6 +33,8 @@ destination instead of hard-coding it.
 | Cost per backup | free | one licence per backup (computer) |
 | Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`), verifies and decrypts them | Backblaze's web ZIP restored an official-client upload. Restore for Glaze uploads remains unverified |
 | What the server can read | file contents never; paths stay in the encrypted catalog (proposed) | contents and paths of files the official client uploads |
+| Recovery key | 32 base32 characters in 8 groups of 4, shown once at setup (`recovery: ready`) | none: `recovery: unsupported` |
+| What the app says about status | "Your files are backed up" | "Uploaded to Backblaze … Backblaze app still protects this Mac", never "backed up" |
 | Move to a new computer | future (`adopt`) | inherit backup state |
 
 **Backblaze restore for Glaze uploads remains unverified.** The recovered
@@ -63,16 +72,46 @@ not answer it, and has the production hostnames, is Backblaze. A server that ans
 
 ## Setup, step by step
 
-Every desktop setup flow and the iOS sign-in follow this order. Platform steps (Full Disk Access,
-tray visibility, the background portal) stay where they are, after sign-in.
+**Implemented (macOS setup window).** One step per screen, in this order
+(`SetupCoordinator.Step`; the app drives `bzclient signin --json`, see [macos-app.md](../approach/macos-app.md)):
 
-1. **Where should your backups go?** Backblaze first and selected, your own server second:
-   - **Backblaze** (default). "Use your Backblaze Personal Backup subscription. Each computer
-     uses one licence."
+1. **Destination.** "Where should Glaze keep your backups?" Two choices, "My Glaze server" first and
+   selected, with a field for the server address (an `http(s)` URL with a host; otherwise "Enter the
+   address of your Glaze server, starting with https://"), and "Backblaze (experimental — runs alongside
+   the Backblaze app)". Backblaze passes `--server production`.
+2. **Email.** "Enter the email address of your account."
+3. **Password.** A `challenge` of type `password`. A wrong password shows "That password didn't work.
+   Please try again." and the same challenge is re-sent, up to 3 attempts; after that the app returns to the email step.
+4. **Code.** A second `challenge`: `totp` ("Enter the 6-digit code from your authenticator app"), `sms`
+   ("We texted you a code") or `email`.
+5. **Folders.** "What should Glaze back up?" Defaults to the home folder; Add Folder… and remove. The app
+   records them with `backup --dry-run <folders>` (no upload yet).
+6. **Recovery key** (Glaze server only: `recovery: ready`). 8 groups of 4 in two rows of four, Copy, and a
+   required "I've saved my recovery key" before Continue. Shown once and never written to disk by the app.
+   A Backblaze destination has no recovery key (`recovery: unsupported`), so this step is skipped.
+7. **Finishing.** "Looking through your folders…", then "Starting background backups…" (`service install`).
+   A failure shows the error and Try Again.
+8. **Done.** "Glaze is backing up in the background." The Backblaze variant adds that the Backblaze app keeps
+   protecting this Mac.
+
+Not in the macOS flow yet (all **Future**): Full Disk Access and Open at Login steps (the menu offers Open
+Privacy Settings… later), naming the computer or continuing an existing backup, a Connect step with
+server discovery, and platform setup steps for Windows and Linux.
+
+**Windows, Linux and iOS (not implemented yet).** Their mocks embed the same steps in Settings › Account
+(Windows, Linux) or the companion app's sign-in (iOS, which ends after the code: it has no folders or recovery
+key), with the same wording and the same recovery key format.
+
+**Future design.** The longer flow below is the earlier design. It stays as the target for server discovery
+and richer sign-in, but where it differs from the list above (Backblaze is no longer first or the default, and
+the recovery key comes after folders), the implementation wins.
+
+1. **Where should your backups go?** Two choices. The implemented order puts your own server first:
    - **Your own server.** "A Glaze server you or someone you trust runs. Free for any number of
      computers. The server can't read your files."
-   Continue with the default goes straight to Backblaze sign-in, so the common path is one click
-   longer than a Backblaze-only app, not more. A setup link (below) skips this step.
+   - **Backblaze** (experimental). "Use your Backblaze Personal Backup subscription. Each computer
+     uses one licence." Runs alongside the Backblaze app.
+   A setup link (below) skips this step.
 2. **Connect** (own server only). One field, "Server address", that accepts a host name and adds
    `https://`. Connect calls `/glaze/v1/info` and shows the server's name and version before
    asking for anything secret. Problems are answered here, not at the password step:
@@ -98,11 +137,10 @@ tray visibility, the background portal) stay where they are, after sign-in.
 4. **Name this computer.** Default: the machine's name. If the account already has a backup with
    that name, offer **Continue that backup** (Backblaze inherit; Glaze `adopt` when it exists) or
    **Start a new one**. On Backblaze, say that a new backup uses another licence.
-5. **Save your recovery key** (when recoverability lands; spec: [recovery.md](../approach/recovery.md)). The key that unlocks
-   restores lives on this computer; losing the computer must not lose the backup. Show it, let
-   people save or print it, and ask them to confirm. Until this exists, Overview carries a
-   standing warning: "Your encryption key is only on this computer."
-6. **Platform permissions**, then **what to back up**, then **Start backup**, as today.
+5. **Platform permissions**, then **what to back up**, then **Start backup**.
+
+The recovery key (spec: [recovery.md](../approach/recovery.md)) is implemented: it is shown after the
+folders step, as above.
 
 ### Setup links
 
@@ -120,7 +158,10 @@ password when an action needs a session (adding a computer, listing restores on 
 changing the account). An expired session is not a "signed out" state, not an issue, and
 never a reason to stop the status icon from reading "Backed up".
 
-## Settings: Account becomes Destination
+## Settings: Account becomes Destination (Future)
+
+The macOS app has no Settings window yet; what follows is the design. Today the destination is chosen at
+setup and shown on each backup row (a "Backblaze" capsule and the alongside note).
 
 The Account pane is renamed **Destination** (macOS: "Destination", Windows/Linux: "Backup
 destination") and shows: where backups go (server name and address, or Backblaze), the signed-in
@@ -135,19 +176,21 @@ setup.
 
 ## Status and issues that depend on the destination
 
+Implemented: only the Backblaze rule in the last row and the engine's `unverified` condition. The rest are Future.
+
 | Issue | When | Copy and action |
 |---|---|---|
 | Server unreachable | own server down, internet fine | "Can't reach Home server. Backups resume when it's back." Distinct from "Offline". |
 | Certificate changed | fingerprint differs from the trusted one | error, stops uploads: "Home server's identity changed." Review, Trust, or Sign out. |
 | Sign-in locked | 10 wrong passwords in 15 min | only shown during sign-in; backups continue |
 | Server storage full | the server refuses uploads for space | open: needs a defined refusal code from the server |
-| Restore unavailable | Backblaze, until the engine fix | Restore page explains it; Overview does not claim "Protected" without a restorable backup |
+| Restore unavailable | Backblaze, until the engine fix | **Implemented as a state:** the app never says "backed up" for a Backblaze-only destination ("Uploaded to Backblaze"). The Restore page explanation is Future |
 
 ## iOS
 
 - Adding a destination uses the same steps 1–3, plus scanning the server's setup QR code.
 - The app can hold more than one destination (Backblaze account and a home server) and lists
-  computers per destination. Adding one defaults to Backblaze.
+  computers per destination (Future; the iOS app is not implemented yet).
 - Open: whether a Glaze server can list an account's computers to the phone (Backblaze does
   this through the account; the emulator has no such call yet).
 - Restoring on the phone from a Glaze server needs the computer's key, which only that computer
@@ -162,18 +205,25 @@ setup.
   "Backblaze account" outside Backblaze-specific copy.
 - Licence copy only where `licencePerBackup` is true.
 
-## What changes in the mocks
+## What the mocks do
 
-1. Model: `Destination` with capabilities; fixtures for a home server (`owner` mode, TOTP) and
-   Backblaze; a gallery switch for the destination next to the scenario.
-2. Setup flows on all platforms gain steps 1–4 (and the step 5 placeholder warning). Backblaze is preselected wherever a destination is chosen, and is the gallery's default destination.
-3. Shared `SignIn` and `IosSignIn` become destination-aware: server address and connect,
-   TOTP and SMS (with "Text me a code"), generic errors, lockout, per-destination links. Remove
-   "Sign in with SSO": nothing in the captured protocol supports it.
+Done (they follow the implementation):
+
+1. The state model is the contract's: `destination` `glaze | backblaze`, `recovery` states and health
+   conditions (`apps/mocks/src/lib/model/contract.ts`). Fixtures use the contract's example shape, and the
+   gallery's **Backblaze alongside** scenario shows the destination rule.
+2. One shared setup flow (`screens/SetupFlow.svelte`) with the implemented steps, wording and recovery key
+   format, shown in the macOS setup window and embedded in the Windows, Linux and iOS mocks.
+   "My Glaze server" is the first choice; Backblaze is experimental. "Sign in with SSO" is gone:
+   nothing in the captured protocol supports it.
+
+Future (not built, not in the mocks yet):
+
+3. A capabilities model (`Destination` with `factors`, `restore`, `licencePerBackup`, …), a Connect step
+   with `/glaze/v1/info`, TOTP/SMS "Text me a code", lockout and per-destination links.
 4. Account pane → Destination pane, with Move to another destination.
-5. Restore page: direct restore for Glaze servers (pick files, choose where, restored and verified
-   in the app); for Backblaze, the unavailable explanation until the engine can restore.
-6. iOS: add-destination flow with QR, destinations grouping the computers list, restore rules above.
+5. Restore page: direct restore for Glaze servers; for Backblaze, the unavailable explanation.
+6. iOS: add-destination flow with QR, destinations grouping the computers list.
 7. Copy: licence lines conditional; Backblaze mentions limited to its destination.
 
 ## Open questions

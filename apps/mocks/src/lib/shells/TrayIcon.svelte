@@ -5,18 +5,27 @@
    */
   import { Icon, Logo } from '../ui';
   import type { Status } from '../model/status';
-  let { status, size = 16 }: { status: Status; size?: number } = $props();
+  // `symbol`: the macOS app's menu bar icon is the state's own shape (an SF Symbol), nothing else.
+  // The other platforms keep the mono logo with a small badge (design only).
+  let { status, size = 16, symbol = false }: { status: Status; size?: number; symbol?: boolean } = $props();
   const badge = $derived(
-    status.health === 'attention' ? 'alert' : status.health === 'paused' ? 'pause' : status.health === 'offline' || status.health === 'signed-out' ? 'off' : status.progress !== null ? 'busy' : null,
+    status.health === 'needs-attention' || status.health === 'needs-full-disk-access' ? 'alert'
+      : status.health === 'paused' ? 'pause'
+      : status.health === 'offline' || status.health === 'not-set-up' || status.health === 'daemon-stopped' ? 'off'
+      : status.health === 'backing-up' || status.health === 'seeding' ? 'busy' : null,
   );
 </script>
 
+{#if symbol}
+  <span class="tray" aria-label="Glaze, {status.headline}"><Icon name={status.icon} {size} /></span>
+{:else}
 <span class="tray" class:dim={badge === 'off'}>
   <Logo mono {size} />
   {#if badge === 'alert'}<span class="b alert"></span>{/if}
   {#if badge === 'pause'}<span class="b pause"><Icon name="pause" size={7} /></span>{/if}
   {#if badge === 'busy'}<span class="b busy"></span>{/if}
 </span>
+{/if}
 
 <style>
   .tray { position: relative; display: inline-grid; place-items: center; }

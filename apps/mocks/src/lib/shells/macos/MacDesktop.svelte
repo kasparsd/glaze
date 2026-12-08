@@ -16,7 +16,7 @@
       <strong>Finder</strong><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     </div>
     <div class="right">
-      <button class="item" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} /></button>
+      <button class="item" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} symbol /></button>
       <span class="item"><Icon name="battery" size={17} /></span>
       <span class="item"><Icon name="wifi" size={15} /></span>
       <span class="item"><Icon name="search" size={14} /></span>
@@ -48,7 +48,7 @@
   button.item:hover, .item.open { background: rgba(0,0,0,.12); }
   :global(.p-macos.dark) button.item:hover, :global(.p-macos.dark) .item.open { background: rgba(255,255,255,.18); }
   .popover {
-    position: absolute; top: 34px; right: 148px; width: 340px; border-radius: var(--r-pop); z-index: 3;
+    position: absolute; top: 34px; right: 148px; width: 330px; border-radius: var(--r-pop); z-index: 3;
     background: var(--popover-bg); backdrop-filter: var(--blur); box-shadow: var(--shadow-pop);
   }
   .stage { position: absolute; inset: 28px 0 0; display: grid; place-items: center; }

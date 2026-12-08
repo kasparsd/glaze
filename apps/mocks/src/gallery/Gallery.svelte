@@ -1,7 +1,8 @@
 <script lang="ts">
-  import Mock, { mockSize, surfaceLabel, type Surface } from '../lib/platforms/Mock.svelte';
+  import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
-  import { notes } from './notes';
+  import { availabilityLabel, availabilityShort, notes, platformAvailability } from './notes';
+  import { setup, setupJumps } from '../lib/model/setup.svelte';
   import { scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
   import { platformNames } from '../lib/model/platform';
   import { status } from '../lib/model/status';
@@ -9,7 +10,9 @@
   import type { Platform } from '../lib/model/types';
 
   const platforms: Platform[] = ['macos', 'windows', 'linux', 'ios'];
-  const surfaces: Surface[] = ['menubar', 'settings'];
+  const surfaces: Surface[] = ['menubar', 'setup', 'settings'];
+  const implemented = Object.entries(scenarios).filter(([, s]) => !s.future);
+  const future = Object.entries(scenarios).filter(([, s]) => s.future);
 
   // ── URL state: #/matrix?scenario=…&theme=… or #/macos/settings?… ──────────
   function parse() {
@@ -18,17 +21,20 @@
     const params = new URLSearchParams(q);
     return {
       focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
-      scenario: (params.get('scenario') ?? 'protected') as ScenarioId,
+      scenario: (params.get('scenario') ?? 'backed-up') as ScenarioId,
       dark: params.get('theme') === 'dark',
+      step: params.get('step'),
     };
   }
   const initial = parse();
   let focus = $state(initial.focus);
   let dark = $state(initial.dark);
-  store.load(initial.scenario in scenarios ? initial.scenario : 'protected');
+  store.load(initial.scenario in scenarios ? initial.scenario : 'backed-up');
+  if (initial.step && setupJumps.some((j) => j.id === initial.step)) setup.jump(initial.step);
 
   $effect(() => {
-    const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}`;
+    const step = setup.step === 'destination' && !setup.error ? '' : `&step=${setup.jumpId}`;
+    const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}${step}`;
     const path = focus ? `${focus.platform}/${focus.surface}` : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);
   });
@@ -40,6 +46,7 @@
       focus = next.focus;
       dark = next.dark;
       if (next.scenario !== store.scenario && next.scenario in scenarios) store.load(next.scenario);
+      if (next.step && next.step !== setup.jumpId && setupJumps.some((j) => j.id === next.step)) setup.jump(next.step);
     };
     addEventListener('hashchange', onhash);
     return () => removeEventListener('hashchange', onhash);
@@ -54,9 +61,9 @@
   // "Settings…" in the menu bar lands on the right pane.
   let panes = $state<Record<Platform, PaneId>>({ macos: 'general', windows: 'general', linux: 'general', ios: 'general' });
   const setPane = (p: Platform) => (pane: PaneId) => (panes[p] = pane);
-  // Signed out, Settings opens where the person can act: the Account pane.
+  // Not set up, Settings opens where the person can act: the Account pane (which holds the setup flow).
   $effect(() => {
-    const pane: PaneId = store.scenario === 'signed-out' ? 'account' : 'general';
+    const pane: PaneId = store.scenario === 'not-set-up' ? 'account' : 'general';
     for (const p of platforms) panes[p] = pane;
   });
   let surfaceOverride = $state<Partial<Record<Platform, Surface>>>({});
@@ -82,14 +89,30 @@
       <label>
         <span>Scenario</span>
         <select value={store.scenario} onchange={(e) => store.load(e.currentTarget.value as ScenarioId)}>
-          {#each Object.entries(scenarios) as [id, s] (id)}<option value={id}>{s.label}</option>{/each}
+          <optgroup label="Implemented in the macOS app">
+            {#each implemented as [id, s] (id)}<option value={id}>{s.label}</option>{/each}
+          </optgroup>
+          <optgroup label="Future (design only)">
+            {#each future as [id, s] (id)}<option value={id}>{s.label} (Future)</option>{/each}
+          </optgroup>
+        </select>
+      </label>
+      <label>
+        <span>Setup step</span>
+        <select value={setup.jumpId} onchange={(e) => { setup.jump(e.currentTarget.value); if (focus?.platform === 'macos') focus = { platform: 'macos', surface: 'setup' }; }}>
+          {#each setupJumps as j (j.id)}<option value={j.id}>{j.label}</option>{/each}
         </select>
       </label>
       <button class="theme" onclick={() => (dark = !dark)}>{dark ? '☾ Dark' : '☀︎ Light'}</button>
     </div>
   </header>
 
-  <p class="blurb"><strong>{scenarios[store.scenario].label}.</strong> {scenarios[store.scenario].blurb} <span class="hint">Everything is clickable. All mocks share one simulated engine.</span></p>
+  <p class="blurb">
+    <strong>{scenarios[store.scenario].label}.</strong>
+    {#if scenarios[store.scenario].future}<span class="tag future">Future</span>{/if}
+    {scenarios[store.scenario].blurb}
+    <span class="hint">Everything is clickable. The mocks follow the implementation (apps/glaze-macos); <span class="tag implemented">Implemented</span> <span class="tag future">Future</span> <span class="tag pending">Not implemented yet</span> say where each one stands.</span>
+  </p>
 
   {#if !focus}
     <div class="matrix">
@@ -98,21 +121,30 @@
         <div class="col-head">
           <strong>{platformNames[p]}</strong>
           <span class="dot tone-{st.tone}"></span>
+          <span class="tag {platformAvailability[p] === 'implemented' ? 'implemented' : 'pending'}">{availabilityShort[platformAvailability[p]]}</span>
         </div>
       {/each}
       {#each surfaces as s (s)}
         {#each platforms as p (p)}
           {@const shown = surfaceOverride[p] && s === 'settings' ? 'settings' : s}
-          <figure class="cell" class:ios={p === 'ios'}>
-            <button class="label" onclick={() => (focus = { platform: p, surface: s })} title="Open full size">
-              {surfaceLabel[p][s]} <span>↗</span>
-            </button>
-            <div class="stage">
-              <Frame width={mockSize(p).w} height={mockSize(p).h}>
-                <Mock platform={p} surface={shown} {dark} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next)} />
-              </Frame>
-            </div>
-          </figure>
+          {#if surfacesOf(p).includes(s)}
+            {@const n = notes[p][s]}
+            <figure class="cell" class:ios={p === 'ios'}>
+              <button class="label" onclick={() => (focus = { platform: p, surface: s })} title="Open full size">
+                {surfaceLabel[p][s]} <span>↗</span>
+                {#if n}<span class="tag {n.availability === 'not-implemented' ? 'pending' : n.availability}">{availabilityShort[n.availability]}</span>{/if}
+              </button>
+              <div class="stage">
+                <Frame width={mockSize(p).w} height={mockSize(p).h}>
+                  <Mock platform={p} surface={shown} {dark} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next)} />
+                </Frame>
+              </div>
+            </figure>
+          {:else if s === 'setup' && p !== 'ios'}
+            <div class="cell none"><span>Setup is embedded in Settings › Account while the computer is not set up.</span></div>
+          {:else if s === 'setup'}
+            <div class="cell none"><span>Sign-in is embedded in the companion app.</span></div>
+          {/if}
         {/each}
       {/each}
     </div>
@@ -128,12 +160,24 @@
       </div>
       <aside class="side">
         <div class="tabs">
-          {#each surfaces as s (s)}
-            <button class:on={focus.surface === s} onclick={() => (focus = { platform: p, surface: s })}>{surfaceLabel[p][s]}</button>
+          {#each surfacesOf(p) as s (s)}
+            {@const n = notes[p][s]}
+            <button class:on={focus.surface === s} onclick={() => (focus = { platform: p, surface: s })}>
+              {surfaceLabel[p][s]}
+              {#if n && n.availability !== 'implemented'}<span class="tag {n.availability === 'not-implemented' ? 'pending' : n.availability}">{availabilityShort[n.availability]}</span>{/if}
+            </button>
           {/each}
         </div>
-        <h3>Design notes</h3>
-        <ul>{#each notes[p][focus.surface] as n, i (i)}<li>{n}</li>{/each}</ul>
+        {#each [notes[p][focus.surface]] as cur (focus.surface)}
+         {#if cur}
+          <div class="status {cur.availability}">
+            <span class="tag {cur.availability === 'not-implemented' ? 'pending' : cur.availability}">{availabilityLabel[cur.availability]}</span>
+            <p>{cur.summary}</p>
+          </div>
+          <h3>Design notes</h3>
+          <ul>{#each cur.notes as n, i (i)}<li>{n}</li>{/each}</ul>
+         {/if}
+        {/each}
       </aside>
     </div>
   {/if}

@@ -5,6 +5,13 @@ Shared concepts are in [client-apps.md](client-apps.md). Why it looks like this:
 [iOS backup options](../notes/2026-12-08-ios-backup-options.md). Mock entry:
 `apps/mocks/src/lib/screens/ios/IosApp.svelte` inside `shells/ios/Phone.svelte`.
 
+**Status: Not implemented yet: native UI pending. There is no iOS app, and the engine has not been ported to iOS.** The mock is
+guidance, aligned with the macOS app ([`apps/glaze-macos`](../../apps/glaze-macos/README.md),
+[macos-app.md](../approach/macos-app.md)): each computer shows the macOS state names and headlines ("Your files
+are backed up", "Needs attention", …), a computer that only uploads to Backblaze reads "Uploaded to Backblaze"
+and never "backed up", and sign-in is the macOS setup flow up to the verification code (destination, email,
+password, code). The macOS app is the source of truth.
+
 ## What the app is
 
 A viewer. It watches every computer on the account and gets files back from anywhere. The
@@ -28,8 +35,8 @@ Calendar with permission.
 
 ### Glance: home screen widget
 
-Per-computer health as a shape glyph (check, upload, "!", pause, cloud-off) plus text, with a
-freshness line. Tapping opens the app.
+Per-computer health as a shape glyph (check, upload, "!", pause, shield, info, question mark, cloud-off)
+plus the macOS state headline, with a freshness line. Tapping opens the app.
 
 ### App
 
@@ -39,7 +46,7 @@ Three tabs: **Computers**, **Restores**, **Settings**.
   versions. Pull to refresh. The tab badge shows a count with the shape, and its accessibility
   label says so ("Computers, 1 needs attention"). A Mac's detail screen shows when the iPhone
   last backed up to it.
-- **Restores:** the shared lifecycle (requested on the web → preparing → ready → downloading
+- **Restores (Future; the mock's second tab is a Files browser):** the shared lifecycle (requested on the web → preparing → ready → downloading
   → done). The app lists prepared restores and downloads them. To start one it sends the person
   to backblaze.com.
 - **Settings:** account, notifications, the experimental phone backup, Sign Out.
@@ -48,7 +55,9 @@ Three tabs: **Computers**, **Restores**, **Settings**.
 
 Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
 
-Sign in (AutoFill, one-time codes), then notification permission at a useful moment. Photos
+Sign in with the shared setup steps up to the code (destination, email, password, code; the mock's
+`SetupFlow` in viewer mode, which skips folders and the recovery key because those belong to the computer being
+backed up), with AutoFill and one-time codes, then notification permission at a useful moment. Photos
 access is requested only if phone backup is turned on, including the limited-access case.
 
 ### Experimental: Back up this iPhone
@@ -85,6 +94,9 @@ BGContinuedProcessingTask. Whether Backblaze accepts a phone as a host is untest
 - **Experimental phone backup counts as a licence.**
 
 ## Must-fixes from the review
+
+These were drawn against an earlier mock revision. Nothing here is implemented; read every row as design status,
+not code status.
 
 | Item | Status |
 |---|---|

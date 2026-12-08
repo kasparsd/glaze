@@ -2,7 +2,16 @@
 
 Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks like this:
 [UX review, 2026-12-08](../notes/2026-12-08-mocks-ux-review.md). Mock entry:
-`apps/mocks/src/lib/shells/windows/WinSurfaces.svelte`.
+`apps/mocks/src/lib/shells/windows/WinDesktop.svelte` and `WinSettingsWindow.svelte`, with the shared
+`screens/StatusMenu.svelte` and `screens/SetupFlow.svelte`.
+
+**Status: Not implemented yet: the engine and CLI run on Windows and Linux; native UI pending.** The mock is guidance, aligned with the macOS app
+([`apps/glaze-macos`](../../apps/glaze-macos/README.md), [macos-app.md](../approach/macos-app.md)): the same eight
+state names and headlines, the Backblaze safety wording ("Uploaded to Backblaze … Backblaze app still protects
+this computer", never "backed up"), the same button set (sentence case, Quit is "Exit Glaze"), the same recovery
+key format (32 base32 characters, 8 groups of 4) and the same setup steps. The macOS app is the source of truth;
+where it changes, this page and the mock follow. Full Disk Access doesn't exist on Windows: unreadable files read
+as "Needs attention".
 
 ## Platform conventions that matter
 
@@ -20,28 +29,32 @@ Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks lik
 
 ### Glance: tray flyout
 
-`WinSurfaces` composes three parts. A left-click flyout has a header (settings and more
-buttons) over the shared `StatusMenu`. A right-click context menu uses the shared actions
-(Exit Glaze rather than Quit). `WinToast` is a toast with Open Glaze and Dismiss buttons,
-shown when the state is attention. Esc closes the flyout; Win+B reaches the tray icon.
-Tooltip text carries the status sentence.
+A left-click flyout shows the shared `StatusMenu`: the macOS menu's header, backup rows, primary button, Pause,
+Restore a file…, Open logs… and Exit Glaze, with Windows chrome (the mock). **Future:** a right-click context
+menu, a toast with Open Glaze and Dismiss buttons when the state is Needs attention, a flyout header with
+settings and more buttons. Esc closes the flyout; Win+B reaches the tray icon. Tooltip text carries the status
+sentence.
 
-### App window
+### App window (Future)
 
 `WinWindow` is one WinUI NavigationView window. Overview, Restore and Activity sit on top; the
 five Settings panes are listed under a "Settings" section of the same navigation. Pages and
 panes share one window, so no back arrow is needed. It opens on Overview from Start or a toast.
 
-### Settings
+### Settings (Future)
 
 The same window, with the five panes: General, Account, Folders & drives, Exclusions,
-Performance. "Open at login" shows the Startup apps state.
+Performance. "Open at login" shows the Startup apps state. The mock has a Settings window; none of its panes
+exist in the macOS app yet. Account is where the setup flow appears while the computer isn't set up.
 
 ### Setup
 
-Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+The mock embeds the macOS app's flow (`SetupFlow`) in Settings › Account while the computer isn't set up:
+destination (My Glaze server or Backblaze experimental), email, password, code, folders, recovery key
+(Glaze server only), finishing, done. Folder paths read `C:\Users\alex` and `E:\Photos SSD`. See
+[destinations.md](destinations.md#setup-step-by-step).
 
-`WinSetup`, four steps with a step list on the left: Sign in → Keep Glaze in view → Startup → Folders.
+**Future, Windows-specific:** a `WinSetup` window with a step list and two more steps after sign-in:
 
 1. **Keep Glaze in view:** explains that Windows hides new tray icons and shows a mock
    Taskbar settings page ("Other system tray icons") with a Glaze toggle.
@@ -72,6 +85,9 @@ Setup starts with the shared destination steps (where backups go, connect, sign 
 - iCloud for Windows: iCloud sources appear when it is installed.
 
 ## Must-fixes from the review
+
+These were drawn against an earlier mock revision. Nothing here is implemented, and the current mock keeps only
+the tray flyout and Settings window; read every row as design status, not code status.
 
 | Item | Status |
 |---|---|

@@ -21,7 +21,7 @@
     <aside>
       <div class="me">
         <span class="avatar"><Icon name="user" size={22} /></span>
-        <div><strong>{store.signedIn ? 'Alex' : 'Not signed in'}</strong><span>{store.signedIn ? store.account.email : 'Sign in to back up'}</span></div>
+        <div><strong>{store.signedIn ? 'Alex' : 'Not set up'}</strong><span>{store.signedIn ? store.account.email : 'Set up to back up'}</span></div>
       </div>
       <TextField icon="search" placeholder="Find a setting" />
       <nav>

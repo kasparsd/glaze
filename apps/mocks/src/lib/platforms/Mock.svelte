@@ -1,16 +1,20 @@
 <script lang="ts" module>
   import type { Platform } from '../model/types';
-  export type Surface = 'menubar' | 'settings';
+  /** `setup` exists on macOS only (the implemented setup window); the others embed the flow in Settings › Account. */
+  export type Surface = 'menubar' | 'setup' | 'settings';
 
   /** Natural pixel size of each mock, before the gallery scales it to fit. */
   export const mockSize = (p: Platform) => (p === 'ios' ? { w: 417, h: 876 } : { w: 1180, h: 760 });
 
   export const surfaceLabel: Record<Platform, Record<Surface, string>> = {
-    macos: { menubar: 'Menu bar extra', settings: 'Settings window' },
-    windows: { menubar: 'Tray flyout', settings: 'Settings window' },
-    linux: { menubar: 'Top bar indicator', settings: 'Preferences window' },
-    ios: { menubar: 'Home screen widget', settings: 'Companion app' },
+    macos: { menubar: 'Menu bar extra', setup: 'Setup window', settings: 'Settings window' },
+    windows: { menubar: 'Tray flyout', setup: 'Setup', settings: 'Settings window' },
+    linux: { menubar: 'Top bar indicator', setup: 'Setup', settings: 'Preferences window' },
+    ios: { menubar: 'Home screen widget', setup: 'Sign-in', settings: 'Companion app' },
   };
+
+  /** The surfaces each platform has a mock for. */
+  export const surfacesOf = (p: Platform): Surface[] => (p === 'macos' ? ['menubar', 'setup', 'settings'] : ['menubar', 'settings']);
 </script>
 
 <script lang="ts">
@@ -28,6 +32,8 @@
   import Phone from '../shells/ios/Phone.svelte';
   import MacDesktop from '../shells/macos/MacDesktop.svelte';
   import MacSettingsWindow from '../shells/macos/MacSettingsWindow.svelte';
+  import MacSetupWindow from '../shells/macos/MacSetupWindow.svelte';
+  import SetupFlow from '../screens/SetupFlow.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
   import WinSettingsWindow from '../shells/windows/WinSettingsWindow.svelte';
   import GnomeDesktop from '../shells/linux/GnomeDesktop.svelte';
@@ -52,6 +58,12 @@
     onpane(p as PaneId);
     onsurface?.('settings');
   }
+
+  /** “Set Up Glaze…”: macOS opens its setup window; the other mocks send you to Settings › Account. */
+  function openSetup() {
+    if (platform === 'macos') onsurface?.('setup');
+    else open('account');
+  }
 </script>
 
 <div class="p-root p-{platform} mock" class:dark>
@@ -62,7 +74,11 @@
   {:else if Desktop && Win}
     {#if surface === 'menubar'}
       <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-        {#snippet popover()}<StatusMenu onopen={open} />{/snippet}
+        {#snippet popover()}<StatusMenu onsetup={openSetup} />{/snippet}
+      </Desktop>
+    {:else if surface === 'setup'}
+      <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
+        <MacSetupWindow><SetupFlow onclose={() => onsurface?.('menubar')} /></MacSetupWindow>
       </Desktop>
     {:else}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>

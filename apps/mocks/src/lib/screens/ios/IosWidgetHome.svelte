@@ -3,11 +3,11 @@
   import { Icon, Logo } from '../../ui';
   import { store } from '../../model/store.svelte';
   import * as f from '../../model/format';
-  import { accountComputers, healthLabel, osIcon, toneFor } from './computers';
+  import { accountComputers, healthLabel, isAttention, osIcon, toneFor } from './computers';
 
   let { onopen }: { onopen?: () => void } = $props();
   const computers = $derived(accountComputers());
-  const worst = $derived(computers.find((c) => c.health === 'attention') ?? null);
+  const worst = $derived(computers.find((c) => isAttention(c.health)) ?? null);
   const apps = ['#ff9f0a', '#34c759', '#5e5ce6', '#ff375f', '#64d2ff', '#ffd60a', '#bf5af2', '#30b0c7'];
 </script>
 
@@ -25,7 +25,7 @@
             <Icon name={osIcon(c)} size={16} />
             <span class="name">{c.name}</span>
             <span class="dot"></span>
-            <span class="when">{c.health === 'running' || c.health === 'seeding' ? healthLabel(c.health) : f.ago(c.lastBackup, store.now)}</span>
+            <span class="when">{c.health === 'backing-up' || c.health === 'seeding' ? healthLabel(c.health) : f.ago(c.lastBackup, store.now)}</span>
           </li>
         {/each}
       </ul>

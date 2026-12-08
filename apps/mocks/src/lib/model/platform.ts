@@ -24,7 +24,7 @@ export const platformNames: Record<Platform, string> = {
 };
 
 const thisComputers: Record<DesktopPlatform, Pick<Computer, 'id' | 'name' | 'model'>> = {
-  macos: { id: 'h-this-mac', name: 'Alex’s MacBook Pro', model: 'MacBook Pro 14″' },
+  macos: { id: 'h-this-mac', name: 'Mum’s MacBook', model: 'MacBook Pro 14″' },
   windows: { id: 'h-this-win', name: 'ALEX-LAPTOP', model: 'Surface Laptop 7' },
   linux: { id: 'h-this-linux', name: 'thinkpad', model: 'ThinkPad X1 · Fedora 43' },
 };
@@ -101,4 +101,46 @@ export function rulePattern(p: Platform, pattern: string): string {
       .replace('.iso, .dmg', '.iso, .img');
   }
   return pattern;
+}
+
+/**
+ * The glance menu's buttons, in the macOS app's wording (MenuView.swift).
+ * macOS uses Title Case; the other platforms use sentence case for the same
+ * actions (client-apps.md, Copy and labels). The set is identical everywhere.
+ */
+export interface MenuLabels {
+  setUp: string; start: string; starting: string; openPrivacy: string; resume: string;
+  backUpNow: string; working: string; pause: string; restore: string; logs: string; quit: string;
+}
+
+const titleCase: MenuLabels = {
+  setUp: 'Set Up Glaze…', start: 'Start Glaze Backups', starting: 'Starting…', openPrivacy: 'Open Privacy Settings…',
+  resume: 'Resume Backups', backUpNow: 'Back Up Now', working: 'Working…', pause: 'Pause Backups',
+  restore: 'Restore a File…', logs: 'Open Logs…', quit: 'Quit Glaze',
+};
+
+const sentenceCase: MenuLabels = {
+  setUp: 'Set up Glaze…', start: 'Start Glaze backups', starting: 'Starting…', openPrivacy: 'Open privacy settings…',
+  resume: 'Resume backups', backUpNow: 'Back up now', working: 'Working…', pause: 'Pause backups',
+  restore: 'Restore a file…', logs: 'Open logs…', quit: 'Quit Glaze',
+};
+
+export function menuLabels(p: Platform): MenuLabels {
+  switch (p) {
+    case 'macos': return titleCase;
+    case 'windows': return { ...sentenceCase, quit: 'Exit Glaze' };
+    case 'linux': return { ...sentenceCase, quit: 'Quit' };
+    default: return sentenceCase;
+  }
+}
+
+/** Folder paths are authored as on macOS; show each OS its own form. */
+export function folderLabel(p: Platform, path: string): string {
+  const vol = path.match(/^\/Volumes\/([^/]+)(\/.*)?$/);
+  if (p === 'windows') {
+    if (vol) return `E:\\${vol[1]}${(vol[2] ?? '').replaceAll('/', '\\')}`;
+    return path.replace(/^~/, 'C:\\Users\\alex').replaceAll('/', '\\');
+  }
+  if (p === 'linux' && vol) return `/run/media/alex/${vol[1]}${vol[2] ?? ''}`;
+  return path;
 }

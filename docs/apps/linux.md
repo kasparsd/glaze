@@ -2,8 +2,17 @@
 
 Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks like this:
 [UX review, 2026-12-08](../notes/2026-12-08-mocks-ux-review.md). Mock entry:
-`apps/mocks/src/lib/shells/linux/LinuxSurfaces.svelte`. The reference desktop is GNOME with
+`apps/mocks/src/lib/shells/linux/GnomeDesktop.svelte` and `AdwSettingsWindow.svelte`, with the shared
+`screens/StatusMenu.svelte` and `screens/SetupFlow.svelte`. The reference desktop is GNOME with
 libadwaita 1.6+, with KDE handled as a second target.
+
+**Status: Not implemented yet: the engine and CLI run on Windows and Linux; native UI pending.** The mock is guidance, aligned with the macOS app
+([`apps/glaze-macos`](../../apps/glaze-macos/README.md), [macos-app.md](../approach/macos-app.md)): the same eight
+state names and headlines, the Backblaze safety wording ("Uploaded to Backblaze … Backblaze app still protects
+this computer", never "backed up"), the same button set (sentence case), the same recovery key format (32 base32
+characters, 8 groups of 4) and the same setup steps. The macOS app is the source of truth. `bzclient service
+install` already writes the systemd user unit, so the daemon side exists; Full Disk Access doesn't exist on Linux,
+so unreadable files read as "Needs attention".
 
 ## Platform conventions that matter
 
@@ -19,30 +28,34 @@ libadwaita 1.6+, with KDE handled as a second target.
 
 ### Glance
 
-- **Stock GNOME:** no tray. The mock's glance surface is **Quick Settings › Background apps**
-  (`QuickSettings`, showing the line Glaze hands the Background portal via `SetStatus`) plus a
-  **notification banner** with actions when something needs attention (`Notification`).
-- **KDE and Ubuntu:** a dbusmenu indicator via StatusNotifierItem, with status as the top item
-  and the shared actions as plain menu items. The mock only notes this with a caption; it does
-  not draw it.
+- **Mock:** a top bar indicator opening the shared `StatusMenu` (the macOS menu's header, backup rows, primary
+  button, Pause, Restore a file…, Open logs… and Quit), in libadwaita metrics.
+- **Stock GNOME (Future):** no tray. The glance surface would be **Quick Settings › Background apps**
+  (showing the line Glaze hands the Background portal via `SetStatus`) plus a **notification banner** with
+  actions when something needs attention. The mock doesn't draw either.
+- **KDE and Ubuntu (Future):** a dbusmenu indicator via StatusNotifierItem, with status as the top item
+  and the shared actions as plain menu items. dbusmenu can't draw progress or buttons.
 
-### App window
+### App window (Future)
 
 `AdwAppWindow`: an AdwNavigationSplitView with a sidebar of Overview, Restore and Activity, a
 header bar and a primary menu. This is the main status home on GNOME.
 
-### Preferences
+### Preferences (Future)
 
 `AdwPreferencesDialog` shown over the dimmed app window, with the five panes: General,
 Account, Folders & drives, Exclusions, Performance. Closing it returns to the app window.
 
 ### Setup
 
-Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+The mock embeds the macOS app's flow (`SetupFlow`) in Preferences › Account while the computer isn't set up:
+destination (My Glaze server or Backblaze experimental), email, password, code, folders, recovery key
+(Glaze server only), finishing, done. Removable drives read `/run/media/alex/Photos SSD`. See
+[destinations.md](destinations.md#setup-step-by-step).
 
-`AdwSetup`, four pages with Back/Next and dots: Sign in → Run in the background → Your
-folders → Start backup. The background page shows the portal's consent dialog. Filesystem
-access applies if shipped as a Flatpak.
+**Future, Linux-specific:** an `AdwSetup` with Back/Next and dots after sign-in: Run in the background →
+Your folders → Start backup. The background page shows the portal's consent dialog. Filesystem access
+applies if shipped as a Flatpak.
 
 ## Platform-specific issues
 
@@ -69,6 +82,9 @@ access applies if shipped as a Flatpak.
 - Nautilus and Dolphin extensions for file-level actions (idea).
 
 ## Must-fixes from the review
+
+These were drawn against an earlier mock revision. Nothing here is implemented, and the current mock keeps only
+the top bar indicator and Preferences window; read every row as design status, not code status.
 
 | Item | Status |
 |---|---|

@@ -3,6 +3,9 @@
   // the stroke weight follows each platform's type weight via --icon-stroke.
   export const paths: Record<string, string> = {
     'check': 'M20 6 9 17l-5-5',
+    'help-circle': 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9.5 9.2a2.5 2.5 0 0 1 4.9.7c0 1.7-2.4 2.2-2.4 3.6M12 17h.01',
+    'user-plus': 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM19 8v6M22 11h-6',
+    'x-circle': 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM15 9l-6 6M9 9l6 6',
     'check-circle': 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM8 12.5l2.7 2.7L16.5 9',
     'alert-triangle': 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01',
     'alert-circle': 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 8v4M12 16h.01',

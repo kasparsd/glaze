@@ -9,8 +9,9 @@
   import { iosPrimary } from '../../model/platform';
   import type { Computer, FileNode } from '../../model/types';
   import * as f from '../../model/format';
-  import SignIn from '../settings/SignIn.svelte';
-  import { accountComputers, healthLabel, osIcon, toneFor } from './computers';
+  import SetupFlow from '../SetupFlow.svelte';
+  import { symbols } from '../../model/contract';
+  import { accountComputers, healthLabel, isAttention, osIcon, toneFor } from './computers';
 
   let tab = $state<'computers' | 'browse' | 'settings'>('computers');
   let computer = $state<Computer | null>(null);
@@ -47,7 +48,7 @@
 
 <div class="ios-app">
   {#if !store.signedIn}
-    <div class="scroll signin"><SignIn /></div>
+    <div class="scroll signin"><SetupFlow viewer /></div>
   {:else}
     <header class="nav" class:compact={canBack}>
       {#if canBack}<button class="back" onclick={back}><Icon name="chevron-left" size={22} />Back</button>{/if}
@@ -65,11 +66,11 @@
       {:else if tab === 'computers' && computer}
         {@const live = computer.id === computers[0].id}
         <div class="hero tone-{toneFor(computer.health)}">
-          {#if live}<StatusMark status={primaryStatus} size={72} />{:else}<StatusMark status={{ ...primaryStatus, tone: toneFor(computer.health), icon: computer.health === 'protected' ? 'check-circle' : 'alert-triangle', progress: null }} size={72} />{/if}
+          {#if live}<StatusMark status={primaryStatus} size={72} />{:else}<StatusMark status={{ ...primaryStatus, tone: toneFor(computer.health), icon: symbols[computer.health], progress: null }} size={72} />{/if}
           <strong>{live ? primaryStatus.headline : healthLabel(computer.health)}</strong>
           <span>{live ? primaryStatus.detail : `Last backup ${f.ago(computer.lastBackup, store.now)}`}</span>
         </div>
-        {#if computer.health === 'attention' && !live}
+        {#if isAttention(computer.health) && !live}
           <Group footer="Glaze on this computer hasn’t checked in. Open it there to resume backups.">
             <Row title="Not backed up for {f.ago(computer.lastBackup, store.now).replace(' ago', '')}" icon="alert-triangle" iconTone="warn" />
           </Group>
@@ -129,7 +130,7 @@
         <button class:active={tab === t.id} onclick={() => { tab = t.id as typeof tab; computer = null; file = null; }}>
           <Icon name={t.icon} size={24} />
           <span>{t.label}</span>
-          {#if t.id === 'computers' && computers.some((c) => c.health === 'attention')}<i class="dot"></i>{/if}
+          {#if t.id === 'computers' && computers.some((c) => isAttention(c.health))}<i class="dot"></i>{/if}
         </button>
       {/each}
     </nav>

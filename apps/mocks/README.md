@@ -2,7 +2,32 @@
 
 Interactive mocks of the Glaze backup client on **macOS, Windows, Linux and iOS**.
 They are built from one shared Svelte component library and run in a Vite dev server.
-They exist to settle product and UX questions before native code is written.
+
+## The rule: mocks follow the implementation
+
+The mocks were drawn first, as guidance. A native macOS app now exists
+([`apps/glaze-macos`](../glaze-macos/README.md)), so the direction has flipped: **when a mock and the
+implementation disagree, the implementation wins and the mock is changed.**
+
+Sources of truth, in order:
+
+1. `apps/glaze-macos/Sources/**` (`GlazeCore/Strings.swift`, `OverallState.swift`, `GlazeUI/MenuView.swift`,
+   `SetupView.swift`) and its rendered `apps/glaze-macos/snapshots/*.png`.
+2. [`docs/approach/macos-app.md`](../../docs/approach/macos-app.md): the `status --all --json` and
+   `signin --json` contract and the Backblaze safety rule.
+3. [`docs/approach/recovery.md`](../../docs/approach/recovery.md),
+   [`backups-and-drives.md`](../../docs/approach/backups-and-drives.md) and
+   [`backblaze-takeover-verification.md`](../../docs/approach/backblaze-takeover-verification.md).
+
+Every mock surface carries one of three tags in the gallery, and the design notes say why:
+
+| Tag | Meaning |
+|---|---|
+| **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup window. |
+| **Future** | Designed, not built (macOS Settings window, CPU sparkline, restore browser, first-backup and offline states). Kept so the idea isn't lost; never presented as shipped. |
+| **Not implemented yet** | Windows, Linux and iOS have no native app. The engine and CLI run on Windows and Linux; native UI pending. Their mocks are guidance, aligned with the macOS wording and state model. |
+
+To change what a mock says, change `apps/glaze-macos` first (or the contract doc), then follow it here.
 
 ```bash
 cd apps/mocks
@@ -14,9 +39,10 @@ npm run build      # static build in dist/
 
 The gallery shows every app surface on every platform side by side ("All platforms").
 Click a cell to open it full size with design notes. Every mock is clickable and
-shares one simulated engine, so pressing **Back up now** on the Mac also moves the
-Windows tray and the iPhone widget. The URL holds the view, scenario and theme
-(`#/windows/settings?scenario=attention&theme=dark`), so links can be shared.
+shares one simulated engine and one status report, so pressing **Back Up Now** on the Mac also moves the
+Windows tray and the iPhone widget. Two menus switch the state: **Scenario** (the eight states the app derives, plus
+the Future ones) and **Setup step** (every screen of the setup flow). The URL holds the view, scenario, setup
+step and theme (`#/macos/setup?scenario=not-set-up&step=recovery-key&theme=dark`), so links can be shared.
 
 ## Who it's for and what they need
 
@@ -36,35 +62,43 @@ and that they can trust. In order of importance:
 
 ## Product shape
 
-| | Glance surface | Configuration surface |
-|---|---|---|
-| macOS | Menu bar extra (agent app, no Dock icon) | Settings window, System Settings-style sidebar |
-| Windows | Tray flyout | Settings window, Windows 11 Settings-style |
-| Linux | AppIndicator / StatusNotifierItem | libadwaita Preferences window |
-| iOS | Home screen widget | Companion app: computers, files, settings |
+| | Glance surface | Setup | Configuration surface |
+|---|---|---|---|
+| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup window. **Implemented** | Settings window. **Future** |
+| Windows | Tray flyout. Not implemented yet | Embedded in Settings › Account | Settings window. Not implemented yet |
+| Linux | AppIndicator / StatusNotifierItem. Not implemented yet | Embedded in Preferences › Account | libadwaita Preferences. Not implemented yet |
+| iOS | Home screen widget. Not implemented yet | Sign-in in the companion app | Companion app. Not implemented yet |
 
-On desktop the app is a **menu bar / tray app plus a Settings window**. Sign-in, exclusions,
-folders, performance, activity and restore all live in Settings. The phone does not back
-itself up. It is the safety net: it watches every computer on the account and gets files
-back from anywhere.
+Today the macOS app is a **menu bar menu plus a setup window**. Folders are chosen at setup, restore is
+**Restore a File…** in the menu, and logs open from **Open Logs…**. The Settings window, exclusions,
+performance and activity panes are Future. The phone does not back itself up: it is the safety net that watches
+every computer on the account and gets files back from anywhere (not implemented yet).
 
 ### Scenarios
 
-Every surface is designed against the states people actually land in: *Protected,
-Backing up, First backup, Needs attention, Paused, Offline, Signed out*. Pick one in the
-gallery's toolbar.
+The state model is the macOS app's `OverallState`, derived from the `status --all --json` contract
+(`src/lib/model/contract.ts`). Eight states, each shown on every platform:
+
+*Backed up, Backing up, Paused, Needs attention, Full Disk Access, Daemon stopped, Not set up, Backblaze alongside.*
+
+Backblaze alongside reads "Uploaded to Backblaze … Backblaze app still protects this Mac". It is never "backed up"
+and never suggests removing Backblaze, because restore of Glaze uploads there is unverified. Two more scenarios,
+*First backup* and *Offline*, are Future (design only). Full Disk Access is macOS-only; elsewhere the same
+unreadable files read as Needs attention.
 
 ## Architecture
 
 ```
 src/
   lib/
-    model/      product model: types, fixtures, scenarios, simulated engine (Svelte runes store),
-                status copy shared by every surface, platform presentation (paths, words)
+    model/      contract.ts: the status/signin JSON contract, `deriveOverall`, wording and fixtures in the
+                contract's shape (follows apps/glaze-macos). store.svelte.ts: scenarios and the simulated
+                engine (Svelte runes). setup.svelte.ts: the setup flow state. status.ts: one status object
+                for every surface. platform.ts: paths and words per OS
     tokens/     semantic CSS variables, mapped per platform (light + dark)
     ui/         shared components (Button, Toggle, Group, Row, Segmented, StatusMark…).
                 They read only tokens and adapt per platform through .p-<platform> scoping.
-    screens/    product screens, written once: StatusMenu, settings panes, iOS screens
+    screens/    product screens, written once: StatusMenu, SetupFlow, settings panes (Future), iOS screens
     shells/     platform chrome: desktops, menu bar / taskbar / top bar, windows, phone
     platforms/  Mock.svelte: platform × surface → shell + screens
   gallery/      the matrix / focus viewer, URL state, design notes
@@ -77,16 +111,22 @@ consistent in behaviour and native in feel.
 
 ### Adding things
 
-- **A settings pane**: add it to `screens/settings/panes.ts` and `SettingsContent.svelte`.
+- **A state**: first add it to `apps/glaze-macos` (`OverallState`, `Strings.swift`). Then mirror it in
+  `model/contract.ts` (`deriveOverall`, `headlines`, `symbols`, a fixture) and add a scenario in
+  `model/store.svelte.ts`. If the app doesn't have it yet, mark the scenario `future: true`.
+- **A setup step**: mirror `SetupCoordinator.Step` in `model/setup.svelte.ts` and `screens/SetupFlow.svelte`.
+- **A settings pane** (Future): add it to `screens/settings/panes.ts` and `SettingsContent.svelte`.
   Every platform's window picks it up.
-- **A state**: add a scenario in `model/store.svelte.ts` and its sentence in
-  `model/status.ts`.
 - **A platform** (e.g. KDE): add a token file, a shell (desktop + window), and wire it
   in `platforms/Mock.svelte`.
 
 ## Honesty notes
 
-- What the mocks show is limited to what the engine can actually report (see
-  `client-swift/` and `client-ts/`): hosts, inherit-backup, the private encryption key,
-  exclude rules, server-side dedup ("already on server").
+- What is tagged **Implemented** matches the app. Everything else says what it is. A mock never shows a
+  feature as shipped when the app doesn't have it.
+- The Settings window (macOS) and everything on Windows, Linux and iOS are guidance. Their data
+  (exclusions, versions, CPU samples, activity) is simulated and not part of the JSON contract.
+- The engine reports hosts, canonical source paths, recovery state and health conditions
+  (`unregistered`, `recovery`, `catalog`, `unverified`, `stale`, `pending`, `rejected`, `unreadable`, `drives`).
+  Mocks stay within that.
 - The logo and name are placeholders. Glaze is not affiliated with Backblaze.

@@ -14,7 +14,7 @@ export { MIN, HOUR, DAY, GB, MB };
 
 export const account = (): Account => ({
   email: 'alex@example.com',
-  plan: 'Personal Backup · Unlimited',
+  plan: 'My Glaze server · backup.example.com',
   retention: '1 year',
   renews: ahead(142 * DAY),
   encryption: 'private-key',
@@ -30,22 +30,22 @@ export const settings = (): Settings => ({
   notifyOnComplete: false,
   notifyStale: true,
   launchAtLogin: true,
-  server: 'production',
+  destination: 'glaze',
 });
 
 /** Other computers on the account. The "this computer" entry is added per platform. */
 export const otherComputers = (): Computer[] => [
   {
     id: 'h-studio', name: 'Studio iMac', os: 'macos', model: 'iMac 24″', isThis: false,
-    lastBackup: ago(6 * MIN), health: 'protected', files: 802_114, bytes: 1.21 * 1024 * GB,
+    lastBackup: ago(6 * MIN), health: 'backed-up', files: 802_114, bytes: 1.21 * 1024 * GB,
   },
   {
     id: 'h-gaming', name: 'Living Room PC', os: 'windows', model: 'Custom desktop', isThis: false,
-    lastBackup: ago(9 * DAY), health: 'attention', files: 211_908, bytes: 640 * GB,
+    lastBackup: ago(9 * DAY), health: 'needs-attention', files: 211_908, bytes: 640 * GB,
   },
   {
     id: 'h-nas', name: 'homelab', os: 'linux', model: 'Fedora Server', isThis: false,
-    lastBackup: ago(2 * HOUR), health: 'protected', files: 1_402_771, bytes: 2.4 * 1024 * GB,
+    lastBackup: ago(2 * HOUR), health: 'backed-up', files: 1_402_771, bytes: 2.4 * 1024 * GB,
   },
 ];
 

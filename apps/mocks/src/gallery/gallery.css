@@ -19,7 +19,7 @@ body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-se
 .blurb .hint { opacity: .6; margin-left: 6px; }
 
 .matrix { display: grid; grid-template-columns: 1fr 1fr 1fr .31fr; gap: 14px 14px; padding: 14px 20px 30px; }
-.col-head { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 0 2px; }
+.col-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 14px; padding: 0 2px; }
 .col-head .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); --ok: #28a745; --busy: #0a84ff; --warn: #e5930b; --error: #e5484d; --muted: #8e8e93; }
 .col-head .dot.tone-ok { --tone: var(--ok); } .col-head .dot.tone-busy { --tone: var(--busy); } .col-head .dot.tone-warn { --tone: var(--warn); } .col-head .dot.tone-muted { --tone: var(--muted); }
 .cell { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -35,3 +35,15 @@ body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-se
 .tabs button { text-align: left; }
 .side h3 { margin: 10px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .55; }
 .side ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+
+.tag { display: inline-block; font-size: 10.5px; font-weight: 600; line-height: 1; padding: 3px 7px; border-radius: 99px; margin-left: 6px; vertical-align: 1px; white-space: nowrap; text-transform: uppercase; letter-spacing: .04em; opacity: 1; }
+.tag.implemented { background: color-mix(in srgb, #28a745 18%, transparent); color: color-mix(in srgb, #28a745 70%, CanvasText); }
+.tag.future { background: color-mix(in srgb, #e5930b 20%, transparent); color: color-mix(in srgb, #e5930b 65%, CanvasText); }
+.tag.pending { background: color-mix(in srgb, CanvasText 10%, transparent); color: color-mix(in srgb, CanvasText 70%, transparent); }
+.cell .label .tag { opacity: 1; }
+.cell.none { aspect-ratio: 1180 / 760; border-radius: 10px; border: 1px dashed color-mix(in srgb, CanvasText 22%, transparent); display: grid; place-items: center; padding: 16px; text-align: center; font-size: 12px; opacity: .6; }
+.cell.none span { max-width: 22ch; }
+.status { padding: 10px 12px; border-radius: 9px; background: color-mix(in srgb, CanvasText 6%, transparent); }
+.status p { margin: 6px 0 0; font-size: 12.5px; }
+.status .tag { margin-left: 0; }
+.tabs .tag { margin-left: 8px; }

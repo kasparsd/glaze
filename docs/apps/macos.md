@@ -1,92 +1,106 @@
 # macOS app
 
 Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks like this:
-[UX review, 2026-12-08](../notes/2026-12-08-mocks-ux-review.md). Mock entry:
-`apps/mocks/src/lib/shells/macos/MacSurfaces.svelte`.
+[UX review, 2026-12-08](../notes/2026-12-08-mocks-ux-review.md).
+
+**Source of truth: [`apps/glaze-macos`](../../apps/glaze-macos/README.md) and
+[`docs/approach/macos-app.md`](../approach/macos-app.md).** This page describes what the app does, then what
+is still design. The mocks (`apps/mocks`: `screens/StatusMenu.svelte`, `screens/SetupFlow.svelte`,
+`shells/macos/`) follow the code; its rendered screens are `apps/glaze-macos/snapshots/*.png`.
+
+## What is implemented
+
+A menu bar app (`Glaze.app`, SwiftUI `MenuBarExtra`) that holds no engine logic: it runs the bundled
+`bzclient`, reads `status --all --json` every few seconds and sends commands.
+
+### Menu bar menu
+
+`GlazeUI/MenuView.swift`, 330 pt wide. Top to bottom:
+
+1. **Status header.** An SF Symbol per state, the headline and a one-line subtitle.
+2. **One row per backup.** Name, a "Backblaze" capsule on that destination, "Backed up 5 minutes ago"
+   (or "Uploaded …" for Backblaze) and "45 files waiting", each health problem with a warning glyph, and
+   for Backblaze "Running alongside Backblaze (verification pending)".
+3. **Hint** (Full Disk Access only): "Add Glaze (and bzclient) in Full Disk Access, then click Back Up Now."
+4. **One primary button** for the state.
+5. **Back Up Now** (Full Disk Access only), **Pause Backups** (hidden while paused), **Restore a File…**,
+   **Open Logs…**, then **Quit Glaze** (⌘Q).
+
+Eight states (`OverallState`), each with its own shape so status never relies on colour:
+
+| State | Headline | Subtitle | Primary button |
+|---|---|---|---|
+| Backed up | Your files are backed up | Backed up 5 minutes ago | Back Up Now |
+| Backing up | Backing up… | Backing up — 45 files left | Back Up Now ("Working…" while a pass runs) |
+| Paused | Backups are paused | Resume to keep your files protected | Resume Backups |
+| Needs attention | Needs attention | the first problem, "(and N more)" | Back Up Now |
+| Full Disk Access | Glaze needs Full Disk Access | Some of your files can't be read yet | Open Privacy Settings… |
+| Daemon stopped | Glaze backups are stopped | Backups are not running. | Start Glaze Backups |
+| Not set up | Glaze isn't set up yet | Sign in to start your first backup | Set Up Glaze… |
+| Backblaze alongside | Uploaded to Backblaze | Uploaded 25 minutes ago · Backblaze app still protects this Mac | Back Up Now |
+
+The **Backblaze safety rule** (macos-app.md): a `backblaze` destination is never "backed up" and the app never
+suggests quitting the Backblaze app. Restore for Glaze uploads there is unverified.
+
+**Restore a File…** shows two system panels (the original path, then a destination) and runs
+`bzclient restore <path> --to <dest>`. **Open Logs…** opens the daemon log. Messages ("Backups paused",
+"Backup finished", or the error text) appear under the buttons.
+
+### Setup window
+
+`GlazeUI/SetupView.swift` and `GlazeCore/SetupCoordinator.swift`: a 500 × 440 window titled "Set Up
+Glaze", opened from "Set Up Glaze…" and automatically at launch when nothing is registered. One step per
+screen:
+
+1. **Destination:** My Glaze server (address field) or Backblaze (experimental — runs alongside the Backblaze app).
+2. **Email.**
+3. **Password.** A wrong one: "That password didn't work. Please try again."
+4. **Code:** authenticator (6 digits), text message or email, as the server asks.
+5. **Folders:** the home folder by default; Add Folder…, remove.
+6. **Recovery key** (Glaze server only): 8 groups of 4 in two rows of four, Copy, and a required
+   "I've saved my recovery key". Shown once, never written to disk.
+7. **Finishing:** records the folders (`backup --dry-run`) and installs the LaunchAgent (`service install`).
+8. **Done:** "Glaze is backing up in the background."
 
 ## Platform conventions that matter
 
-- The HIG asks for a **menu, not a popover**, from a menu bar extra. A custom header view
-  inside the menu is allowed.
-- **macOS 26 lets people hide any app's menu bar item.** The item cannot be relied on.
-- Settings holds options people rarely change. Tasks (a file browser, a log) don't belong there.
-- Settings is a toolbar window: minimize and zoom dimmed, no back/forward, last pane remembered.
-- Buttons and menu items use Title Case ("Back Up Now", "Open Privacy Settings").
-- Template (monochrome) menu bar icons drop colour, so status must be a shape.
+- The HIG asks for a **menu, not a popover**, from a menu bar extra. A custom header view inside it is allowed.
+- **macOS 26 lets people hide any app's menu bar item.** The item cannot be relied on, which is why a future
+  app window should answer "am I protected?" too.
+- Buttons and menu items use Title Case ("Back Up Now", "Open Privacy Settings…").
+- Status is a shape (the menu bar icon is the state's SF Symbol), never colour alone.
 - Agent app: no Dock icon while only the menu bar item is running.
-
-## Surfaces
-
-### Glance: menu bar extra
-
-An NSMenu (the `Menu` component) with a custom status header: shape icon, headline, detail and,
-while uploading, a progress bar. Below it the shared actions: primary action, Pause Backups
-submenu (For 1 Hour, For 8 Hours, Until Tomorrow, Until I Resume), Open Glaze, Restore Files…,
-Settings… (⌘,), Quit Glaze (⌘Q). The icon shape changes per state and the uploading glyph is static.
-
-### App window
-
-`MacAppWindow`: Overview, Restore, Activity. Launching Glaze or reopening it opens Overview.
-Because the menu bar item can be hidden, this is where status lives. The window content is the
-shared `screens/app/` pages.
-
-### Settings
-
-`MacSettingsWindow`: a classic toolbar-tab window. The title is the pane name; there is no
-sidebar. Minimize and zoom are dimmed with tooltips. Five panes: General, Account,
-Folders & Drives, Exclusions, Performance.
-
-### Setup
-
-Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
-
-`MacSetup`, four steps: Sign In → Full Disk Access → Open at Login → Choose What to Back Up.
-
-1. **Full Disk Access:** explainer, "Open System Settings…", then a mock Privacy & Security
-   list with a Glaze toggle and the hint to turn it on or drag it in. It can be skipped and
-   granted later.
-2. **Open at Login:** a toggle plus the note that the item appears under Login Items and can
-   be turned off there.
-3. **Choose What to Back Up:** the included sources, then Back Up Now starts the first backup.
 
 ## Platform-specific issues
 
 | Issue | Surfaced as |
 |---|---|
-| Full Disk Access missing: Mail, Messages, Safari unreadable | Error issue, "Open Privacy Settings". Setup step; also re-checked later |
-| Login item not approved | Row in General: "Allow in System Settings…" |
-| Drive disconnected 21+ days | Warning issue before the 30-day deletion |
-| iPhone backups unreadable without Full Disk Access | Same Full Disk Access issue; source stays off until granted |
+| Files unreadable without Full Disk Access (**implemented**) | The "Glaze needs Full Disk Access" state, a hint and "Open Privacy Settings…" |
+| Daemon not running (**implemented**) | "Glaze backups are stopped" and "Start Glaze Backups" |
+| Login item not approved (Future) | Row in General: "Allow in System Settings…" |
+| Drive disconnected 21+ days (Future) | Warning before the 30-day deletion; today the engine's `drives` condition appears as a problem line |
+
+## Future (designed, not built)
+
+Kept as design. The mocks keep the Settings window, tagged **Future** in the gallery.
+
+- **App window** (Overview, Restore, Activity). Launching Glaze would open Overview, so status survives a
+  hidden menu bar item. Restore would become a file browser with versions.
+- **Settings window.** A sidebar window with General, Account (a Destination pane), Folders & Drives,
+  Exclusions, Performance. Today folders are chosen at setup, and nothing else is configurable.
+- **Setup steps:** Full Disk Access with a System Settings deep link, Open at Login (SMAppService), naming
+  the computer or continuing an existing backup.
+- **Pause durations** (For 1 Hour, For 8 Hours, Until Tomorrow, Until I Resume); today Pause Backups pauses
+  until Resume.
+- **First backup progress** with bytes and ETA, an **offline** state, a CPU sparkline and menu progress bar.
+- **iCloud Photos and iCloud Drive sources**, **Finder Sync** ("Restore Previous Version…", "Is this backed
+  up?"), **App Intents and Control Center controls**, respecting Low Power Mode, APFS snapshots, Keychain
+  for secrets.
 
 ## OS integration points
 
-- **Full Disk Access** (TCC): needed for protected folders and for the iPhone backups Finder
-  writes to `~/Library/Application Support/MobileSync/Backup`.
-- **Login Items** via SMAppService.
-- **Menu bar:** NSStatusItem with NSMenu. Handle the item being hidden by macOS 26.
-- **iCloud Photos** via PhotoKit: full originals even with Optimize Storage, downloaded
-  within a disk budget and evicted after upload.
-- **iCloud Drive:** dataless files materialised through file coordination within the same budget.
-- **Keychain** for secrets.
-- **APFS snapshots** for a consistent read (idea, not committed).
-
-## Must-fixes from the review
-
-| Item | Status |
-|---|---|
-| Menu instead of popover (custom header allowed) | Addressed in mocks |
-| First-run setup with Full Disk Access | Addressed in mocks |
-| Restore and Activity out of Settings (app window) | Addressed in mocks |
-| Settings chrome: dimmed minimize/zoom, no back/forward, last pane remembered | Addressed in mocks |
-| Status by shape, static upload glyph, state in accessibility label | Addressed in mocks |
-| Title Case labels | Addressed in mocks (`label()` in `model/platform.ts`) |
-| Focus-visible styling | Addressed in mocks (`tokens/base.css`) |
-| Real Full Disk Access detection and System Settings deep link | Open: the setup toggle is local mock state and "Open System Settings…" only reveals a mock pane |
-| Real SMAppService `requiresApproval` state | Open: the login toggle is local mock state |
-
-## Native ideas worth keeping
-
-- **Finder Sync extension:** "Restore Previous Version…" and "Is this backed up?" on the file.
-- **App Intents and Control Center controls:** Back Up Now, Pause, "Is my Mac backed up?".
-- **Respect Low Power Mode and thermal state:** pause or switch to Gentle automatically.
-- **Keychain** for credentials.
+- **Full Disk Access** (TCC): needed for protected folders and for the iPhone backups Finder writes to
+  `~/Library/Application Support/MobileSync/Backup`. The app opens the Privacy pane; it does not toggle it.
+- **LaunchAgent** `~/Library/LaunchAgents/net.glaze.bzclient.plist` via `bzclient service install`.
+- **Menu bar:** `MenuBarExtra` with the window style. Handle the item being hidden by macOS 26 (Future).
+- **Login Items** via SMAppService, **iCloud**, **Keychain**, **APFS snapshots**: Future.

@@ -2,16 +2,17 @@
  * The product model: what Glaze knows about, independent of any platform.
  *
  * Screens render this; platforms only change how it looks and is worded.
- * Shapes mirror the real client where one exists (hosts/hguids, exclude
- * rules, the inherit_backup_state flow, private encryption key), so the mocks
- * stay honest about what the engine can actually report.
+ * The state model is `contract.ts` (the `status --all --json` contract and the
+ * states the macOS app derives from it). Everything else here (exclusions,
+ * versions, performance, activity) is design that the implementation does not
+ * have yet, and is marked Future in the gallery.
  */
+
+import type { Health } from './contract';
+export type { Health } from './contract';
 
 export type Platform = 'macos' | 'windows' | 'linux' | 'ios';
 export type DesktopPlatform = Exclude<Platform, 'ios'>;
-
-/** The one answer every surface leads with: "am I protected?" */
-export type Health = 'protected' | 'running' | 'seeding' | 'attention' | 'paused' | 'offline';
 
 export type PauseReason = 'user' | 'battery' | 'metered' | 'schedule';
 
@@ -119,7 +120,8 @@ export interface Settings {
   notifyOnComplete: boolean;
   notifyStale: boolean;
   launchAtLogin: boolean;
-  server: 'production' | 'emulator';
+  /** Where backups go (docs/approach/macos-app.md: destination glaze | backblaze). */
+  destination: 'glaze' | 'backblaze';
 }
 
 export interface Account {

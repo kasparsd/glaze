@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { Badge, Button, Group, Row, Select } from '../../ui';
+  import { Badge, Button, Group, Row } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { thisComputer, usePlatform } from '../../model/platform';
   import type { DesktopPlatform } from '../../model/types';
   import * as f from '../../model/format';
   import PaneHeader from './PaneHeader.svelte';
-  import SignIn from './SignIn.svelte';
+  import SetupFlow from '../SetupFlow.svelte';
 
   const p = usePlatform();
   const host = thisComputer((p === 'ios' ? 'macos' : p) as DesktopPlatform);
@@ -15,7 +15,7 @@
 <PaneHeader title="Account" subtitle="Who you’re signed in as and how this computer’s backup is protected." />
 
 {#if !store.signedIn}
-  <SignIn />
+  <div class="setup"><SetupFlow /></div>
 {:else}
   <Group title="Signed in">
     <Row title={a.email} subtitle={a.plan} icon="user" iconTone="busy">
@@ -37,17 +37,20 @@
   </Group>
 
   <Group title="Encryption">
-    <Row title="Private encryption key" subtitle="Only you can decrypt your files. If you lose this key, nobody can restore them — including us." icon="key" iconTone="ok">
-      {#snippet trailing()}<Badge tone="ok">{a.encryption === 'private-key' ? 'On' : 'Off'}</Badge>{/snippet}
+    <Row title="Recovery key" subtitle={store.report.backups[0]?.recovery === 'ready' ? 'Shown once at setup. With your sign-in, it restores your files on a new computer.' : 'Not available: restore for a Backblaze destination is unverified.'} icon="key" iconTone="ok">
+      {#snippet trailing()}<Badge tone={store.report.backups[0]?.recovery === 'ready' ? 'ok' : 'muted'}>{store.report.backups[0]?.recovery === 'ready' ? 'Ready' : 'Unsupported'}</Badge>{/snippet}
     </Row>
   </Group>
 
-  <Group title="Advanced" footer="Local emulator runs the backend in this repository (docker compose up). For development only.">
-    <Row title="Server" icon="server">
+  <Group title="Destination" footer={store.settings.destination === 'backblaze' ? 'Backblaze is experimental: Glaze runs alongside the Backblaze app, which keeps protecting this computer.' : 'Moving to another destination starts a new backup there.'}>
+    <Row title="Where backups go" icon="server">
       {#snippet trailing()}
-        <Select value={store.settings.server} onchange={(v) => (store.settings.server = v)}
-          options={[{ value: 'production', label: 'Backblaze (production)' }, { value: 'emulator', label: 'Local emulator' }]} />
+        <Badge tone={store.settings.destination === 'backblaze' ? 'warn' : 'ok'}>{store.settings.destination === 'backblaze' ? 'Backblaze (experimental)' : 'My Glaze server'}</Badge>
       {/snippet}
     </Row>
   </Group>
 {/if}
+
+<style>
+  .setup { width: 100%; max-width: 500px; height: 440px; margin: 0 auto; border-radius: var(--r-md); overflow: hidden; }
+</style>
