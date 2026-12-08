@@ -87,7 +87,27 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
 → `upload_batch_of_files`. Full detail and endpoint matrix in
 [capture-log.md](capture-log.md) and [api-verification.md](api-verification.md).
 
-## 6. Conformance
+## 6. Restore (read direction)
+
+Two transports; both need no client key on a default account — Backblaze decrypts
+server-side with the escrowed key.
+
+- **Auth gate:** `restoreinfo` on `ca{cluster}.backblaze.com` with the legacy form
+  (`hexemailaddr`, `bzsanity = sha1(hexemailaddr)[1,3,5,7]`, `bz_v5_auth_token`,
+  `hexpassword=none`). Returns a bare `result="true"`; the restorable manifest comes
+  from `bz_comb_inventory` + the `.bzcf` catalog.
+- **Zip restore (verified):** a web *Create Restore* writes a server-side-decrypted
+  ZIP to B2 and returns a signed URL
+  `https://f{NNN}.backblazeb2.com/file/b2-zipRestoreStorage-{NNN}/{hguid}/{restoreId}/{name}.zip?Authorization=3_…_dnld`
+  (a `3_`-prefix B2 **download** capability token). Download = HTTPS GET + unzip.
+- **bzftp downloader:** `restorezipdownloadex` on a per-restore `restore-*` host with
+  `{hguid, rid, request_firstbyteindex, request_numbytes}`, framed with a 24-byte
+  prelude `bzftp001t_aaaaaabzftp002` and a 56-byte postlude
+  `bzftpsha<40-hex-sha1>bzftpend`. Decoder: `packages/protocol-ts/src/bzftp.ts`.
+
+Full detail in [capture-log.md](capture-log.md) §8.
+
+## 7. Conformance
 
 Changes land in `packages/protocol-ts` first, then `node conformance/generate.ts`
 regenerates [`../../conformance/vectors`](../../conformance/vectors). Every

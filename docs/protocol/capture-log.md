@@ -379,3 +379,82 @@ payload or in the `bzcf`/`bzdataz` catalog (exhaustive offset scans with the esc
 keys yield only PKCS1v15 false positives). Reproducing Backblaze's *own* ciphertext (so their web
 restore could read it) would require that key; it is unnecessary for an independent client, which
 owns its keys and its own restore path.
+
+## 8. Restore / download — the read direction (live-verified)
+
+Backup is only half the protocol; this section covers getting data back out. There are two
+restore transports. We **live-verified the Zip restore end-to-end against production**; the
+`bzftp` downloader transport is characterised from public RE and our endpoint probing.
+
+### 8a. Restore auth surface (live)
+
+`restoreinfo` is the control-plane auth/availability gate. It keys on the **legacy restore form**,
+not the client pod token:
+
+```
+POST https://ca000.backblaze.com/api/restoreinfo
+form: version=10.0.4.1081 · hexemailaddr=<hex(email)> · bz_v5_auth_token=<5_000-… session token>
+      · bzsanity=<sha1(hexemailaddr)[1,3,5,7]> · hexpassword=none · twofactorverifycode=none
+      · hexsecondfactor=none · bz_auth_token=none
+-> 200  <content><response result="true" reason="none"/></content>
+```
+
+Verified live: the `bz_v5` session token (format `5_000-…`) minted at sign-in still authorizes
+days later; `bzsanity` for this account = `8d47`. The response is a bare auth verdict — it carries
+no file list and no restore id. The restorable **manifest** comes from `bz_comb_inventory`
+(`{accountId,hguid}` → the list of `bz_comb_*.bzcf` catalog files; the `.bzcf` framing is decoded
+in §4/§6).
+
+### 8b. Zip restore — SOLVED end-to-end against production
+
+The modern restore path, and the one a thin client should use:
+
+1. **Prepare (web).** Signed-in `secure.backblaze.com` → select files → *Create Restore*. The
+   server gathers the files, **decrypts them with the escrowed key**, and writes a standard ZIP
+   into a B2 bucket. (This step is behind interactive 2FA; it is a website action, not a
+   client-token API — ~20 candidate `/api/*restore*prepare*` names across `ca`/`api`/`secure`/`www`
+   all 404/405.) It yields a restore id and a signed download URL.
+2. **Download (B2 native).** The prepared zip is a plain B2 object fetched over HTTPS:
+
+   ```
+   https://f000.backblazeb2.com/file/b2-zipRestoreStorage-000/{hguid}/{restoreId}/{name}.zip
+        ?Authorization=3_<created14>_<keyId>_<sig>_000_<expiry14>_0100_dnld
+   ```
+
+   | part | value (example) |
+   |---|---|
+   | host / bucket | `f000.backblazeb2.com` · `b2-zipRestoreStorage-000` |
+   | path | `{hguid}/{restoreId}/{restoreName}.zip` |
+   | restoreId | `1472221258748202612080730586281573` (34 digits) |
+   | auth token | `3_…_dnld` — a **B2 download capability** token (prefix `3_` vs upload `1_`, session `5_`), ~7-day expiry |
+
+**Verified:** fetched the real signed URL through the proxy → `200 application/zip`, 2223 bytes.
+The zip holds `glaze_known.txt`, deflate, 2048 bytes, SHA-1
+`a90cc1378909b8558a7a5ba4a19b72f3b4961933` — **byte-exact to the planted plaintext**
+(`GLAZE%04d:known!`…). We uploaded that file **AES-encrypted** (§7); it restored as **cleartext**.
+
+**Decisive consequence — server-side decryption.** On a default account (no private encryption
+passphrase), Backblaze holds the escrowed key and decrypts server-side at restore time. So the
+Zip restore path needs **no client key and no client-side crypto** — it reduces to a signed B2
+object GET + unzip. It also confirms Backblaze can read the plaintext of a default account, which
+is exactly why the independent client (§7, client-held keys) matters for real confidentiality.
+
+### 8c. `bzftp` downloader transport (public RE + our probing; not live-captured)
+
+The "Restore App" (Backblaze Downloader) uses the older byte-ranged transport. We confirmed its
+topology but did not drive it (the Zip path above supersedes it for a thin client):
+
+- `POST https://{restoreHost}.backblaze.com/api/restorezipdownloadex` — `{restoreHost}` is a
+  per-restore host like `restore-sac0-0004` (404 on `ca`/`api`, 502 for guessed `restore-000`,
+  confirming it is dynamically assigned). Form: `hguid, rid, request_firstbyteindex,
+  request_numbytes`; chunked/resumable.
+- `myrestore_download` exists on `ca000` and **long-polls** (`200 "timeout"`) for a prepared job.
+- `bzftp` framing (public RE): 24-byte prelude `bzftp001t_aaaaaabzftp002`, then the payload, then a
+  56-byte postlude `bzftpsha<40-hex-sha1>bzftpend`. A decoder for this framing is implemented and
+  unit-tested in `packages/protocol-ts/src/bzftp.ts`, ready to run against a real capture.
+
+### 8d. Net result
+
+The read direction is solved for a thin independent client: `restoreinfo` (auth) → prepared zip
+(server-side decrypted) → signed B2 GET + unzip, all verified live with known plaintext. Full
+backup *and* restore round-trips now hold against production.
