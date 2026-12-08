@@ -13,6 +13,10 @@ requires evidence of restore-tree visibility and byte-exact recovery. The native
 Restore app's B2 sign-in was verified. Its web-session handoff, restore creation,
 and vault response remain open.
 
+**Version range.** The formats below are unchanged in every macOS client from 8.5.0.686 (Jun 2023)
+to 10.0.4.1082 (Oct 2026); what did change, mostly auth, PEK, registration and self-repair
+endpoints, is in [client-revisions.md](client-revisions.md).
+
 Legend: **LIVE** = driven against production this project · **CAPTURED** = observed on the real
 client's/web wire · **RE** = reconstructed from static analysis / public RE, not yet live-driven ·
 **WEB** = reachable only via the signed-in web session (not the client token).

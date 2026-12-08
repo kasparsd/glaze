@@ -6,6 +6,14 @@ It supersedes the earlier "registration blocked / groupToken wall" conclusion in
 `api-verification.md` §6–§7d: the personal client self-registers at install time with
 **no** groupToken.
 
+> **Version scope.** A static diff of all 27 still-downloadable macOS builds (8.5.0.686 → 10.0.4.1082,
+> Jun 2023 – Oct 2026) found the upload wire format, the chunk envelope's encoder, the storage
+> endpoints and the session loop documented here **unchanged in every build**. Install-time
+> registration (§2) is 9.1+ only; older builds registered through `bztransmit -at_install_time_*`.
+> Control-plane additions over that span (Email MFA, `set_pek`, `bz_comb_inventory`,
+> `upload_healing_report`, new `sync_host_info` attributes) are in
+> [client-revisions.md](client-revisions.md).
+
 The [re-extracted official-client chunks](#backblaze-chunk-encryption) established the
 default-account encryption format. Production also accepted Glaze's experimental
 payload. The [byte-exact ZIP restore](#8b-zip-restore--official-client-file-verified)

@@ -59,7 +59,8 @@ export const BZFF_FLAG = 0x7d;
 /**
  * The last byte of the upload payload, 0x71 ('q'), joins the following `bzend` marker.
  * Production probes observed acceptance with a Glaze own-key body and rejection when the
- * terminator was missing (docs/protocol/capture-log.md §7).
+ * terminator was missing (docs/protocol/capture-log.md §7). The `qbzend` marker is the same in
+ * every macOS client from 8.5.0.686 to 10.0.4.1082 (docs/protocol/client-revisions.md §3).
  */
 export const BZFF_PAYLOAD_TERMINATOR = 0x71;
 export const AES_BLOCK = 16;

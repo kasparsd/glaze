@@ -235,6 +235,13 @@ data = base64( JSON{ "hexoldprivkey": <hex>, "hexnewprivkey": <hex>, "public_key
   (the `BEGIN PUBLIC KEY` literals are empty templates) — the transport protection is TLS.
 - `set_pek` with a well-formed `data` advances to **`required field hguid is missing`** → `hguid`
   (a registered host) is mandatory and precedes `set_pek`.
+- **Version history** ([client-revisions.md §4.2](client-revisions.md)): `set_pek`/`set_pek_group`
+  first appear in the **10.0.0** client. 9.1–9.2.2 changed the PEK by posting `hexoldprivkey` /
+  `hexnewprivkey` as form fields to **`api/hostkey`**, fed by `bztransmit -setprivkeyfromfiles_hex`
+  reading plain hex key files. 10.x replaces that with `-setprivkeyfromfiles_enc`. In 10.x
+  strings the builder reads `pubKeyFile` (`userPub.pem`) and has `Failed encryption to set PEK
+  Data` before the Base74 step, which suggests `data` may be sealed to the account public key
+  rather than plain base64 JSON. This is unresolved: confirm with a captured `set_pek` request.
 
 ### 7d. ⚠️ WRONG — "groupToken wall" disproven by live capture (`capture-log.md` §2)
 
