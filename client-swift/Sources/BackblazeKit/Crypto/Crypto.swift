@@ -115,7 +115,7 @@ public enum BZCrypto {
     }
 
     /// Export the private key as a traditional PKCS#1 PEM ("BEGIN RSA PRIVATE KEY") — the exact
-    /// form the real client escrows inline in `at_install_time_add_host` (LIVE-CAPTURE.md §2).
+    /// form the real client escrows inline in `at_install_time_add_host` (docs/protocol.md §2).
     /// `SecKeyCopyExternalRepresentation` already yields PKCS#1 DER for RSA private keys.
     public static func exportPrivateKeyPKCS1PEM(_ priv: SecKey) throws -> String {
         var error: Unmanaged<CFError>?

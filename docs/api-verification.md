@@ -11,7 +11,7 @@ Date of capture: 2026-12-07.
 > upload flow was captured against production, and a real file was stored. §6 and §7d below
 > (the "registration blocked / groupToken wall") are **superseded**: the personal client
 > self-registers at install time with **no groupToken** via `at_install_time_add_host`. See
-> **`LIVE-CAPTURE.md`** for the authoritative wire capture.
+> **`protocol.md`** for the authoritative wire capture.
 
 ---
 
@@ -114,7 +114,7 @@ session token alone authorizes the control-plane read API.
 `bzsanity` was computed by the reverse-engineered rule `sha1(hex(email))[1,3,5,7]` and
 accepted by production on the first attempt.
 
-## 6. Registration schema (mapped) — ⚠️ SUPERSEDED, see `LIVE-CAPTURE.md` §2
+## 6. Registration schema (mapped) — ⚠️ SUPERSEDED, see `protocol.md` §2
 
 > This section probed the **Groups/business** enrollment endpoint and wrongly concluded the
 > personal path needed a `groupToken`. The live capture shows the personal client registers
@@ -236,7 +236,7 @@ data = base64( JSON{ "hexoldprivkey": <hex>, "hexnewprivkey": <hex>, "public_key
 - `set_pek` with a well-formed `data` advances to **`required field hguid is missing`** → `hguid`
   (a registered host) is mandatory and precedes `set_pek`.
 
-### 7d. ⚠️ WRONG — "groupToken wall" disproven by live capture (`LIVE-CAPTURE.md` §2)
+### 7d. ⚠️ WRONG — "groupToken wall" disproven by live capture (`protocol.md` §2)
 
 > This was incorrect. `hguid` is **client-generated**, and the personal client claims its
 > license via `at_install_time_add_host` (auth = the `clientToken` from sign-in) with **no
@@ -266,4 +266,4 @@ reverse engineering cannot bypass this step.
 - **Install→register→upload captured live and completed** (real client under Wine): a ~0.5 MB
   file was genuinely stored via `upload_batch_of_files` (`result="true"`). The reconstructed
   upload format (`bz_many_files_2`, 83-char fguid, per-file bzff) is confirmed byte-exact
-  against production. Full wire capture: **`LIVE-CAPTURE.md`**.
+  against production. Full wire capture: **`protocol.md`**.

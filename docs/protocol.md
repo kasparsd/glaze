@@ -3,7 +3,7 @@
 This documents the **genuine** Backblaze client (`10.0.4.1081`) captured end-to-end
 against **production**, from install through a real file actually stored in a vault.
 It supersedes the earlier "registration blocked / groupToken wall" conclusion in
-`API-VERIFICATION.md` §6–§7d: the personal client self-registers at install time with
+`api-verification.md` §6–§7d: the personal client self-registers at install time with
 **no** groupToken.
 
 ## How it was captured

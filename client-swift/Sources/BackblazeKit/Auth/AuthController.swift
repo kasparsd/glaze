@@ -55,7 +55,7 @@ public final class AuthController {
         return id
     }
 
-    // MARK: production (LIVE-CAPTURE.md)
+    // MARK: production (docs/protocol.md)
 
     private var liveIdentityURL: URL { paths.root.appendingPathComponent("live-identity.json") }
 

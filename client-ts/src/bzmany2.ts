@@ -1,6 +1,6 @@
 // bzmany2.ts — byte-exact codec for the real `bz_many_files_2` upload batch and its
 // `bzff32x` chunk container, fully reverse-engineered from the production capture
-// (see ../../LIVE-CAPTURE.md §4). Verified: decode→encode of the captured 563829-byte
+// (see ../../docs/protocol.md §4). Verified: decode→encode of the captured 563829-byte
 // batch reproduces the original bytes exactly (npm run bzmany2:verify).
 //
 // Layout
@@ -38,7 +38,7 @@ import { createHash } from 'node:crypto';
 /**
  * JAMCRC = bitwise-NOT of the standard CRC-32 (same poly/refin/refout, xorout 0x00000000).
  * The 4-byte bzff trailer is jamcrc32(header..bzend) stored little-endian. Verified byte-exact
- * across all 11 chunks of the production capture (LIVE-CAPTURE.md §4).
+ * across all 11 chunks of the production capture (docs/protocol.md §4).
  */
 export function jamcrc32(data: Buffer): number {
   // crc32() is available as node:zlib.crc32 on Node 22.2+, but compute inline to avoid the import
@@ -63,11 +63,11 @@ export const BZFF_FLAG = 0x7d;
  * every captured chunk. This is the ONLY byte of the payload the pod validates: a payload whose
  * last byte is not 0x71 is rejected ("interrupted"); every other byte (flag, length, body) is
  * opaque to the pod. So an independent client may put any (self-encrypted) bytes in the body as
- * long as the payload ends in 0x71. Verified end-to-end against production. (LIVE-CAPTURE.md §7)
+ * long as the payload ends in 0x71. Verified end-to-end against production. (docs/protocol.md §7)
  */
 export const BZFF_PAYLOAD_TERMINATOR = 0x71;
 
-// --- Large-file chunking (measured from the capture; LIVE-CAPTURE.md §4) ---------------
+// --- Large-file chunking (measured from the capture; docs/protocol.md §4) ---------------
 export const AES_BLOCK = 16;
 /** Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext. */
 export const STD_CHUNK_CIPHERTEXT = 3882 * AES_BLOCK;        // 62112 bytes

@@ -81,7 +81,7 @@ export function makeFguid(hostHex40: string, fileSha1Hex40: string): string {
 }
 
 /**
- * Production fguid (83 chars), confirmed against the live capture (LIVE-CAPTURE.md §4):
+ * Production fguid (83 chars), confirmed against the live capture (docs/protocol.md §4):
  *   <ver>_h<hguid:24hex>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster:3>_v<vault:7>_t<target:4>
  * e.g. 4_h11d4…0212_f0000000000000000_d20261207_m225836_c000_v0001418_t0012
  */

@@ -1,7 +1,7 @@
 // prod-flow.ts — demonstrate the real captured flow end-to-end.
 //
 //   DRY RUN (default, no network):   node src/prod-flow.ts
-//     verifies the identity/fguid/batch encoders against the shapes in LIVE-CAPTURE.md.
+//     verifies the identity/fguid/batch encoders against the shapes in docs/protocol.md.
 //
 //   LIVE (hits production, consumes a license):
 //     BZ_LIVE=1 BZ_EMAIL=you@example.com BZ_PASSWORD=... node src/prod-flow.ts
@@ -20,7 +20,7 @@ import { makeProdFguid } from './bzformat.ts';
 function assert(cond: unknown, msg: string): void { if (!cond) throw new Error('FAIL: ' + msg); }
 
 function dryRun(): void {
-  console.log('# dry run — verifying encoders against LIVE-CAPTURE.md shapes\n');
+  console.log('# dry run — verifying encoders against docs/protocol.md shapes\n');
 
   const hguid = makeHguid();
   assert(/^[0-9a-f]{24}$/.test(hguid), 'hguid is 24 hex');

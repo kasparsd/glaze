@@ -115,7 +115,7 @@ struct BZClient {
         // whole-chunk SHA-1. Type digit is 0 for the batch's lead entry, 1 for the rest. The pod
         // stores the payload opaquely once the flag, trailer and both SHA-1s are correct, so
         // these chunks are accepted; using our own AES key/IV means Backblaze's client can't
-        // decrypt them (its own key would — see LIVE-CAPTURE.md §4).
+        // decrypt them (its own key would — see docs/protocol.md §4).
         var prepared: [LiveWire.Bzmany2Entry] = []
         for (i, f) in files.enumerated() {
             let data = try Data(contentsOf: URL(fileURLWithPath: f))
@@ -146,7 +146,7 @@ struct BZClient {
 
     static func makeEngine(_ args: [String]) throws -> (BackupEngine, DatacenterClient, BZPaths) {
         if isProduction(args) {
-            throw BZError.api("this verb targets the emulator surface; on production use `signin` and `push` (LIVE-CAPTURE.md)")
+            throw BZError.api("this verb targets the emulator surface; on production use `signin` and `push` (docs/protocol.md)")
         }
         let (client, paths, _) = try makeClient(args)
         guard client.identity != nil else { throw BZError.api("not signed in — run `bzclient signin --email …` first") }

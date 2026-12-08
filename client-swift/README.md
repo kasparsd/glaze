@@ -40,7 +40,7 @@ at `http://localhost:<port>`. Fleet (Groups) installs use a `group_token` + `gro
 **personal installs do not** (see below). `AuthController` implements the password,
 loopback and production install flows and persists identity.
 
-## Production flow (per `../LIVE-CAPTURE.md`)
+## Production flow (per `../docs/protocol.md`)
 
 `API/LiveClient.swift` + `Format/LiveWire.swift` implement the personal-backup flow as
 captured from the genuine client against production. The `client-ts/` module is canonical

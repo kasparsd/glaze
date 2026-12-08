@@ -1,7 +1,7 @@
 import Foundation
 
 /// Wire helpers for the PRODUCTION personal-backup flow, as captured from the genuine
-/// client (10.0.4.1081) — see LIVE-CAPTURE.md. Pure Foundation (no Security/CommonCrypto)
+/// client (10.0.4.1081) — see docs/protocol.md. Pure Foundation (no Security/CommonCrypto)
 /// so it is testable anywhere. Mirrors client-ts/src/live.ts.
 ///
 /// CONFIRMED = observed on the wire. ASSUMED = the capture is redacted/silent there.
@@ -216,7 +216,7 @@ public enum LiveWire {
         return Bzmany2Entry(fileId: fileId, contentSha1: sha1(chunk), chunk: chunk)
     }
 
-    // --- Large-file chunking (measured from the capture; LIVE-CAPTURE.md §4) ---
+    // --- Large-file chunking (measured from the capture; docs/protocol.md §4) ---
     public static let aesBlock = 16
     /// Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext (62112 bytes).
     public static let stdChunkCiphertext = 3882 * 16

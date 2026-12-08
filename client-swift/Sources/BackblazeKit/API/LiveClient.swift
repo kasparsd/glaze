@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The PRODUCTION personal-backup flow, as captured on the wire (LIVE-CAPTURE.md).
+/// The PRODUCTION personal-backup flow, as captured on the wire (docs/protocol.md).
 /// Replaces the disproven Groups model (`create_account_in_group_and_add_backup_client`
 /// + `set_pek` + server-minted groupToken), which `DatacenterClient` still speaks for
 /// the local emulator.

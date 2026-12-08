@@ -50,7 +50,7 @@ src/watch.ts        fs.watch (recursive) event-driven change detection
 src/proxy.ts        installs an undici proxy dispatcher so fetch honors HTTPS_PROXY
 src/cli.ts          CLI (signin/backup/watch/status/restore)
 src/validate.ts     the protocol validation suite (npm run validate[:prod])
-src/production.ts    REAL captured production flow (see ../../LIVE-CAPTURE.md)
+src/production.ts    REAL captured production flow (see ../../docs/protocol.md)
 src/bzmany2.ts       byte-exact bz_many_files_2 batch + bzff32x chunk codec
 src/prod-flow.ts     demo/driver for the production flow (npm run prod-flow)
 src/bzmany2-verify.ts round-trips the codec (npm run bzmany2:verify)
@@ -59,7 +59,7 @@ src/bzmany2-verify.ts round-trips the codec (npm run bzmany2:verify)
 ## Production flow (real, captured)
 
 `src/production.ts` implements the genuine wire flow captured from the real client
-(`../../LIVE-CAPTURE.md`), matching production hosts, headers, auth and encodings:
+(`../../docs/protocol.md`), matching production hosts, headers, auth and encodings:
 
 ```
 signIn (b2_create_session → b2_present_credentials: password → sms/totp)
@@ -78,7 +78,7 @@ The `bz_many_files_2` batch + `bzff32x` chunk format is now **fully reverse-engi
 byte-exact** (`src/bzmany2.ts`): `npm run bzmany2:verify` decodes a captured 563829-byte
 batch and re-encodes it to byte-identical output (index SHA-1 validated).
 
-Large-file chunking is also characterised from the capture (see `../../LIVE-CAPTURE.md` §4):
+Large-file chunking is also characterised from the capture (see `../../docs/protocol.md` §4):
 each bzff payload is `1 flag byte + AES-128-CBC ciphertext (whole blocks)` with no per-chunk
 sealed FEK (Backblaze-escrowed key); the standard large-file chunk is 3882 AES blocks
 (62112 B ciphertext, ≈62 KB plaintext); the bzff header carries no offset, so chunks are

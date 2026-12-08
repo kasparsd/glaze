@@ -1,7 +1,7 @@
 import XCTest
 @testable import BackblazeKit
 
-/// Wire-shape checks for the production flow against literals from LIVE-CAPTURE.md.
+/// Wire-shape checks for the production flow against literals from docs/protocol.md.
 final class LiveWireTests: XCTestCase {
     let when = Date(timeIntervalSince1970: 1_796_684_316)   // 2026-12-07 22:58:36 UTC
 
