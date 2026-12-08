@@ -3,7 +3,7 @@
   export type Surface = 'menubar' | 'app' | 'settings' | 'setup';
 
   /** Surfaces shown per platform, in gallery order. */
-  export const surfacesOf = (p: Platform): Surface[] => (p === 'ios' ? ['menubar', 'settings'] : ['menubar', 'app', 'settings']);
+  export const surfacesOf = (p: Platform): Surface[] => (p === 'ios' ? ['menubar', 'settings'] : ['menubar', 'app', 'settings', 'setup']);
 
   /** Natural pixel size of each mock, before the gallery scales it to fit. */
   export const mockSize = (p: Platform) => (p === 'ios' ? { w: 417, h: 876 } : { w: 1180, h: 760 });

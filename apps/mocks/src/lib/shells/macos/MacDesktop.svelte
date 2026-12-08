@@ -48,8 +48,7 @@
   button.item:hover, .item.open { background: rgba(0,0,0,.12); }
   :global(.p-macos.dark) button.item:hover, :global(.p-macos.dark) .item.open { background: rgba(255,255,255,.18); }
   .popover {
-    position: absolute; top: 34px; right: 148px; width: 340px; border-radius: var(--r-pop); z-index: 3;
-    background: var(--popover-bg); backdrop-filter: var(--blur); box-shadow: var(--shadow-pop);
+    position: absolute; top: 30px; right: 148px; width: 280px; z-index: 3;
   }
   .stage { position: absolute; inset: 28px 0 0; display: grid; place-items: center; }
 </style>

@@ -38,6 +38,7 @@
   let panes = $state<Record<Platform, PaneId>>({ macos: 'general', windows: 'general', linux: 'general', ios: 'general' });
   const setPage = (p: Platform) => (page: PageId) => (pages[p] = page);
   const setPane = (p: Platform) => (pane: PaneId) => (panes[p] = pane);
+  if (store.scenario === 'signed-out') for (const p of platforms) panes[p] = 'account';
   if (initial.focus) {
     if (initial.page) pages[initial.focus.platform] = initial.page;
     if (initial.pane) panes[initial.focus.platform] = initial.pane;
@@ -58,8 +59,8 @@
       focus = next.focus;
       dark = next.dark;
       if (next.focus && next.page) pages[next.focus.platform] = next.page;
-      if (next.focus && next.pane) panes[next.focus.platform] = next.pane;
-      if (next.scenario !== store.scenario && next.scenario in scenarios) store.load(next.scenario);
+      if (next.scenario !== store.scenario && next.scenario in scenarios) loadScenario(next.scenario as ScenarioId, next.pane);
+      else if (next.focus && next.pane) panes[next.focus.platform] = next.pane;
     };
     addEventListener('hashchange', onhash);
     return () => removeEventListener('hashchange', onhash);
@@ -71,10 +72,14 @@
   });
 
   // Signed out, Settings opens where the person can act: the Account pane.
-  $effect(() => {
-    const pane: PaneId = store.scenario === 'signed-out' ? 'account' : 'general';
-    for (const p of platforms) panes[p] = pane;
-  });
+  // Loading a scenario resets Settings to where the person can act (Account
+  // when signed out); a pane named in the URL wins.
+  function loadScenario(id: ScenarioId, pane?: PaneId) {
+    store.load(id);
+    const fallback: PaneId = id === 'signed-out' ? 'account' : 'general';
+    for (const p of platforms) panes[p] = fallback;
+    if (pane && focus) panes[focus.platform] = pane;
+  }
   // In the matrix every surface already has its own cell, so a request to
   // open another surface only matters when a cell wants to show the tray
   // flyout in place of its window; that is remembered per cell.
@@ -103,7 +108,7 @@
     <div class="controls">
       <label>
         <span>Scenario</span>
-        <select value={store.scenario} onchange={(e) => store.load(e.currentTarget.value as ScenarioId)}>
+        <select value={store.scenario} onchange={(e) => loadScenario(e.currentTarget.value as ScenarioId)}>
           {#each Object.entries(scenarios) as [id, s] (id)}<option value={id}>{s.label}</option>{/each}
         </select>
       </label>
@@ -151,7 +156,7 @@
         {/key}
       </div>
       <aside class="side">
-        <div class="tabs">
+        <div class="gallery-tabs">
           {#each surfacesOf(p) as s (s)}
             <button class:on={focus.surface === s} onclick={() => (focus = { platform: p, surface: s })}>{surfaceLabel[p][s]}</button>
           {/each}
