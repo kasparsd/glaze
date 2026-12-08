@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   buildBzffChunk, encodeBzmany2, framePayload, jamcrc32, BZFF_FLAG, BZFF_PAYLOAD_TERMINATOR,
 } from '../packages/protocol-ts/src/bzmany2.ts';
+import { BZFTP_PRELUDE, encodeBzftp } from '../packages/protocol-ts/src/bzftp.ts';
 import { makeProdFguid } from '../packages/protocol-ts/src/bzformat.ts';
 
 const hguid = 'b'.repeat(24);
@@ -24,6 +25,17 @@ const specs = [
 const entries = specs.map((s) => buildBzffChunk({ typeDigit: s.typeDigit, hguid, fileId: s.fileId, timestamp, payload: s.payload }));
 const batch = encodeBzmany2(fguid, entries);
 
+const changed = (bytes: Buffer, offset: number, value: number) => {
+  const copy = Buffer.from(bytes);
+  copy[offset] = value;
+  return copy.toString('hex');
+};
+const countOffset = 16 + fguid.length;
+const indexHashOffset = countOffset + 12 + entries.length * 44;
+const firstChunk = entries[0].chunk;
+const ftpBody = Buffer.from('00017f80ff', 'hex');
+const ftpFrame = encodeBzftp(ftpBody);
+
 const vector = {
   name: 'bzmany2-basic',
   description: 'Two-chunk bz_many_files_2 batch with upload-shaped payloads (flag + body + 0x71). ' +
@@ -38,6 +50,27 @@ const vector = {
     chunks: entries.map((e) => ({ chunk_hex: e.chunk.toString('hex'), content_sha1_hex: e.contentSha1.toString('hex') })),
     batch_hex: batch.toString('hex'),
     batch_sha256: createHash('sha256').update(batch).digest('hex'),
+  },
+  bzftp: {
+    body_hex: ftpBody.toString('hex'),
+    frame_hex: ftpFrame.toString('hex'),
+    invalid: {
+      tampered: changed(ftpFrame, BZFTP_PRELUDE.length, 0xff),
+      truncated: ftpFrame.subarray(0, -1).toString('hex'),
+    },
+  },
+  invalid_batches: {
+    truncated: batch.subarray(0, -1).toString('hex'),
+    short_header: batch.subarray(0, countOffset + 12).toString('hex'),
+    wrong_magic: changed(batch, 0, 0),
+    total_size: changed(batch, countOffset + 12 - 1, batch[countOffset + 11] === 0x30 ? 0x31 : 0x30),
+    index_sha1: changed(batch, indexHashOffset, batch[indexHashOffset] ^ 1),
+    oversized_count: Buffer.concat([batch.subarray(0, countOffset), Buffer.from('ffff'), batch.subarray(countOffset + 4)]).toString('hex'),
+  },
+  invalid_chunks: {
+    wrong_magic: changed(firstChunk, 1, 0),
+    jamcrc: changed(firstChunk, firstChunk.length - 1, firstChunk.at(-1)! ^ 1),
+    missing_terminator: buildBzffChunk({ ...specs[0], hguid, timestamp, payload: specs[0].payload.subarray(0, -1) }).chunk.toString('hex'),
   },
   primitives: {
     jamcrc32_123456789: jamcrc32(Buffer.from('123456789')).toString(16),

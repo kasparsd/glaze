@@ -1,7 +1,7 @@
 //! Shared conformance vectors (`conformance/vectors/*.json`, generated from the canonical
 //! TypeScript codec): the Rust implementation must reproduce every vector byte-for-byte.
 
-use bzkit::livewire;
+use bzkit::{bzftp, livewire};
 use chrono::{TimeZone, Utc};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -80,6 +80,33 @@ fn rust_reproduces_every_conformance_vector() {
             s(&v["expected"], "batch_hex"),
             "{file}: batch bytes"
         );
+
+        let ftp = &v["bzftp"];
+        let body = hex::decode(s(ftp, "body_hex")).unwrap();
+        let frame = hex::decode(s(ftp, "frame_hex")).unwrap();
+        assert_eq!(bzftp::encode_bzftp(&body), frame, "{file}: bzftp encoding");
+        let decoded = bzftp::decode_bzftp(&frame).unwrap();
+        assert!(decoded.sha1_valid);
+        assert_eq!(decoded.body, body);
+
+        for (group, cases) in [
+            ("bzftp", &ftp["invalid"]),
+            ("batch", &v["invalid_batches"]),
+            ("chunk", &v["invalid_chunks"]),
+        ] {
+            for (name, value) in cases.as_object().unwrap() {
+                let bytes = hex::decode(value.as_str().unwrap()).unwrap();
+                let accepted = match group {
+                    "bzftp" => bzftp::decode_bzftp(&bytes).is_ok_and(|v| v.sha1_valid),
+                    "batch" => livewire::decode_bzmany2(&bytes).is_ok_and(|v| v.index_sha1_valid),
+                    _ => livewire::decode_bzff_chunk(&bytes).is_ok_and(|v| {
+                        livewire::payload_is_terminated(&v.payload)
+                            && livewire::verify_bzff_trailer(&bytes)
+                    }),
+                };
+                assert!(!accepted, "{file}: accepted invalid {group}/{name}");
+            }
+        }
 
         let p = &v["primitives"];
         assert_eq!(

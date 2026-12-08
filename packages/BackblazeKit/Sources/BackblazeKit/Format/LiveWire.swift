@@ -272,7 +272,7 @@ public enum LiveWire {
             }
             return v
         }
-        guard b.count >= fixed, ascii(0, manyFilesMagic.count) == manyFilesMagic else {
+        guard b.count >= fixed + 20, ascii(0, manyFilesMagic.count) == manyFilesMagic else {
             throw BZError.format("bad bz_many_files_2 magic")
         }
         guard b[15] == UInt8(ascii: "0") else { throw BZError.format("bad bz_many_files_2 lead byte") }

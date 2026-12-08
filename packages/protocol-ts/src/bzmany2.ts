@@ -242,15 +242,24 @@ export interface DecodedBzmany2 {
 
 export function decodeBzmany2(buf: Buffer): DecodedBzmany2 {
   if (!buf.subarray(0, 15).equals(BZMANY2_MAGIC)) throw new Error('bad bz_many_files_2 magic');
+  if (buf.length < 16 + FGUID_LEN + 12 + 20) throw new Error('truncated batch header');
+  const readHex = (offset: number, length: number): string => {
+    const field = buf.subarray(offset, offset + length).toString('latin1');
+    if (!/^[0-9a-f]+$/i.test(field)) throw new Error('invalid batch hex field');
+    return field;
+  };
   let p = 15 + 1; // magic + lead byte
   const fguid = buf.subarray(p, p + FGUID_LEN).toString('ascii'); p += FGUID_LEN;
-  const count = parseInt(buf.subarray(p, p + 4).toString('ascii'), 16); p += 4;
-  const totalSize = parseInt(buf.subarray(p, p + 8).toString('ascii'), 16); p += 8;
+  const count = parseInt(readHex(p, 4), 16); p += 4;
+  const totalSize = parseInt(readHex(p, 8), 16); p += 8;
+
+  if (totalSize !== buf.length) throw new Error('batch totalSize mismatch');
+  if (p + count * INDEX_ENTRY + 20 > buf.length) throw new Error('batch index overruns buffer');
 
   const index: Array<{ fileId: bigint; len: number; sha1: Buffer }> = [];
   for (let i = 0; i < count; i++) {
-    const fileId = BigInt('0x' + buf.subarray(p, p + 16).toString('ascii'));
-    const len = parseInt(buf.subarray(p + 16, p + 24).toString('ascii'), 16);
+    const fileId = BigInt('0x' + readHex(p, 16));
+    const len = parseInt(readHex(p + 16, 8), 16);
     const sha1 = buf.subarray(p + 24, p + 44);
     index.push({ fileId, len, sha1 }); p += INDEX_ENTRY;
   }
@@ -260,8 +269,10 @@ export function decodeBzmany2(buf: Buffer): DecodedBzmany2 {
 
   const entries: Bzmany2Entry[] = [];
   for (const e of index) {
+    if (p + e.len > buf.length) throw new Error('batch chunk overruns buffer');
     entries.push({ fileId: e.fileId, contentSha1: e.sha1, chunk: buf.subarray(p, p + e.len) });
     p += e.len;
   }
+  if (p !== buf.length) throw new Error('trailing batch bytes');
   return { fguid, totalSize, indexSha1Valid, entries };
 }

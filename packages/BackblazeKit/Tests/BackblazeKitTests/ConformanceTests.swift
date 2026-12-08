@@ -47,9 +47,31 @@ final class ConformanceTests: XCTestCase {
             let batch = try LiveWire.encodeBzmany2(fguid: fguid, entries: entries)
             XCTAssertEqual(Self.hex(batch), expected["batch_hex"] as? String, "\(name): batch bytes")
 
+            let ftp = try XCTUnwrap(v["bzftp"] as? [String: Any])
+            let body = try Self.unhex(XCTUnwrap(ftp["body_hex"] as? String))
+            let frame = try Self.unhex(XCTUnwrap(ftp["frame_hex"] as? String))
+            XCTAssertEqual(BzFtp.encodeBzftp(body), frame)
+            let decoded = try BzFtp.decodeBzftp(frame)
+            XCTAssertTrue(decoded.sha1Valid)
+            XCTAssertEqual(decoded.body, body)
+
+            try assertRejected(ftp["invalid"]) { try BzFtp.decodeBzftp($0).sha1Valid }
+            try assertRejected(v["invalid_batches"]) { try LiveWire.decodeBzmany2($0).indexSha1Valid }
+            try assertRejected(v["invalid_chunks"]) { bytes in
+                let chunk = try LiveWire.decodeBzffChunk(bytes)
+                return LiveWire.payloadIsTerminated(chunk.payload) && LiveWire.verifyBzffTrailer(bytes)
+            }
+
             let prim = try XCTUnwrap(v["primitives"] as? [String: Any])
             XCTAssertEqual(String(LiveWire.jamcrc32(Data("123456789".utf8)), radix: 16), prim["jamcrc32_123456789"] as? String)
             XCTAssertEqual(String(LiveWire.jamcrc32(Data()), radix: 16), prim["jamcrc32_empty"] as? String)
+        }
+    }
+
+    private func assertRejected(_ vectors: Any?, by validate: (Data) throws -> Bool) throws {
+        for (name, hex) in try XCTUnwrap(vectors as? [String: String]) {
+            let bytes = try Self.unhex(hex)
+            XCTAssertFalse((try? validate(bytes)) ?? false, "accepted invalid vector \(name)")
         }
     }
 
