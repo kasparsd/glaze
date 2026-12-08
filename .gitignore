@@ -9,6 +9,8 @@ DerivedData/
 
 # --- runtime state ---
 apps/emulator/data/
+docs/plan/
+docs/plans/
 
 # --- secrets / keys / local env (none should ever be committed) ---
 *.pem
