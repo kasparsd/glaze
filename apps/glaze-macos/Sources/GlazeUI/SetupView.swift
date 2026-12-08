@@ -32,6 +32,7 @@ public struct SetupView: View {
     @ObservedObject var setup: SetupCoordinator
     let onClose: () -> Void
     let pickFolders: @MainActor () -> [String]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(setup: SetupCoordinator, onClose: @escaping () -> Void = {},
                 pickFolders: @escaping @MainActor () -> [String] = FolderPicker.choose) {
@@ -44,7 +45,7 @@ public struct SetupView: View {
             content.padding(.top, 18)
             Spacer(minLength: 12)
             if let e = setup.errorMessage {
-                Label { Text(e).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true) } icon: {
+                Label { Text(e).font(.callout).fixedSize(horizontal: false, vertical: true) } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 .labelStyle(TightLabel())
@@ -54,7 +55,7 @@ public struct SetupView: View {
         }
         .padding(28)
         .frame(width: 500, height: 440, alignment: .topLeading)
-        .animation(.default, value: setup.step)
+        .animation(reduceMotion ? nil : .default, value: setup.step)
     }
 
     // MARK: Header
@@ -76,14 +77,31 @@ public struct SetupView: View {
     private var header: some View {
         let i = info
         return HStack(alignment: .top, spacing: 14) {
-            Image(systemName: i.symbol).font(.system(size: 34))
-                .foregroundStyle(setup.step == .done ? Color.green : Color.accentColor).frame(width: 40)
+            stepBadge(i.symbol)
             VStack(alignment: .leading, spacing: 4) {
-                Text(i.title).font(.system(size: 20, weight: .semibold))
-                Text(i.subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                Text(i.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(i.subtitle).font(.body).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Step glyph on a glass disc (macOS 26+); green on completion.
+    private func stepBadge(_ symbol: String) -> some View {
+        let done = setup.step == .done
+        return Group {
+            if #available(macOS 26, *) {
+                Image(systemName: symbol).foregroundStyle(.white)
+            } else {
+                Image(systemName: symbol).foregroundStyle(done ? Color.green : Color.accentColor)
+            }
+        }
+        .font(.system(size: 22, weight: .semibold))
+        .frame(width: 48, height: 48)
+        .glazeSurface(in: Circle(), tint: done ? .green : .accentColor)
+        .glazeSymbolReplace(reduceMotion: reduceMotion)
+        .accessibilityHidden(true)
     }
 
     // MARK: Content
@@ -129,9 +147,9 @@ public struct SetupView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
                         Text((path as NSString).abbreviatingWithTildeInPath)
-                            .font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                            .font(.body).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
-                        Button { setup.removeFolder(path) } label: { Image(systemName: "minus.circle") }
+                        Button { setup.removeFolder(path) } label: { Image(systemName: "minus.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(.secondary)
                             .help("Remove").accessibilityLabel("Remove \(path)")
                     }
@@ -142,8 +160,8 @@ public struct SetupView: View {
                     Text("No folders chosen").foregroundStyle(.secondary).padding(10)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quinary))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator))
             SetupButton(title: "Add Folder…", kind: .secondary) { setup.addFolders(pickFolders()) }
         }
     }
@@ -199,8 +217,9 @@ struct BusyLine: View {
         HStack(spacing: 8) {
             if snapshot { Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary) }
             else { ProgressView().controlSize(.small) }
-            Text(text).font(.system(size: 13)).foregroundStyle(.secondary)
+            Text(text).font(.body).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -210,16 +229,19 @@ struct ChoiceRow: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                Text(title).font(.system(size: 14)).foregroundStyle(.primary)
+                Text(title).font(.body).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 14).padding(.vertical, 12)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .glazeSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                      tint: selected ? Color.accentColor.opacity(0.22) : nil, interactive: true)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -234,7 +256,7 @@ struct SetupField: View {
     var body: some View {
         if snapshot {
             Text(text.isEmpty ? title : (secure ? String(repeating: "•", count: text.count) : text))
-                .font(.system(size: 14)).foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)
+                .font(.body).foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.white))
@@ -258,7 +280,7 @@ struct SetupCheckbox: View {
                 Image(systemName: isOn ? "checkmark.square.fill" : "square")
                     .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
                 Text(title)
-            }.font(.system(size: 13))
+            }.font(.body)
         } else {
             Toggle(title, isOn: $isOn).toggleStyle(.checkbox)
         }
@@ -275,17 +297,13 @@ struct SetupButton: View {
 
     var body: some View {
         if snapshot {
-            Text(title).font(.system(size: 13, weight: kind == .primary ? .medium : .regular))
-                .foregroundStyle(kind == .primary ? Color.white : Color.primary)
-                .padding(.horizontal, 16).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6)
-                    .fill(kind == .primary ? Color.accentColor : Color.primary.opacity(0.1)))
-                .opacity(enabled ? 1 : 0.4)
+            DrawnButtonLook(prominent: kind == .primary, enabled: enabled) { Text(title) }
         } else if kind == .primary {
-            Button(title, action: action).buttonStyle(.borderedProminent).controlSize(.large)
+            Button(title, action: action).glazeButton(prominent: true).controlSize(.large)
                 .keyboardShortcut(.defaultAction).disabled(!enabled)
         } else {
-            Button(title, action: action).buttonStyle(.bordered).controlSize(.large).disabled(!enabled)
+            Button(title, action: action).glazeButton(prominent: false).controlSize(.large)
+                .disabled(!enabled)
         }
     }
 }
@@ -301,14 +319,15 @@ struct RecoveryKeyBox: View {
                 ForEach(Array(Strings.recoveryKeyRows(key).enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 14) {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, g in
-                            Text(g).font(.system(size: 22, weight: .semibold, design: .monospaced))
+                            Text(g).font(.system(.title, design: .monospaced).weight(.semibold))
                         }
                     }
                 }
             }
             .textSelection(.enabled)
             .frame(maxWidth: .infinity).padding(.vertical, 16)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quinary))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.separator))
             .accessibilityLabel("Recovery key: \(key.replacingOccurrences(of: "-", with: " "))")
             SetupButton(title: copied ? "Copied" : "Copy", kind: .secondary) {
                 NSPasteboard.general.clearContents()

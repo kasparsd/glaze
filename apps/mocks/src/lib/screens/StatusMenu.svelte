@@ -145,6 +145,20 @@
   .row:hover :global(.g-icon), .row:hover kbd { color: inherit; }
   hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 0; }
 
+  /* macOS 26: glass badge for the state, system glass-prominent capsule button, rounded menu highlights.
+     MenuView.swift: StatusHeader.badge, PrimaryButton, MenuRow. */
+  :global(.p-macos) header > :global(.g-icon) {
+    width: 44px; height: 44px; padding: 12px; box-sizing: border-box; border-radius: 50%; flex: none;
+    color: #fff; background: color-mix(in srgb, var(--tone) 88%, transparent); box-shadow: var(--glass-edge), 0 2px 8px rgba(0,0,0,.15);
+  }
+  :global(.p-macos) header.tone-muted > :global(.g-icon) { color: var(--text-2); background: var(--glass-fill); }
+  :global(.p-macos) .backups { gap: 12px; }
+  :global(.p-macos) .cap { background: var(--glass-fill); box-shadow: var(--glass-edge); padding: 2px 7px; font-size: 10px; }
+  :global(.p-macos) .primary { border-radius: 999px; padding: 9px 0; box-shadow: var(--glass-edge), 0 2px 8px rgba(10,132,255,.3); }
+  :global(.p-macos) .actions { gap: 0; padding: 8px 8px 8px; }
+  :global(.p-macos) .row { padding: 6px 10px; border-radius: 8px; }
+  :global(.p-macos) .div { margin: 0 16px; }
+
   :global(.p-windows) .row { padding: 8px 10px; border-radius: 4px; }
   :global(.p-windows) .row:hover { background: var(--bg-hover); color: var(--text); }
   :global(.p-windows) .row:hover :global(.g-icon), :global(.p-windows) .row:hover kbd { color: var(--text-2); }

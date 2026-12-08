@@ -103,3 +103,30 @@ thing protecting a Mac that backs up to Backblaze:
 What unlocks the Backblaze takeover is one verification run on a real account: upload a
 known file with Glaze, then find and restore it through Backblaze's own restore. The steps
 are in [backblaze-takeover-verification.md](backblaze-takeover-verification.md).
+
+## Design
+
+The app follows the current macOS design language (Liquid Glass, macOS 26) using system components, not custom drawing.
+
+**HIG rules applied (menu bar extra, windows, controls)**
+
+- The menu is a `MenuBarExtra` in `.window` style: the system supplies the glass panel, so the views draw no panel background of their own. Content sits on it with standard margins and `Divider`s.
+- Glass is for controls and status chrome, not content: the state badge, the Backblaze capsule, the setup choice cards and the buttons. Text and lists stay on the system background.
+- One prominent action per surface (`.glassProminent`), everything else secondary (`.glass`) or a plain menu row. Menu rows keep the standard menu look: accent highlight under the pointer or keyboard focus, and a real `⌘Q` shortcut on Quit.
+- The menu bar icon is a plain SF Symbol, so the system renders it as a template image (tinted for light/dark bars and wallpapers). Each state has its own shape, so status never depends on colour. It pulses while backing up, unless Reduce Motion is on.
+- Type uses text styles (`.body`, `.callout`, `.headline`), not fixed point sizes. Colours are semantic (`.primary`, `.secondary`, system green/orange/red, the accent colour); nothing is hard-coded except white on tinted glass.
+- Accessibility: the header is one labelled element, decorative badges are hidden from VoiceOver, icon-only buttons have labels, choice rows carry the selected trait, rows are focusable for keyboard navigation, and animations check Reduce Motion. Glass respects Reduce Transparency and Increase Contrast automatically; the fallback surfaces add a hairline outline when Increase Contrast is on.
+- Honest wording is unchanged: a Backblaze destination says "Uploaded", never "backed up".
+
+**Availability strategy**
+
+`Package.swift` still targets macOS 13. Glass-era APIs (`glassEffect`, `.glass` / `.glassProminent` button styles) are used only behind `if #available(macOS 26, *)`, inside the small helpers in `GlazeUI/GlassSupport.swift` (`glazeSurface`, `glazeButton`). Older systems get a thin material with a hairline and `.bordered` / `.borderedProminent` buttons from the same call sites, so there is one view tree. Symbol effects are gated at macOS 14/15 the same way.
+
+**How snapshots are rendered**
+
+`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png` (light, plus `-dark` for `backed-up` and `setup-destination`) with `ImageRenderer`. SwiftUI glass does render there, with two caveats:
+
+- Glass is composited by the window server. `ImageRenderer` draws it as empty until the process has shown a window, so the tool keeps a tiny transparent window up for the run, and it must run outside a sandbox.
+- AppKit-backed controls (buttons, text fields, checkboxes) don't render, so `glazeSnapshotMode` swaps in drawn look-alikes. The menu panel and setup window chrome are drawn around the views over a wallpaper-like backdrop, to show translucency.
+
+Capturing a real window instead (`screencapture`, ScreenCaptureKit) needs Screen Recording permission, which a build shell lacks. The images show the intended look; they are not screenshots of the live panel.

@@ -190,6 +190,24 @@
   .content > .btn { align-self: flex-start; }
   .content > .btn.center { align-self: center; }
 
+  /* macOS 26: glass disc behind the step symbol, glass choice cards, capsule buttons, concentric corners.
+     SetupView.swift: stepBadge, ChoiceRow, SetupButton. */
+  :global(.p-macos) header > :global(.g-icon) {
+    width: 48px; height: 48px; padding: 13px; box-sizing: border-box; border-radius: 50%; flex: none; color: #fff;
+    background: color-mix(in srgb, var(--accent) 90%, transparent); box-shadow: var(--glass-edge), 0 2px 8px rgba(0,0,0,.15);
+  }
+  :global(.p-macos) header > :global(.g-icon.done) { background: color-mix(in srgb, var(--ok) 90%, transparent); }
+  :global(.p-macos) h2 { font-size: 22px; }
+  :global(.p-macos) header p { font-size: 13px; }
+  :global(.p-macos) .choices { gap: 10px; }
+  :global(.p-macos) .choice { padding: 12px 14px; border-radius: 16px; background: var(--glass-fill); box-shadow: var(--glass-edge); align-items: center; }
+  :global(.p-macos) .choice[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 22%, var(--glass-fill)); }
+  :global(.p-macos) .radio { transform: none; }
+  :global(.p-macos) .folders, :global(.p-macos) .key { border-radius: 12px; }
+  :global(.p-macos) .key { border-radius: 16px; }
+  :global(.p-macos) .btn { border-radius: 999px; padding: 7px 18px; background: var(--glass-fill); box-shadow: var(--glass-edge), 0 1px 3px rgba(0,0,0,.12); }
+  :global(.p-macos) .btn.primary { background: var(--accent); }
+
   :global(.p-ios) .btn { border-radius: 999px; padding: 10px 20px; }
   :global(.p-ios) .setup { padding: 0; background: transparent; }
   :global(.p-linux) .btn { border-radius: 8px; font-weight: 700; }

@@ -1,4 +1,4 @@
-/* macOS 26: SF Pro, inset grouped forms, translucent sidebar, blue accent. */
+/* macOS 26 (Liquid Glass): SF Pro, concentric rounded surfaces, glass popover and badges, blue accent. */
 .p-macos {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --fs: 13px;
@@ -24,12 +24,14 @@
   --control-bg: #fff;
   --control-border: rgba(0,0,0,.14);
   --control-h: 24px;
-  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pop: 12px;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pop: 22px; --r-win: 26px;
   --row-pad: 8px 12px;
   --switch-w: 32px; --switch-h: 18px;
   --shadow-window: 0 0 0 .5px rgba(0,0,0,.25), 0 24px 70px rgba(0,0,0,.28);
-  --shadow-pop: 0 0 0 .5px rgba(0,0,0,.2), 0 12px 40px rgba(0,0,0,.22);
-  --popover-bg: rgba(246,246,248,.86);
+  --shadow-pop: 0 0 0 .5px rgba(0,0,0,.2), 0 12px 40px rgba(0,0,0,.22), var(--glass-edge);
+  --popover-bg: linear-gradient(160deg, rgba(255,255,255,.62), rgba(255,255,255,.38));
+  --glass-edge: inset 0 0 0 .5px rgba(255,255,255,.7), inset 0 1px 0 rgba(255,255,255,.8);
+  --glass-fill: rgba(255,255,255,.45);
   --blur: saturate(180%) blur(30px);
 }
 .p-macos.dark {
@@ -50,6 +52,8 @@
   --control-bg: rgba(255,255,255,.1);
   --control-border: rgba(255,255,255,.08);
   --shadow-window: 0 0 0 .5px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.1) inset, 0 24px 70px rgba(0,0,0,.5);
-  --shadow-pop: 0 0 0 .5px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.08) inset, 0 12px 40px rgba(0,0,0,.45);
-  --popover-bg: rgba(40,40,44,.82);
+  --shadow-pop: 0 0 0 .5px rgba(0,0,0,.6), 0 12px 40px rgba(0,0,0,.45), var(--glass-edge);
+  --popover-bg: linear-gradient(160deg, rgba(70,70,80,.55), rgba(40,40,50,.45));
+  --glass-edge: inset 0 0 0 .5px rgba(255,255,255,.18), inset 0 1px 0 rgba(255,255,255,.22);
+  --glass-fill: rgba(255,255,255,.12);
 }

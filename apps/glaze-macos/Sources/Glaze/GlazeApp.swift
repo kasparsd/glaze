@@ -51,9 +51,15 @@ struct MenuHost: View {
 struct MenuBarLabel: View {
     @ObservedObject var store: StatusStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isBackingUp: Bool { if case .backingUp = store.overall { return true } else { return false } }
 
     var body: some View {
+        // A plain SF Symbol is rendered as a template image: the system tints it for light/dark
+        // menu bars and wallpapers. Each state has its own shape, so status never relies on colour.
         Image(systemName: store.overall.symbolName)
+            .glazeActivityPulse(isBackingUp, reduceMotion: reduceMotion)
             .accessibilityLabel(store.overall.accessibilityLabel)
             .task {
                 await store.refresh()

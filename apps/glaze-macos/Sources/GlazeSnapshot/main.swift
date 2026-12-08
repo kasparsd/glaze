@@ -3,7 +3,11 @@ import AppKit
 import GlazeCore
 import GlazeUI
 
-// Renders the menu for fixture states to PNGs: `swift run GlazeSnapshot [outdir]`.
+// Renders the menu and setup window for fixture states to PNGs: `swift run GlazeSnapshot [outdir]`.
+// ImageRenderer draws SwiftUI's glassEffect surfaces, but not AppKit-backed controls (buttons, text
+// fields, checkboxes), so those are swapped for drawn look-alikes via `glazeSnapshotMode`.
+// (Capturing a real window needs Screen Recording permission, which a build/CI shell lacks.)
+// See docs/approach/macos-app.md.
 Strings.displayLocale = Locale(identifier: "en_US") // reproducible images
 let now = Date(timeIntervalSince1970: 1_765_207_200)
 func at(_ secondsAgo: Double) -> Double { now.timeIntervalSince1970 - secondsAgo }
@@ -40,23 +44,6 @@ let fixtures: [(String, StatusReport?, String?)] = [
     ("not-set-up", nil, nil),
 ]
 
-@MainActor func render() {
-    let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "snapshots")
-    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-    for (name, rep, err) in fixtures {
-        let store = StatusStore(report: rep, fetchError: err, now: { now })
-        let view = MenuView(store: store, actions: .none)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, .light)
-        let r = ImageRenderer(content: view)
-        r.scale = 2
-        guard let cg = r.cgImage else { print("failed: \(name)"); continue }
-        let rep = NSBitmapImageRep(cgImage: cg)
-        let url = outDir.appendingPathComponent("\(name).png")
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        print("wrote \(url.path)")
-    }
-}
 typealias SetupFixture = (String, SetupCoordinator)
 @MainActor func setupFixtures() -> [SetupFixture] {
     let key = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
@@ -72,19 +59,95 @@ typealias SetupFixture = (String, SetupCoordinator)
     ]
 }
 
-@MainActor func renderSetup() {
-    let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "snapshots")
-    for (name, coordinator) in setupFixtures() {
-        let view = SetupView(setup: coordinator)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, .light)
-            .environment(\.glazeSnapshotMode, true)
-        let r = ImageRenderer(content: view)
-        r.scale = 2
-        guard let cg = r.cgImage else { print("failed: \(name)"); continue }
-        let url = outDir.appendingPathComponent("\(name).png")
-        try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: url)
-        print("wrote \(url.path)")
+
+let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "snapshots")
+
+/// A wallpaper stand-in so translucency is visible behind the menu panel.
+struct Backdrop<Content: View>: View {
+    let dark: Bool
+    @ViewBuilder var content: Content
+    var body: some View {
+        content
+            .padding(36)
+            .background(LinearGradient(colors: dark ? [Color(red: 0.10, green: 0.12, blue: 0.25), Color(red: 0.35, green: 0.18, blue: 0.40)]
+                                                    : [Color(red: 0.55, green: 0.75, blue: 0.95), Color(red: 0.95, green: 0.80, blue: 0.85)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 }
-MainActor.assumeIsolated { render(); renderSetup() }
+
+/// What the MenuBarExtra window draws around `MenuView`: a rounded glass (macOS 26+) or material panel.
+struct PanelChrome<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+@MainActor func capture<V: View>(_ view: V, name: String, dark: Bool) {
+    let r = ImageRenderer(content: view
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.glazeSnapshotMode, true))
+    r.scale = 2
+    let url = outDir.appendingPathComponent("\(name).png")
+    guard let cg = r.cgImage,
+          let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { print("failed: \(name)"); return }
+    try? data.write(to: url)
+    print("wrote \(url.path)")
+}
+
+/// The setup window as macOS 26 draws it: a rounded window with a title bar and traffic lights.
+struct SetupWindowChrome<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        VStack(spacing: 0) {
+            ZStack {
+                HStack(spacing: 8) {
+                    ForEach([Color.red, .yellow, .green], id: \.self) { Circle().fill($0.opacity(0.85)).frame(width: 12, height: 12) }
+                    Spacer()
+                }
+                Text("Set Up Glaze").font(.headline)
+            }
+            .padding(.horizontal, 18).frame(height: 44)
+            content
+        }
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.15)))
+        .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
+    }
+}
+
+@MainActor func renderAll() {
+    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    for (name, rep, err) in fixtures {
+        let store = StatusStore(report: rep, fetchError: err, now: { now })
+        for dark in (name == "backed-up" ? [false, true] : [false]) {
+            let view = Backdrop(dark: dark) { PanelChrome { MenuView(store: store, actions: .none) } }
+            capture(view, name: name + (dark ? "-dark" : ""), dark: dark)
+        }
+    }
+    for (name, coordinator) in setupFixtures() {
+        for dark in (name == "setup-destination" ? [false, true] : [false]) {
+            capture(Backdrop(dark: dark) { SetupWindowChrome { SetupView(setup: coordinator) } },
+                    name: name + (dark ? "-dark" : ""), dark: dark)
+        }
+    }
+}
+
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.finishLaunching()
+// Glass is composited by the window server: ImageRenderer draws it as empty until the process has
+// shown at least one window. Keep a tiny transparent one up for the whole run.
+let primeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless],
+                           backing: .buffered, defer: false)
+primeWindow.contentView = NSHostingView(rootView: Color.clear)
+primeWindow.backgroundColor = .clear
+primeWindow.orderFront(nil)
+RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+MainActor.assumeIsolated { renderAll() }
