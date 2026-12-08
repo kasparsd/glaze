@@ -1,6 +1,7 @@
 // engine.ts — the performant backup pipeline (same design as the Swift engine):
 // event-driven ingestion, dirty-gate before hashing, bounded-concurrency
-// hash+encrypt, server-side dedup (filecheck), batch upload as one bzcomb.
+// hash+encrypt, client-side dedup within this backup, batch upload as one bzcomb.
+// (The official client dedups locally too; `filecheck` is a state check, not dedup.)
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -73,7 +74,7 @@ export class BackupEngine {
     }
   }
 
-  /** Drain the pending queue: hash+dedup+encrypt in parallel, upload as bzcombs. */
+  /** Drain the pending queue: hash, local dedup, encrypt in parallel, upload as bzcombs. */
   async processPending(): Promise<Progress> {
     const report: Progress = { considered: 0, uploaded: 0, deduped: 0, bytesUploaded: 0 };
     for (;;) {
@@ -87,10 +88,10 @@ export class BackupEngine {
         catch { this.index.remove(row.path); return null; }
         const sha1 = C.sha1Hex(data);
 
-        // server-side dedup: skip content the vault already stores
-        if (await this.client.fileCheckClean(sha1)) {
-          const fguid = makeFguid(this.hostHex40, sha1);
-          this.index.setHashed(row.path, sha1, fguid);
+        // client-side dedup: reuse content this backup already uploaded (never ask the server)
+        const twin = this.index.uploadedBySha1(sha1);
+        if (twin?.fguid) {
+          this.index.setHashed(row.path, sha1, twin.fguid);
           this.index.setUploaded(row.path);
           return { deduped: true } as const;
         }

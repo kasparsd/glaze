@@ -66,12 +66,18 @@ const bzff = encodeBzff({ origSize: plaintext.length, iv, sealedFEK, cipher });
 const fguid = makeFguid('a'.repeat(40), fileSha1);
 const comb = encodeBzcomb([{ fguid, bzff }]);
 
-const fc1 = await j(`${B2}/api/filecheck`, { sha1: fileSha1 }, H);
-assert(String(fc1.body).includes('file_check_is_clean="FALSE"'), 'filecheck FALSE before upload');
+// filecheck is a backup-state health check, not dedup (docs/protocol/spec.md §5).
+const fcSha = await j(`${B2}/api/filecheck`, { sha1: fileSha1 }, H);
+assert(String(fcSha.body).includes('file_check_is_clean="TRUE"'), 'filecheck ignores a content SHA-1 (no dedup probe)');
 
 const up = await fetch(`${B2}/api/upload_to_vault`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...H }, body: comb });
 const upBody = await up.json() as { result: string; numStored: number };
 assert(upBody.result === 'success' && upBody.numStored === 1, 'upload_to_vault stored 1 bzff');
+
+const fcOk = await j(`${B2}/api/filecheck`, { hguid: hostGuid, numbytesbzcf: String(bzff.length) }, H);
+assert(String(fcOk.body).includes('file_check_is_clean="TRUE"'), 'filecheck clean when the catalog size matches');
+const fcShrunk = await j(`${B2}/api/filecheck`, { hguid: hostGuid, numbytesbzcf: '0' }, H);
+assert(String(fcShrunk.body).includes('failure_reason="bzcomb_shrunk"'), 'filecheck flags bzcomb_shrunk when the client reports fewer bytes');
 
 const inv = await j(`${B2}/api/bz_comb_inventory`, { hostGuid }, H);
 const invBody = inv.body as { inventory?: Array<{ fguid: string }> };

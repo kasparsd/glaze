@@ -36,7 +36,7 @@ export interface Host {
 export interface StoredFile {
   fguid: string;
   hostGuid?: string;
-  sha1: string;        // plaintext content SHA-1 (the dedup key, as in filecheck)
+  sha1: string;        // plaintext content SHA-1 (from the emulator's stand-in fguid)
   bodySha1?: string;   // SHA-1 of the encoded bzff object (integrity)
   size: number;
   name: string;
@@ -134,8 +134,9 @@ export function allocHguids(n: number): string[] {
 export function nextFileId(): number { const id = db.counters.fileId++; persist(); return id; }
 
 // ---- vault / files ----
-export function hasFileSha1(sha1: string): boolean {
-  return Object.values(db.files).some(f => f.sha1 === sha1);
+/** Total stored catalog bytes for one host (what `filecheck` compares the client's report against). */
+export function combBytesForHost(hostGuid: string): number {
+  return listFilesForHost(hostGuid).reduce((n, f) => n + f.size, 0);
 }
 export function storeBzff(fguid: string, buf: Buffer, meta: Partial<StoredFile>): StoredFile {
   fs.writeFileSync(path.join(VAULT_DIR, fguid + '.bzff'), buf);

@@ -4,7 +4,7 @@
 //   npm run validate:prod   + read-only reality checks against production
 //
 // This is the TS client exercising the ACTUAL protocol: auth → PEK → fguid →
-// bzff/bzcomb build → filecheck dedup → vault upload → inventory → restore +
+// bzff/bzcomb build → vault upload → filecheck state check → inventory → restore +
 // decrypt, asserting round-trip integrity.
 
 import './proxy.ts';   // install proxy dispatcher before any fetch
@@ -47,15 +47,14 @@ async function validateEmulator(): Promise<void> {
   const fgs = await client.getFguids(2);
   ok(fgs.length === 2, 'get_fguids allocated 2 ids');
 
-  // dedup probe (clean before upload)
-  ok((await client.fileCheckClean(sha1)) === false, 'filecheck FALSE before upload');
-
   // upload
   const resp = await client.uploadToVault(encodeBzcomb([{ fguid, bzff }]));
   ok(resp.result === 'success' && resp.numStored === 1, 'upload_to_vault stored 1 bzff');
 
-  // dedup probe (clean after upload — server now has it)
-  ok((await client.fileCheckClean(sha1)) === true, 'filecheck TRUE after upload (dedup works)');
+  // filecheck is a state check, not dedup (docs/protocol/spec.md §5)
+  ok((await client.fileCheck({ numBytesBzcf: bzff.length })).clean, 'filecheck clean when the reported catalog size matches');
+  const shrunk = await client.fileCheck({ numBytesBzcf: 0 });
+  ok(!shrunk.clean && shrunk.bzcombShrunk, 'filecheck flags bzcomb_shrunk when the client reports fewer bytes');
 
   // inventory + restore + decrypt
   const inv = await client.combInventory();
