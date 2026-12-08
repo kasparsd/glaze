@@ -2,7 +2,8 @@
 
 The wire rules every implementation in this repo must follow. Evidence for each
 rule is in [capture-log.md](capture-log.md); this file is the short normative
-statement. The canonical codec is `packages/protocol-ts`.
+statement. The canonical codec is `packages/protocol-ts`. For what is
+solved-live vs. reconstructed vs. still open, see [coverage.md](coverage.md).
 
 Conventions: **hex** = lowercase ASCII hex digits. **raw** = binary bytes.
 All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred.

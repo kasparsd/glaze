@@ -7,6 +7,7 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | Area | File |
 |---|---|
 | Architecture (apps, packages, how a protocol change flows) | [architecture.md](architecture.md) |
+| Protocol coverage / state of the reverse | [protocol/coverage.md](protocol/coverage.md) |
 | Normative wire spec | [protocol/spec.md](protocol/spec.md) |
 | Raw capture log (evidence behind the spec) | [protocol/capture-log.md](protocol/capture-log.md) |
 | Live API verification report | [protocol/api-verification.md](protocol/api-verification.md) |
