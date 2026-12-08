@@ -133,6 +133,13 @@ unsupported, and the client says so.
 | `GET /glaze/v1/blobs` | same | `{blobs:[{name,size,sha256,updatedAt}]}` |
 | `DELETE /glaze/v1/blobs/<name>` | same | 204 / 404 |
 | `GET /glaze/v1/hosts` | `Authorization: <signed-in session authToken>` (unexpired) | `{hosts:[{hguid,nqhost,registeredAt,lastSync,hasEnvelope,meta}]}` for the session's account |
+| `GET /glaze/v1/hosts/<hguid>/max-file-id` | session authToken of the owning account, or the host's own write token | `{hguid,maxFileId,chunks}`; `maxFileId` is the highest stored chunk fileId (16 lowercase hex) or `null`. A client taking over an identity on a new machine picks ids above it. 404 for an unknown host or another account's, 401 without a token |
+
+Chunk ids are never overwritten with different content: `upload_batch_of_files` re-sends of an
+identical chunk (same size and SHA-1) are accepted, but a batch that carries a `(hguid, fileId)`
+already stored with different content is refused whole, HTTP 409 `reason="conflict"` with the
+offending ids in `glaze_detail` (nothing in the batch is stored). Details and durability:
+[apps/server.md](../apps/server.md).
 
 Blob names match `^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`. Blobs are scoped to
 the token's host; a token never reaches another host's blobs.
@@ -143,8 +150,15 @@ the token's host; a token never reaches another host's blobs.
   Upload the envelope. Print R once with clear instructions. Production destination: keep
   D = E (Backblaze's own restore decrypts with the escrowed key), skip the envelope and catalog,
   and say that this backup can't be recovered through glaze.
-- **`recovery setup`** (existing backup): rotates. New R; new D (the old one stays in
-  `data_keys`); upload the envelope. A backup signed in before this design has D = E. Setup
+- **`recovery setup`** (existing backup): rotates the recovery key R, the data key D (the old
+  one stays in `data_keys`) and the catalog key C (the old one stays in the envelope's
+  `old_catalog_keys`, newest first, so a segment still sealed under it opens). Crash-safe
+  order: ask for a full republish, store the new envelope, **show R at once**, save the keys
+  locally, then republish every segment under the new C and prune. A failed catalog publish is
+  only a warning: R is valid, recovery works (the envelope has the old C), and the publish
+  stays pending for the next pass. One small window remains: between the envelope upload and the
+  local key save (milliseconds); a crash there leaves a valid new R with an old local D, and
+  running `recovery setup` again fixes it. A backup signed in before this design has D = E. Setup
   moves it to a fresh D, so new versions are no longer readable by the server. Old versions
   remain sealed to the escrowed key; re-uploading them is a later option.
 - **`backup` / `watch`**: record the catalog revision and the file's drive as dirty in the same
@@ -160,17 +174,29 @@ the token's host; a token never reaches another host's blobs.
   3. `sync_host_info` for that hguid with the new session. Any signed-in session of the owning
      account works, so no keys are needed for this.
   4. Fetch the envelope, prompt for R (or `BZ_RECOVERY_KEY`), open it, write D and C.
-  5. Fetch every `catalog/*` segment, rebuild the index (files as uploaded at their recorded
-     version; chunks; `next_file_id`), and write `live-identity.json` and `prefix.json`.
+  5. Fetch the `catalog/*` segments **that `meta.drives` lists** (others are ignored with a
+     note: a stale segment is never trusted), rebuild the index (files as uploaded at their
+     recorded version; chunks), and write `live-identity.json` and `prefix.json`. Newest version
+     wins: an import never replaces a newer version with an older one, whichever order the
+     segments arrive in. `next_file_id` is raised past the highest id seen by a safety gap
+     (1,000,000), because the server cannot report a maximum.
   6. `restore` now works, and `backup` continues the same backup from this machine. This is
      glaze's version of Backblaze's "inherit backup state".
+- **Pruning.** After a full publication, `catalog/*` blobs not in the published `meta` are
+  deleted from the server (best effort: a failure is ignored and retried the next time).
+- **`takeover --backup N`** (a backup copied to another Mac): re-reads the catalog, raises
+  `next_file_id` by the same gap, and records this machine's id. The client stores the machine id
+  (macOS IOPlatformUUID, Linux `/etc/machine-id`, Windows MachineGuid) at registration. A
+  different id later raises the `moved` health problem and refuses uploads until `takeover`;
+  profiles from before this adopt the current id silently. `BZCLIENT_MACHINE_ID` overrides it
+  (tests and support).
 - **`status`** shows the recovery state: `ready` (an envelope with the current D exists),
   `not set up`, or `legacy key escrowed` (D = E; run `recovery setup`).
 
 ## 5. What this does not do yet
 
-- Deleting a drive's segment once the drive has no backed-up files left (a stale segment
-  re-imports files that are no longer backed up; harmless, but untidy).
+- Reading the highest fileId from the server: it has no such call, so `recover` and `takeover`
+  use the catalog maximum plus a safety gap.
 - Recording the backup's source paths for the recovered machine: after `recover`, run
   `backup <paths>` once.
 

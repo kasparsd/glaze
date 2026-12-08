@@ -33,7 +33,9 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
      "sources": ["/Users/me"],
      "files": 120345, "uploaded": 120300, "pending": 45, "rejected": 0,
      "last_backup_at": 1765203600,
-     "health": [{"condition": "pending", "detail": "45 files waiting"}]}
+     "last_complete_pass_at": 1765203600,
+     "absent_sources": [{"path": "/Volumes/Photos SSD", "label": "Photos SSD", "since": 1765100000}],
+     "health": [{"condition": "pending", "kind": "progress", "detail": "45 files waiting"}]}
   ]
 }
 ```
@@ -42,13 +44,27 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 - `destination`: `glaze` | `backblaze`. `recovery`: `ready` | `not_set_up` | `unsupported` |
   `unregistered`.
 - `last_backup_at`: epoch seconds of the last completed upload, or `null`.
-- `health`: the same conditions as `status --check` (empty = healthy).
+- `last_complete_pass_at` (added; `last_backup_at` is unchanged): epoch seconds of the last pass that finished with nothing left to do (no pending, rejected or changed files, no refusal). `stale` follows this, not `last_backup_at`, so a Mac whose files have not changed stays healthy. `null` until a first full pass.
+- `absent_sources` (added): recorded sources that are not there now (an unplugged drive), each with `path`, a friendly volume `label` and `since` (epoch seconds of the first time it was missing). The rest of the backup carries on without them.
+- `health`: the same conditions as `status --check` (empty = healthy). Each entry has `condition`, `detail` and, added, `kind`: `problem` | `progress` | `info`. `status --check` and the notify hook ignore `info`.
+- Condition names and kinds (`HEALTH_CONDITIONS` in `bzengine::app`): `unregistered`, `moved`, `recovery`, `catalog`, `unverified`, `stale`, `rejected`, `unreadable`, `full_disk_access`, `drives` are problems; `pending` is progress; `drive_absent` is info. `stale` is a problem only after the age limit has passed since the last complete pass (or since registration, when none has finished yet); a first backup that is under way, or that has files waiting, reports `pending` progress ("first backup in progress: N file(s) waiting") instead.
+- New conditions: `moved` ("this backup belongs to another Mac": the machine id stored at registration differs from this Mac's; uploads are refused until `takeover`), `full_disk_access` (macOS only; the daemon probes protected locations directly: EPERM means no access, ENOENT is inconclusive, so it is never raised on a guess; the probe result is also in `daemon.json`), `drive_absent` (info: "Photos SSD not connected for 3d0h; it backs up again when it is back (flagged after 7 day(s))"), and `drives` (problem: the same source once it has been gone for `max_drive_absence_days`, default 7).
+- `unreadable` is for per-file errors only. The detail starts with the count, then the first path and its reason: "1204 files can't be read: first /Users/me/Library/Mail (Operation not permitted)" ("1 file can't be read: …" for one).
+- Limits: `status` takes `--max-age-hours` and `--max-drive-absence-days`, and also reads the limits the daemon runs with from `daemon.json` (`limits`), so the app sees the same verdict as the daemon. Per value the order is flag, then `daemon.json`, then env (`BZCLIENT_MAX_AGE_HOURS`, `BZCLIENT_MAX_DRIVE_ABSENCE_DAYS`), then the default.
 - Unknown fields must be ignored by readers. `v` bumps only on a breaking change. The app decodes `v`; if `v > 1` it shows a gentle "Update Glaze" note and keeps working with the fields it knows.
 - Conditions the app classifies today: `pending` (progress), `unverified` (info), `unregistered` (not set up), and everything else a problem, including unknown future ones. `moved` ("This backup belongs to another Mac", action Take Over Backup… = `bzclient --backup N takeover`) and `full_disk_access` are classified ahead of the engine emitting them. `stale` with "no completed backup recorded" is progress ("First backup in progress") while files are pending or a backup is running.
 - Full Disk Access is inferred only from `full_disk_access`, or (until it exists) an `unreadable` whose detail says "Operation not permitted"/EPERM. Other `unreadable` errors show as "N files couldn't be read".
 
 **Daemon state file** `D/daemon.json`: the daemon's half of the above (`pid`, `state`,
-`paused`, `started_at`, `last_error`, `updated_at`), rewritten atomically on change.
+`paused`, `started_at`, `last_error`, `updated_at`), rewritten atomically on change. Added fields:
+`limits` (`max_age_hours`, `max_drive_absence_days`, `catalog_interval_secs`: what the daemon runs
+with) and `full_disk_access` (`true`/`false`, from its own probe; absent when unknown).
+
+**Daemon logs.** The service writes launchd's output to `D/logs/launcher.log` (tiny). The daemon
+redirects its own stdout/stderr to `D/logs/daemon.log` (`bzclient daemon --log-file <path>`, set in the
+plist) and rotates it at about 5 MB (`BZCLIENT_LOG_MAX_BYTES` overrides), keeping one old copy
+(`daemon.log.1`). launchd opens `StandardOutPath` itself, so renaming that file would not redirect it; the
+daemon re-opens its own file instead.
 `status --json` reads it, and reports `running: false` when the pid is gone.
 
 **Commands** (each exits 0 on success; the app shows stderr on failure):
@@ -57,10 +73,12 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 |---|---|
 | `bzclient pause` / `bzclient resume` | create/remove `D/paused`; the daemon finishes the batch in flight and then idles |
 | `bzclient backup --all` | run a pass now (the daemon serializes it via the per-backup lock) |
-| `bzclient --backup <name> restore <path> --to <dest>` | restore one file. The app names the backup: the one whose `sources` contain the path (longest canonical-prefix match; asks if none or tied). Without `--backup`, bzclient uses `default` |
-| `bzclient --backup <name> recovery setup` | New Recovery Key…: the key is parsed from stdout (the line of dash-separated groups), shown with the same confirm flow; the old key stops working |
-| `bzclient --backup <name> backup --dry-run <folders…>` | records the folders (replacing the old list) without uploading; used by setup and Choose Folders…. A running daemon restarts that backup's watch |
-| `bzclient --backup <name> takeover` | Take Over Backup… (not in bzclient yet) |
+| `bzclient --backup <name> ls [--under <path>] --json` | list what can be restored (below) |
+| `bzclient --backup <name> restore <path> --to <dest>` | restore one file. The app names the backup: the one whose `sources` contain the path (longest canonical-prefix match; asks if none or tied). `--version <uploaded_at>` (epoch seconds from `ls`; a number below 10^9 is an index, newest first: 0 is the latest, 1 the one before) restores an older version. Without `--backup`, bzclient picks the only backup, or the one whose index holds the path, and otherwise errors naming the choices. Read-only commands (`restore`, `ls`, `status`) never create a backup: a typo is "no such backup" |
+| `bzclient --backup <name> recovery setup [--json]` | New Recovery Key…: the key is printed the moment the server holds it. With `--json` one line: `{"v":1,"recovery_key":"…","retired_keys":n,"catalog_published":bool,"warning":null\|"…"}`. `catalog_published: false` plus a `warning` means the key is valid but the catalog republish is pending (the next pass retries it). It rotates the data key and the catalog key; the old recovery key stops working |
+| `bzclient --backup <name> sources set <paths…>` | replaces the recorded sources without scanning or uploading; the recorded excludes are kept. A path that is not there is still recorded (an unplugged drive). A running daemon restarts that backup's watch |
+| `bzclient --backup <name> backup --dry-run <folders…>` | records the folders without uploading. Without `--exclude` it now keeps the recorded excludes (it used to reset them); with `--exclude` it replaces them |
+| `bzclient --backup <name> takeover` | Take Over Backup…: for a backup copied from another Mac. Re-reads the catalog, raises the next fileId by a safety gap (1,000,000) so ids never collide with the other Mac's, and records this Mac's id. Works offline for a backup without recovery |
 | `bzclient service install` / `uninstall` | LaunchAgent `~/Library/LaunchAgents/net.glaze.bzclient.plist` running `bzclient daemon` |
 
 ## Setup from the app: `signin --json`
@@ -71,13 +89,15 @@ lines, one object per line on stdout. The app answers each challenge with one li
 and human text goes to stderr only.
 
 ```json
-{"event":"challenge","type":"password"}
-{"event":"challenge","type":"totp"}            // or "sms" (the code was just sent), "email", …
-{"event":"error","message":"credential problem: bad_password","retryable":true}
-{"event":"registered","backup":"default","server":"https://…","hguid":"…","account_id":"…",
+{"v":1,"event":"challenge","type":"password"}
+{"v":1,"event":"challenge","type":"totp"}            // or "sms" (the code was just sent), "email", …
+{"v":1,"event":"error","message":"credential problem: bad_password","retryable":true}
+{"v":1,"event":"registered","backup":"default","server":"https://…","hguid":"…","account_id":"…",
  "destination":"glaze","recovery":"ready","recovery_key":"ABCD-EFGH-…"}
 ```
 
+- Every line carries `"v":1` (added). Readers ignore unknown fields.
+- A backup that is already registered is not replaced: `signin` (also with `--json`) ends with a non-retryable error that mentions `--force`, and changes nothing. `signin --force` registers anew and keeps the old keys under `keys/old` so older versions stay restorable.
 - After a `retryable` error the same challenge is re-sent, up to 3 attempts per challenge.
   A fatal error is `{"event":"error","retryable":false}` and exit 1.
 - `recovery_key` is present only on a `glaze` destination with `recovery: "ready"`. The app
@@ -96,6 +116,8 @@ Paths: the CLI records sources and indexes files under their **canonical** path
 (`realpath`), so the initial scan and the FSEvents-driven daemon agree, for example on
 `/var` vs `/private/var`. `restore <path>` canonicalizes its argument the same way, and
 falls back to the absolute path when the file no longer exists.
+
+**`ls --json`** (added): one object, `{"v":1,"backup":"photos","files":[{"path":"/…","size":123,"mtime":1765000000,"uploaded_at":1765203600,"exists_locally":false,"state":"uploaded","versions":[{"uploaded_at":1765203600,"size":123}]}]}`. It lists every restorable file, including ones deleted from the Mac (`exists_locally: false`), `versions` newest first. `--under <path>` (spelled `--prefix` in the request; `--prefix` is already the global backup alias, so the flag is `--under`, also `--path-prefix`) keeps only paths under that directory or the single file.
 
 ## Honesty rule for mixed setups
 

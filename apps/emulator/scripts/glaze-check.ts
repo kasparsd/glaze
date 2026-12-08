@@ -142,10 +142,47 @@ try {
   check(refused.status === 400 && /payload missing the 0x71 terminator/.test(await refused.text()), 'pod rejects a correctly hashed chunk without the shared terminator');
   check((await getChunk(missingTerminator)).status === 404, 'rejected chunk is absent');
 
+  let r: Response;
+  let j: J;
+  // idempotent re-upload, conflicting overwrite, max-file-id
+  const maxFileId = (hguid: string, tok: string | undefined) =>
+    fetch(`${url}/glaze/v1/hosts/${hguid}/max-file-id`, { headers: tok ? { authorization: tok } : {} });
+  const again = await upload([native, glaze]);
+  check(again.status === 200 && /result="true"/.test(await again.text()), 're-uploading identical chunks stays accepted (idempotent)');
+  const conflicting = buildBzffChunk({
+    typeDigit: 0, hguid: hA, fileId: 2n, timestamp, payload: Buffer.concat([opaque, Buffer.from('different'), Buffer.from([BZFF_PAYLOAD_TERMINATOR])]),
+  });
+  const fresh4 = buildBzffChunk({
+    typeDigit: 1, hguid: hA, fileId: 4n, timestamp, payload: Buffer.concat([opaque, Buffer.from([BZFF_PAYLOAD_TERMINATOR])]),
+  });
+  const clash = await upload([conflicting, fresh4]);
+  const clashText = await clash.text();
+  check(clash.status === 409 && /reason="conflict"/.test(clashText) && /glaze_detail="[^"]*chunk 0000000000000002/.test(clashText), 'a chunk id reused with different content is refused (409 conflict, names the fileId)', `${clash.status} ${clashText}`);
+  check((await getChunk(glaze)).status === 200 && (await bytesOf(await getChunk(glaze))).equals(glaze.chunk), 'the conflicting upload did not overwrite the stored chunk');
+  check((await getChunk(fresh4)).status === 404, 'a conflict refuses the whole batch: its other chunk was not stored either');
+  r = await maxFileId(hA, sess.session);
+  j = (await r.json()) as J;
+  check(r.status === 200 && j.hguid === hA && j.maxFileId === '0000000000000002' && j.chunks === 2, 'max-file-id (session token) returns the highest stored fileId', JSON.stringify(j));
+  r = await maxFileId(hA, tA);
+  check(r.status === 200 && ((await r.json()) as J).maxFileId === '0000000000000002', 'max-file-id (the host’s own write token)');
+  r = await maxFileId(hB, sess.session);
+  j = (await r.json()) as J;
+  check(r.status === 200 && j.maxFileId === null && j.chunks === 0, 'max-file-id for a host without chunks is null', JSON.stringify(j));
+  r = await maxFileId(hA, tB);
+  check(r.status === 404, 'max-file-id: another host’s write token cannot ask about this host (404)', String(r.status));
+  r = await maxFileId('c'.repeat(24), sess.session);
+  check(r.status === 404, 'max-file-id: unknown host → 404', String(r.status));
+  r = await maxFileId('not-a-guid', sess.session);
+  check(r.status === 404, 'max-file-id: malformed hguid → 404', String(r.status));
+  r = await maxFileId(hA, undefined);
+  check(r.status === 401, 'max-file-id without a token → 401', String(r.status));
+  r = await maxFileId(hA, 'garbage');
+  check(r.status === 401, 'max-file-id with a garbage token → 401', String(r.status));
+
   // round trip
   const data = crypto.randomBytes(5000);
-  let r = await put('envelope', tA, data);
-  let j = (await r.json()) as J;
+  r = await put('envelope', tA, data);
+  j = (await r.json()) as J;
   check(r.status === 200 && j.name === 'envelope' && j.size === 5000 && j.sha256 === sha256(data), 'PUT returns {name,size,sha256}', JSON.stringify(j));
   r = await get('envelope', tA);
   const got = await bytesOf(r);

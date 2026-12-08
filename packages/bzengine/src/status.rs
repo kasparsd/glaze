@@ -1,7 +1,11 @@
 //! The machine-readable status report (`status --all --json`): the daemon plus every backup
-//! under the data directory. Read-only; it creates nothing.
+//! under the data directory.
+//!
+//! It never creates a backup or a prefix, but it isn't a pure read: it opens each index
+//! read-write (so an old index gains the current schema) and, as health does, starts the clock
+//! for a pending catalog or an absent source it hasn't seen before.
 
-use crate::app::{evaluate_profile_health, HealthLimits, ProfileFlags};
+use crate::app::{condition_kind, evaluate_profile_health, HealthLimits, ProfileFlags};
 use crate::daemon::{self, DaemonStatus};
 use crate::index::Index;
 use crate::profile::{self, Store};
@@ -32,6 +36,20 @@ pub enum Recovery {
 pub struct Health {
     pub condition: String,
     pub detail: String,
+    /// `problem`, `progress` or `info` (see [`crate::app::condition_kind`]). Readers that predate
+    /// the field classify by `condition`.
+    #[serde(default)]
+    pub kind: String,
+}
+
+/// A configured source that isn't present right now (an unplugged drive).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbsentSource {
+    pub path: String,
+    /// The volume label when known ("Photos SSD"), else the path.
+    pub label: String,
+    /// When it was last seen (volume known) or first found missing (Unix seconds).
+    pub since: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +65,14 @@ pub struct BackupReport {
     pub pending: u64,
     pub rejected: u64,
     pub last_backup_at: Option<i64>,
+    /// When a scan pass last finished with nothing left to upload (what `stale` is measured
+    /// from). `null` until the first backup completes.
+    #[serde(default)]
+    pub last_complete_pass_at: Option<i64>,
+    /// Configured sources that aren't present right now (they are skipped, and the rest back
+    /// up). Empty when every source is present.
+    #[serde(default)]
+    pub absent_sources: Vec<AbsentSource>,
     /// The recovery catalog lags the index. Normal between throttled publications; it becomes
     /// a `catalog` health condition only after twice the publication interval.
     #[serde(default)]
@@ -70,8 +96,10 @@ pub struct StatusReport {
 /// counts and an `index` health condition.
 pub fn report(store: &Store, limits: HealthLimits) -> Result<StatusReport> {
     let mut backups = Vec::new();
+    // The daemon's own probe wins: launchd attributes access to the daemon binary.
+    let fda = daemon::full_disk_access(store.root());
     for name in store.names()? {
-        backups.push(backup_report(store, &name, limits));
+        backups.push(backup_report(store, &name, limits, fda));
     }
     Ok(StatusReport {
         v: REPORT_VERSION,
@@ -80,7 +108,12 @@ pub fn report(store: &Store, limits: HealthLimits) -> Result<StatusReport> {
     })
 }
 
-fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupReport {
+fn backup_report(
+    store: &Store,
+    name: &str,
+    limits: HealthLimits,
+    full_disk_access: Option<bool>,
+) -> BackupReport {
     let dir = store.profile_dir(name);
     let identity_path = dir.join("live-identity.json");
     let identity = std::fs::read(&identity_path)
@@ -117,6 +150,8 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
         pending: 0,
         rejected: 0,
         last_backup_at: None,
+        last_complete_pass_at: None,
+        absent_sources: Vec::new(),
         catalog_pending: false,
         catalog_pending_since: None,
         health: Vec::new(),
@@ -135,6 +170,7 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
                 backblaze,
                 registered,
                 identity_exists: identity_path.exists(),
+                full_disk_access,
             },
             limits,
         )
@@ -147,6 +183,16 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
             r.pending = h.counts.pending;
             r.rejected = h.counts.rejected;
             r.last_backup_at = h.last_backup_at;
+            r.last_complete_pass_at = h.last_complete_pass_at;
+            r.absent_sources = h
+                .absent_sources
+                .into_iter()
+                .map(|a| AbsentSource {
+                    path: a.path,
+                    label: a.label,
+                    since: a.since,
+                })
+                .collect();
             r.catalog_pending = h.catalog_pending;
             r.catalog_pending_since = h.catalog_pending_since;
             r.health = h
@@ -155,6 +201,7 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
                 .map(|(c, detail)| Health {
                     condition: c.to_string(),
                     detail,
+                    kind: condition_kind(c).as_str().to_string(),
                 })
                 .collect();
         }
@@ -163,12 +210,21 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
                 r.health.push(Health {
                     condition: "unregistered".into(),
                     detail: "host not registered".into(),
+                    kind: condition_kind("unregistered").as_str().to_string(),
+                });
+            }
+            if crate::profile::machine_moved(&meta) {
+                r.health.push(Health {
+                    condition: "moved".into(),
+                    detail: crate::profile::MOVED_DETAIL.into(),
+                    kind: condition_kind("moved").as_str().to_string(),
                 });
             }
         }
         Err(e) => r.health.push(Health {
             condition: "index".into(),
             detail: e.to_string(),
+            kind: condition_kind("index").as_str().to_string(),
         }),
     }
     r
@@ -186,6 +242,7 @@ mod tests {
             HealthLimits {
                 max_age_hours: 26,
                 max_drive_absence_days: 7,
+                catalog_interval_secs: 900,
             },
         )
         .unwrap();
@@ -209,6 +266,7 @@ mod tests {
             HealthLimits {
                 max_age_hours: 26,
                 max_drive_absence_days: 7,
+                catalog_interval_secs: 900,
             },
         )
         .unwrap();

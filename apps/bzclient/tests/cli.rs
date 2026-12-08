@@ -272,16 +272,15 @@ fn backup_all_and_scan_all_cover_every_recorded_prefix() {
 fn backup_all_continues_past_a_failing_prefix() {
     let state = tempfile::tempdir().unwrap();
     let tree_a = tempfile::tempdir().unwrap();
-    let gone = tempfile::tempdir().unwrap();
+    let tree_b = tempfile::tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path())
         .args(["--prefix", "alpha", "backup", "--dry-run"])
         .arg(tree_a.path()));
+    // beta records an exclude rule that is not a valid glob, so its run fails.
     out(bz(state.path())
-        .args(["--prefix", "beta", "backup", "--dry-run"])
-        .arg(gone.path()));
-    let gone_path = gone.path().to_path_buf();
-    drop(gone); // beta's recorded path no longer exists
+        .args(["--prefix", "beta", "backup", "--dry-run", "--exclude", "["])
+        .arg(tree_b.path()));
 
     let mut c = bz(state.path());
     c.args(["backup", "--all", "--dry-run"]);
@@ -290,7 +289,74 @@ fn backup_all_continues_past_a_failing_prefix() {
     assert!(s.contains("[alpha] dry run: would upload 1 file(s)"), "{s}");
     assert!(s.contains("[beta] error:"), "{s}");
     assert!(s.contains("failed for prefix(es): beta"), "{s}");
-    assert!(!gone_path.exists());
+}
+
+#[test]
+fn backup_all_skips_a_missing_source_instead_of_failing() {
+    let state = tempfile::tempdir().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    std::fs::write(here.path().join("a.txt"), b"alpha").unwrap();
+    std::fs::write(gone.path().join("b.txt"), b"beta").unwrap();
+    out(bz(state.path())
+        .args(["backup", "--dry-run"])
+        .arg(here.path())
+        .arg(gone.path()));
+    let gone_path = gone.path().to_path_buf();
+    drop(gone); // one recorded source (an unplugged drive) is no longer there
+
+    let mut c = bz(state.path());
+    c.args(["backup", "--all", "--dry-run"]);
+    let s = out(&mut c);
+    c.assert().success();
+    assert!(s.contains("is not connected; skipping it"), "{s}");
+    assert!(
+        s.contains("scan: 1 files"),
+        "the present source still scans:\n{s}"
+    );
+    assert!(s.contains("would upload 2 file(s)"), "{s}");
+
+    // Status lists the absent source and, inside the grace period, only as a note: not a
+    // problem, and `status --check` stays quiet about it.
+    let j = status_json(state.path());
+    let b = &j["backups"][0];
+    assert_eq!(b["absent_sources"].as_array().unwrap().len(), 1, "{b}");
+    assert!(b["absent_sources"][0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with(gone_path.file_name().unwrap().to_str().unwrap()));
+    let info = b["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["condition"] == "drive_absent")
+        .unwrap_or_else(|| panic!("no drive_absent in {b}"));
+    assert_eq!(info["kind"], "info");
+    assert!(info["detail"].as_str().unwrap().contains("not connected"));
+    assert!(b["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h["condition"] != "drives"));
+    let o = bz(state.path())
+        .args(["status", "--check"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !stderr.contains("DRIVES") && !stderr.contains("DRIVE_ABSENT"),
+        "an absent drive inside its grace period must not alarm: {stderr}"
+    );
+}
+
+#[test]
+fn an_explicit_path_that_does_not_exist_is_still_an_error() {
+    let state = tempfile::tempdir().unwrap();
+    let mut c = bz(state.path());
+    c.arg("backup").arg(state.path().join("typo"));
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("no such file or directory"), "{s}");
 }
 
 #[test]
@@ -402,6 +468,7 @@ fn restore_needs_registration_and_a_fresh_target() {
     let state = tempfile::tempdir().unwrap();
     let f = state.path().join("f.txt");
     std::fs::write(&f, b"x").unwrap();
+    out(bz(state.path()).arg("scan").arg(&f)); // an (unregistered) backup to restore from
     let mut c = bz(state.path());
     c.arg("restore").arg(&f).arg("--to").arg(&f);
     let s = out(&mut c);
@@ -497,7 +564,9 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
     std::fs::write(&file, b"alpha").unwrap();
 
     // 1. Unregistered prefix with no completed backup: `status --check -q` exits 1, stdout empty,
-    //    holding conditions printed to stderr.
+    //    holding conditions printed to stderr. (The prefix must exist: `status` never creates one.)
+    let empty = tempfile::tempdir().unwrap();
+    out(bz(state.path()).arg("scan").arg(empty.path()));
     let o = bz(state.path())
         .args(["status", "--check", "-q"])
         .output()
@@ -609,7 +678,7 @@ fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
     assert!(stderr.contains("UNREGISTERED:"), "{stderr}");
 
     // A prefix that exists but is not registered still holds, with a per-prefix tag.
-    bz(state.path()).arg("status").output().unwrap(); // creates prefixes/default
+    out(bz(state.path()).args(["scan"]).arg(state.path())); // creates prefixes/default
     let o = bz(state.path())
         .args(["status", "--all", "--check"])
         .output()
@@ -746,6 +815,20 @@ fn status_hook_fires_once_for_each_transition() {
             .code(1);
     };
     std::fs::remove_dir(&source).unwrap();
+    // Gone for longer than the grace period (the daemon would have recorded when it vanished).
+    let meta: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+    )
+    .unwrap();
+    let recorded = meta["sources"][0].as_str().unwrap().to_string();
+    bzengine::index::Index::open(&state.path().join("prefixes/default/index.sqlite"))
+        .unwrap()
+        .note_absent_roots(
+            &[recorded],
+            &[],
+            chrono::Utc::now().timestamp() - 8 * 86_400,
+        )
+        .unwrap();
     alert();
     alert();
     std::fs::create_dir(&source).unwrap();
@@ -1057,15 +1140,28 @@ async fn signin_json_retries_a_wrong_password_then_registers() {
             .await
             .unwrap();
     assert!(ok, "{events:?}");
-    assert_eq!(events[0], json!({"event": "challenge", "type": "password"}));
+    assert!(
+        events.iter().all(|e| e["v"] == 1),
+        "every line carries the contract version: {events:?}"
+    );
+    assert_eq!(
+        events[0],
+        json!({"v": 1, "event": "challenge", "type": "password"})
+    );
     assert_eq!(events[1]["event"], "error");
     assert_eq!(events[1]["retryable"], true);
     assert!(events[1]["message"]
         .as_str()
         .unwrap()
         .contains("credential problem"));
-    assert_eq!(events[2], json!({"event": "challenge", "type": "password"}));
-    assert_eq!(events[3], json!({"event": "challenge", "type": "totp"}));
+    assert_eq!(
+        events[2],
+        json!({"v": 1, "event": "challenge", "type": "password"})
+    );
+    assert_eq!(
+        events[3],
+        json!({"v": 1, "event": "challenge", "type": "totp"})
+    );
     let reg = &events[4];
     assert_eq!(events.len(), 5, "{events:?}");
     assert_eq!(reg["event"], "registered");
@@ -1168,4 +1264,257 @@ fn sources_given_through_a_symlink_are_recorded_and_indexed_canonically() {
     // The index holds the canonical path, so a scan of the real dir finds nothing new.
     let s = out(bz(state.path()).arg("scan").arg(&real_dir));
     assert!(s.contains("0 new/changed, 1 awaiting upload"), "{s}");
+}
+
+fn files_under(dir: &std::path::Path) -> Vec<String> {
+    let mut v = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                v.push(p.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signin_over_a_registered_profile_is_refused_unless_forced() {
+    let server = signin_server().await;
+    let state = tempfile::tempdir().unwrap();
+    let (uri, dir) = (server.uri(), state.path().to_path_buf());
+    let d2 = dir.clone();
+    let u2 = uri.clone();
+    let (events, ok) =
+        tokio::task::spawn_blocking(move || signin_json(&d2, &u2, "right\n123456\n"))
+            .await
+            .unwrap();
+    assert!(ok, "{events:?}");
+    let before = files_under(&dir);
+
+    // Plain re-signin: refused with a clear JSON error, nothing touched.
+    let d2 = dir.clone();
+    let u2 = uri.clone();
+    let (events, ok) =
+        tokio::task::spawn_blocking(move || signin_json(&d2, &u2, "right\n123456\n"))
+            .await
+            .unwrap();
+    assert!(!ok, "{events:?}");
+    assert!(events.iter().all(|e| e["v"] == 1), "{events:?}");
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "error");
+    assert_eq!(last["retryable"], false);
+    assert!(
+        last["message"].as_str().unwrap().contains("--force"),
+        "{last}"
+    );
+    assert_eq!(
+        files_under(&dir),
+        before,
+        "a refused signin changes nothing"
+    );
+
+    // The plain-text path says the same.
+    let d2 = dir.clone();
+    let u2 = uri.clone();
+    let text = tokio::task::spawn_blocking(move || {
+        let mut c = bz(&d2);
+        c.args(["--backup", "app", "signin", "--server", &u2])
+            .args(["--email", "a@example.test", "--host", "box"])
+            .write_stdin("right\n123456\n");
+        let s = out(&mut c);
+        (s, c.assert().failure().get_output().status.code())
+    })
+    .await
+    .unwrap();
+    assert!(text.0.contains("--force"), "{}", text.0);
+
+    // Forced: registers again and keeps the old keys.
+    let d2 = dir.clone();
+    let u2 = uri.clone();
+    let o = tokio::task::spawn_blocking(move || {
+        bz(&d2)
+            .args([
+                "--backup", "app", "signin", "--json", "--force", "--server", &u2,
+            ])
+            .args(["--email", "a@example.test", "--host", "box"])
+            .write_stdin("right\n123456\n")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let after = files_under(&dir);
+    assert!(
+        after.iter().any(|f| f.contains("keys/old/")),
+        "old keys kept: {after:?}"
+    );
+}
+
+#[test]
+fn read_only_commands_on_a_missing_backup_name_it_and_create_nothing() {
+    let state = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--backup", "nope", "ls", "--json"],
+        vec![
+            "--backup",
+            "nope",
+            "restore",
+            "/x/y",
+            "--to",
+            "/tmp/never-here-xyz",
+        ],
+        vec!["--backup", "nope", "status"],
+    ] {
+        let mut c = bz(state.path());
+        c.args(&args);
+        let s = out(&mut c);
+        assert!(
+            s.contains("no such backup") || args.contains(&"status"),
+            "{args:?}: {s}"
+        );
+    }
+    assert!(
+        !state.path().join("prefixes").join("nope").exists(),
+        "{:?}",
+        files_under(state.path())
+    );
+    assert!(!state.path().join("prefixes").join("default").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_machine_is_flagged_moved_refuses_uploads_and_takeover_clears_it() {
+    let server = signin_server().await;
+    let state = tempfile::tempdir().unwrap();
+    let (uri, dir) = (server.uri(), state.path().to_path_buf());
+    let d2 = dir.clone();
+    let o = tokio::task::spawn_blocking(move || {
+        bz(&d2)
+            .env("BZCLIENT_MACHINE_ID", "machine-A")
+            .args(["--backup", "app", "signin", "--json", "--server", &uri])
+            .args(["--email", "a@example.test", "--host", "box"])
+            .write_stdin("right\n123456\n")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(o.status.success());
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.txt"), b"hello").unwrap();
+
+    let status = |id: &str| -> Value {
+        let o = bz(&dir)
+            .env("BZCLIENT_MACHINE_ID", id)
+            .args(["status", "--all", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let conds = |j: &Value| -> Vec<String> {
+        j["backups"][0]["health"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|c| c["condition"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(!conds(&status("machine-A")).contains(&"moved".to_string()));
+    let j = status("machine-B");
+    let c = conds(&j);
+    assert!(c.contains(&"moved".to_string()), "{j}");
+
+    let mut c = bz(&dir);
+    c.env("BZCLIENT_MACHINE_ID", "machine-B")
+        .args(["--backup", "app", "push"])
+        .arg(src.join("a.txt"));
+    let s = out(&mut c);
+    assert!(s.contains("another Mac"), "{s}");
+
+    let mut c = bz(&dir);
+    c.env("BZCLIENT_MACHINE_ID", "machine-B")
+        .args(["--backup", "app", "takeover"]);
+    let s = out(&mut c);
+    c.assert().success();
+    assert!(s.contains("took over"), "{s}");
+    assert!(!conds(&status("machine-B")).contains(&"moved".to_string()));
+    // And machine A is now the stranger.
+    assert!(conds(&status("machine-A")).contains(&"moved".to_string()));
+}
+
+#[test]
+fn the_daemon_rotates_its_log_and_persists_its_limits() {
+    let state = tempfile::tempdir().unwrap();
+    let logs = state.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("daemon.log");
+    std::fs::write(&log, vec![b'x'; 4096]).unwrap();
+    let o = bz(state.path())
+        .env("BZCLIENT_LOG_MAX_BYTES", "1024")
+        .env("BZCLIENT_MAX_AGE_HOURS", "77")
+        .args(["daemon", "--log-file"])
+        .arg(&log)
+        .timeout(std::time::Duration::from_secs(3))
+        .output();
+    let _ = o; // the daemon runs until killed; the timeout ends it
+    let old = logs.join("daemon.log.1");
+    assert!(old.exists(), "{:?}", files_under(state.path()));
+    assert_eq!(std::fs::metadata(&old).unwrap().len(), 4096);
+    assert!(std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0) < 1024);
+    let d: Value =
+        serde_json::from_slice(&std::fs::read(state.path().join("daemon.json")).unwrap()).unwrap();
+    assert_eq!(d["limits"]["max_age_hours"], 77, "{d}");
+}
+
+fn recorded(state: &std::path::Path) -> Value {
+    let p = state.join("prefixes").join("default").join("prefix.json");
+    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+}
+
+#[test]
+fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() {
+    let state = tempfile::tempdir().unwrap();
+    let (a, b) = (state.path().join("a"), state.path().join("b"));
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("f.txt"), b"x").unwrap();
+    }
+    let gone = state.path().join("unplugged");
+    out(bz(state.path())
+        .args(["backup", "--dry-run", "--exclude", "**/*.iso"])
+        .arg(&a));
+    assert_eq!(recorded(state.path())["excludes"], json!(["**/*.iso"]));
+
+    // A dry run that names no excludes keeps the recorded ones.
+    out(bz(state.path()).args(["backup", "--dry-run"]).arg(&b));
+    let r = recorded(state.path());
+    assert_eq!(r["excludes"], json!(["**/*.iso"]), "{r}");
+
+    let s = out(bz(state.path()).args(["sources", "set"]).arg(&a).arg(&gone));
+    let r = recorded(state.path());
+    assert_eq!(r["excludes"], json!(["**/*.iso"]), "{s}");
+    let srcs: Vec<String> = r["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(srcs.len(), 2, "{r}");
+    assert!(
+        srcs.iter().any(|p| p.ends_with("/a")) && srcs.iter().any(|p| p.ends_with("/unplugged"))
+    );
+    assert!(
+        !state.path().join("prefixes/default/index.sqlite").exists()
+            || status_json(state.path())["backups"][0]["uploaded"] == 0,
+        "sources set uploads nothing"
+    );
 }

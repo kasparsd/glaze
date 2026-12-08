@@ -98,6 +98,20 @@ pub struct EnvelopeKeys {
     /// `[0]` is current; older keys keep earlier file versions restorable after a rotation.
     pub data_keys: Vec<RsaPrivateKey>,
     pub catalog_key: Vec<u8>,
+    /// Catalog keys retired by a rotation, newest first. Segments published before the rotation
+    /// stay sealed under one of them until the next full publication rewrites them, so recovery
+    /// tries these after `catalog_key`.
+    pub old_catalog_keys: Vec<Vec<u8>>,
+}
+
+impl EnvelopeKeys {
+    /// Every catalog key to try when opening a segment: the current one, then retired ones.
+    #[must_use]
+    pub fn catalog_keys(&self) -> Vec<Vec<u8>> {
+        let mut keys = vec![self.catalog_key.clone()];
+        keys.extend(self.old_catalog_keys.iter().cloned());
+        keys
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,6 +128,9 @@ struct Envelope {
 struct EnvelopePlain {
     data_keys: Vec<String>,
     catalog_key: String,
+    /// Added after v1 shipped; older envelopes simply lack it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_catalog_keys: Vec<String>,
     created: String,
 }
 
@@ -134,6 +151,11 @@ pub fn seal_envelope(rk: &RecoveryKey, hguid: &str, keys: &EnvelopeKeys) -> Resu
     let plain = serde_json::to_vec(&EnvelopePlain {
         data_keys,
         catalog_key: B64.encode(&keys.catalog_key),
+        old_catalog_keys: keys
+            .old_catalog_keys
+            .iter()
+            .map(|k| B64.encode(k))
+            .collect(),
         created: chrono::Utc::now().to_rfc3339(),
     })?;
     let (nonce, ct) = crypto::aead_seal(&rk.wrap_key(hguid)?, &plain, &aad(hguid))?;
@@ -182,6 +204,11 @@ pub fn open_envelope(rk: &RecoveryKey, hguid: &str, bytes: &[u8]) -> Result<Enve
     Ok(EnvelopeKeys {
         data_keys,
         catalog_key: b64(&p.catalog_key)?,
+        old_catalog_keys: p
+            .old_catalog_keys
+            .iter()
+            .map(|k| b64(k))
+            .collect::<Result<Vec<_>>>()?,
     })
 }
 
@@ -211,6 +238,7 @@ mod tests {
         let keys = EnvelopeKeys {
             data_keys: vec![data.clone()],
             catalog_key: crypto::random_bytes(32),
+            old_catalog_keys: vec![crypto::random_bytes(32)],
         };
         let rk = RecoveryKey::generate();
         let hguid = "0123456789abcdef01234567";
@@ -218,6 +246,8 @@ mod tests {
         let back = open_envelope(&rk, hguid, &env).unwrap();
         assert_eq!(back.data_keys[0], data);
         assert_eq!(back.catalog_key, keys.catalog_key);
+        assert_eq!(back.old_catalog_keys, keys.old_catalog_keys);
+        assert_eq!(back.catalog_keys().len(), 2);
 
         let err = open_envelope(&RecoveryKey::generate(), hguid, &env)
             .err()

@@ -26,6 +26,13 @@ fn err(msg: impl Into<String>) -> Error {
     Error::Other(msg.into())
 }
 
+/// An I/O failure that names what was being done and to which path, instead of a bare
+/// `No such file or directory (os error 2)`.
+pub(crate) fn io_ctx(what: &str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    let (what, path) = (what.to_string(), path.to_path_buf());
+    move |e| err(format!("{what} {}: {e}", path.display()))
+}
+
 /// `production` or `production:NNN`: the Backblaze destination.
 #[must_use]
 pub fn is_production(server: &str) -> bool {
@@ -169,6 +176,35 @@ impl Store {
         Ok(p)
     }
 
+    /// Open a profile that must already exist, without creating anything: what read-only
+    /// commands (`status`, `ls`, `restore`) use, so a typo never makes a new backup.
+    ///
+    /// # Errors
+    /// For an invalid name, or `no such backup` when it doesn't exist.
+    pub fn existing_profile(&self, name: &str) -> Result<Profile> {
+        if !valid_name(name) {
+            return Err(err(format!("invalid prefix name {name:?}")));
+        }
+        let root = self.profile_dir(name);
+        if !root.is_dir() {
+            let known = self.names().unwrap_or_default();
+            return Err(err(format!(
+                "no such backup {name:?} under {}{}",
+                self.root.display(),
+                if known.is_empty() {
+                    " (there are no backups yet — run `bzclient signin` first)".to_string()
+                } else {
+                    format!(" (backups here: {})", known.join(", "))
+                }
+            )));
+        }
+        Ok(Profile {
+            name: name.to_string(),
+            root,
+            data_root: self.root.clone(),
+        })
+    }
+
     /// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
     /// `prefixes/default/`, once. Returns whether anything was moved.
     ///
@@ -218,6 +254,63 @@ pub struct ProfileMeta {
     /// The destination this profile signed in to (`production` or a server URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// The hardware id of the machine this backup belongs to (see [`crate::machine`]), recorded
+    /// at registration. A different id at upload time means the profile was copied elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// When the backup was registered (Unix seconds): the clock for a first backup that never
+    /// completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_at: Option<i64>,
+}
+
+/// What `moved` health and the upload refusal say.
+pub const MOVED_DETAIL: &str = "this backup belongs to another Mac";
+
+/// Fresh fileIds a takeover or recovery skips past anything the server has seen, since the glaze
+/// API cannot report the highest fileId a host holds.
+pub const FILE_ID_SAFETY_GAP: u64 = 1_000_000;
+
+/// Whether `meta` records a machine id that differs from this machine's. An unknown id on
+/// either side is never "moved": a profile without one adopts the current machine at its next
+/// upload.
+#[must_use]
+pub fn machine_moved(meta: &ProfileMeta) -> bool {
+    match (meta.machine_id.as_deref(), crate::machine::current()) {
+        (Some(stored), Some(current)) => stored != current,
+        _ => false,
+    }
+}
+
+/// When the backup in `dir` was registered: the recorded time, else the identity file's
+/// modification time, else the profile's creation time, else now.
+#[must_use]
+pub fn registered_at(dir: &Path, meta: &ProfileMeta) -> i64 {
+    meta.registered_at
+        .or_else(|| {
+            std::fs::metadata(dir.join("live-identity.json"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
+        })
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(&meta.created)
+                .ok()
+                .map(|t| t.timestamp())
+        })
+        .unwrap_or_else(|| chrono::Utc::now().timestamp())
+}
+
+/// The outcome of comparing a profile's recorded machine with this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineCheck {
+    /// Same machine (or no id can be read here to compare).
+    Ok,
+    /// The profile had no machine id: it now carries this machine's.
+    Adopted,
+    /// Recorded for another machine: uploads are refused until `takeover`.
+    Moved,
 }
 
 /// One backup: identity, keys, index and metadata under `prefixes/<name>/`.
@@ -285,14 +378,57 @@ impl Profile {
     /// # Errors
     /// If the file can't be written.
     pub fn save_meta(&self, meta: &ProfileMeta) -> Result<()> {
-        std::fs::write(self.meta_path(), serde_json::to_vec_pretty(meta)?)?;
-        Ok(())
+        let path = self.meta_path();
+        std::fs::write(&path, serde_json::to_vec_pretty(meta)?)
+            .map_err(io_ctx("cannot write the backup's settings", &path))
     }
 
     /// # Errors
     /// If the index can't be opened.
     pub fn index(&self) -> Result<Index> {
         Index::open(&self.index_path())
+    }
+
+    /// Compare this profile's recorded machine with the one running. A profile without a
+    /// recorded id adopts the current machine silently (and is saved); a different id is
+    /// [`MachineCheck::Moved`]: the profile was copied here (Migration Assistant) and must not
+    /// upload as if it were the original Mac.
+    ///
+    /// # Errors
+    /// If adopting can't save the profile's settings.
+    pub fn check_machine(&self) -> Result<MachineCheck> {
+        self.check_machine_as(crate::machine::current())
+    }
+
+    fn check_machine_as(&self, current: Option<String>) -> Result<MachineCheck> {
+        let Some(current) = current else {
+            return Ok(MachineCheck::Ok);
+        };
+        let mut meta = self.meta();
+        match meta.machine_id.as_deref() {
+            None => {
+                meta.machine_id = Some(current);
+                self.save_meta(&meta)?;
+                Ok(MachineCheck::Adopted)
+            }
+            Some(stored) if stored == current => Ok(MachineCheck::Ok),
+            Some(_) => Ok(MachineCheck::Moved),
+        }
+    }
+
+    /// The error an upload gives on a moved profile.
+    ///
+    /// # Errors
+    /// [`MOVED_DETAIL`] with the way out, when the profile belongs to another machine.
+    pub fn require_this_machine(&self) -> Result<()> {
+        if self.check_machine()? == MachineCheck::Moved {
+            return Err(err(format!(
+                "{MOVED_DETAIL}: its state was copied here. Uploading would corrupt the original \
+                 backup. Run `bzclient takeover --backup {}` to move the backup to this Mac",
+                self.name
+            )));
+        }
+        Ok(())
     }
 
     /// Hold this profile's backup lock (released when the file is dropped). Serializes passes,
@@ -305,7 +441,11 @@ impl Profile {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.root.join("backup.lock"))?;
+            .open(self.root.join("backup.lock"))
+            .map_err(io_ctx(
+                "cannot open the backup lock",
+                &self.root.join("backup.lock"),
+            ))?;
         fs2::FileExt::lock_exclusive(&lock)?;
         Ok(lock)
     }
@@ -359,6 +499,26 @@ impl Profile {
             .filter(|k| k.len() == 32)
     }
 
+    fn old_catalog_keys_dir(&self) -> PathBuf {
+        self.root.join("keys").join("old-catalog")
+    }
+
+    /// Catalog keys retired by rotations, newest first.
+    #[must_use]
+    pub fn old_catalog_keys(&self) -> Vec<Vec<u8>> {
+        let Ok(rd) = std::fs::read_dir(self.old_catalog_keys_dir()) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        paths
+            .iter()
+            .rev()
+            .filter_map(|p| std::fs::read(p).ok())
+            .filter(|k| k.len() == 32)
+            .collect()
+    }
+
     #[must_use]
     pub fn recovery_state(&self) -> RecoveryState {
         if !self.is_registered() {
@@ -372,12 +532,11 @@ impl Profile {
         }
     }
 
-    /// Write the keys an envelope holds: current data key, retired ones, catalog key.
-    fn save_keys(&self, keys: &EnvelopeKeys) -> Result<()> {
-        let (current, old) = keys
-            .data_keys
-            .split_first()
-            .ok_or_else(|| err("no data key"))?;
+    /// Write the data keys: current at `keys/pek_private.der`, retired ones (newest first in
+    /// `keys.data_keys[1..]`) under `keys/old/`. Retired keys are only ever added to by callers:
+    /// they pass the full list, current and old, so nothing already in use is dropped.
+    fn save_data_keys(&self, data_keys: &[RsaPrivateKey]) -> Result<()> {
+        let (current, old) = data_keys.split_first().ok_or_else(|| err("no data key"))?;
         let old_dir = self.old_keys_dir();
         if old_dir.exists() {
             std::fs::remove_dir_all(&old_dir)?;
@@ -390,6 +549,22 @@ impl Profile {
             crypto::save_private_key(k, &old_dir.join(format!("{i:04}.der")))?;
         }
         crypto::save_private_key(current, &self.key_path())?;
+        Ok(())
+    }
+
+    /// Write the keys an envelope holds: current data key, retired ones, catalog keys.
+    fn save_keys(&self, keys: &EnvelopeKeys) -> Result<()> {
+        self.save_data_keys(&keys.data_keys)?;
+        let old_dir = self.old_catalog_keys_dir();
+        if old_dir.exists() {
+            std::fs::remove_dir_all(&old_dir)?;
+        }
+        if !keys.old_catalog_keys.is_empty() {
+            std::fs::create_dir_all(&old_dir)?;
+        }
+        for (i, k) in keys.old_catalog_keys.iter().rev().enumerate() {
+            crypto::write_private_file(&old_dir.join(format!("{i:04}.key")), k)?;
+        }
         crypto::write_private_file(&self.catalog_key_path(), &keys.catalog_key)?;
         Ok(())
     }
@@ -398,6 +573,8 @@ impl Profile {
         crypto::write_private_file(&self.identity_path(), &serde_json::to_vec_pretty(id)?)?;
         let mut meta = self.meta();
         meta.server = Some(server.to_string());
+        meta.machine_id = crate::machine::current();
+        meta.registered_at = Some(chrono::Utc::now().timestamp());
         self.save_meta(&meta)
     }
 }
@@ -454,6 +631,41 @@ pub struct Registration {
     pub recovery: RecoveryOutcome,
 }
 
+/// What a sign-in needs besides the profile and the answers.
+#[derive(Clone, Copy, Debug)]
+pub struct SigninRequest<'a> {
+    pub server: &'a str,
+    pub email: &'a str,
+    pub host: &'a str,
+    /// Attempts per challenge before a rejected answer is fatal.
+    pub attempts: usize,
+    /// Register again on a profile that already holds a backup (see [`ensure_can_register`]).
+    pub force: bool,
+}
+
+/// Refuse to register on a profile that already holds a backup, unless `force`.
+///
+/// A second registration generates a new data key and a new host, so the files already uploaded
+/// (sealed to the old key, stored under the old host) could no longer be restored through this
+/// profile. `recover` refuses a registered profile for the same reason.
+///
+/// # Errors
+/// When `p` is registered and `force` is false.
+pub fn ensure_can_register(p: &Profile, force: bool) -> Result<()> {
+    if force || !p.is_registered() {
+        return Ok(());
+    }
+    let hguid = p.identity().map(|i| i.hguid).unwrap_or_default();
+    Err(err(format!(
+        "backup {:?} is already registered (hguid {hguid}). Signing in again would replace its \
+         keys and strand the files already uploaded. To use it on a new Mac, run `bzclient \
+         recover`; to start a separate backup, use `--backup <new-name>`; to replace this one \
+         anyway, pass --force (its old keys are kept in {})",
+        p.name,
+        p.old_keys_dir().display()
+    )))
+}
+
 /// Sign in to `server` and register this machine as a new backup in `p`.
 ///
 /// The protocol escrows an RSA private key with the server at registration. On a glaze server
@@ -464,31 +676,45 @@ pub struct Registration {
 /// `answer` is called for each sign-in challenge (`password`, `totp`, `sms`, …).
 ///
 /// # Errors
-/// On a sign-in, registration or local write failure.
+/// On a sign-in, registration or local write failure, or when `p` is already registered
+/// without `req.force`.
 pub async fn register(
     p: &Profile,
-    server: &str,
-    email: &str,
-    host: &str,
+    req: &SigninRequest<'_>,
     answer: impl FnMut(&str) -> bzkit::Result<String>,
 ) -> Result<Registration> {
-    register_retrying(p, server, email, host, 1, answer, |_, _| {}).await
+    register_retrying(p, req, answer, |_, _| {}).await
 }
 
-/// [`register`], re-asking a challenge whose answer the server rejects, up to `attempts`
+/// [`register`], re-asking a challenge whose answer the server rejects, up to `req.attempts`
 /// times per challenge. `on_rejected(challenge, message)` runs before each re-ask.
 ///
+/// With `req.force` on a registered profile, the previous data keys are kept (as retired keys
+/// under `keys/old`), never deleted.
+///
 /// # Errors
-/// On a sign-in (after the last attempt), registration or local write failure.
+/// On a sign-in (after the last attempt), registration or local write failure, or when `p` is
+/// already registered without `req.force`.
 pub async fn register_retrying(
     p: &Profile,
-    server: &str,
-    email: &str,
-    host: &str,
-    attempts: usize,
+    req: &SigninRequest<'_>,
     answer: impl FnMut(&str) -> bzkit::Result<String>,
     mut on_rejected: impl FnMut(&str, &str),
 ) -> Result<Registration> {
+    ensure_can_register(p, req.force)?;
+    let SigninRequest {
+        server,
+        email,
+        host,
+        attempts,
+        ..
+    } = *req;
+    // Keys already in use survive a forced re-registration as retired keys.
+    let previous = if p.key_path().exists() {
+        p.data_keys()?
+    } else {
+        Vec::new()
+    };
     let endpoints = LiveEndpoints::from_destination(server)?;
     // Client-generated identity: 24-hex hguid and 12-hex machine id.
     let hguid = livewire::generate_hguid();
@@ -512,14 +738,17 @@ pub async fn register_retrying(
         .register_host(&session, &pem, &hguid, &machine_id12)
         .await?;
 
-    crypto::save_private_key(&data_key, &p.key_path())?;
+    let mut data_keys = vec![data_key];
+    data_keys.extend(previous);
+    p.save_data_keys(&data_keys)?;
     p.save_identity(&identity, server)?;
     let recovery = if production {
         RecoveryOutcome::Unsupported
     } else {
         let keys = EnvelopeKeys {
-            data_keys: vec![data_key],
+            data_keys,
             catalog_key: crypto::random_bytes(32),
+            old_catalog_keys: Vec::new(),
         };
         match setup_envelope(p, &live, &keys).await {
             Ok(rk) => RecoveryOutcome::Ready(rk),
@@ -529,53 +758,86 @@ pub async fn register_retrying(
     Ok(Registration { identity, recovery })
 }
 
+/// The new recovery key, available as soon as the server holds the envelope.
 #[derive(Debug)]
-pub struct RecoverySetup {
+pub struct RecoveryRotation {
     pub recovery_key: RecoveryKey,
     /// Earlier data keys kept so older versions stay restorable.
     pub retired_keys: usize,
-    /// Files in the published catalog.
-    pub catalog_files: usize,
 }
 
-/// Set up or rotate recovery: new recovery key and new data key. Retired data keys stay in the
-/// envelope so earlier versions remain restorable. A backup registered before recovery existed
-/// escrowed its data key with the server; after this, new versions are sealed to a key the
-/// server never sees. Publishes the catalog so the backup is recoverable at once.
+/// What became of the catalog publication that follows a rotation.
+#[derive(Debug)]
+pub enum CatalogOutcome {
+    /// Every segment was rewritten under the new catalog key; this many files are covered.
+    Published(usize),
+    /// Publication failed. It stays pending and retries on the next pass; meanwhile recovery
+    /// still works, because the envelope also holds the previous catalog key.
+    Pending(String),
+}
+
+/// Set up or rotate recovery: new recovery key, new data key, new catalog key.
+///
+/// * The retired data keys stay in the envelope so earlier versions remain restorable. A backup
+///   registered before recovery existed escrowed its data key with the server; after this, new
+///   versions are sealed to a key the server never sees.
+/// * The catalog key rotates too (the point of rotating after a leak). Segments already on the
+///   server are sealed under the previous catalog key, so the envelope carries it as a retired
+///   catalog key, and a full republication rewrites every segment under the new one.
+/// * Crash-safe order: the envelope is stored and the keys saved first, then `on_rotation` runs
+///   (the caller shows the new recovery key *now*), and only then is the catalog published. A
+///   failed publication is reported as [`CatalogOutcome::Pending`], never as an error: the key
+///   was already shown, and the old key no longer opens the envelope.
 ///
 /// # Errors
-/// For a Backblaze destination, or on a network or local failure.
-pub async fn setup_recovery(p: &Profile) -> Result<RecoverySetup> {
+/// For a Backblaze destination, a profile that belongs to another machine, or a failure before
+/// the envelope is stored (nothing has changed then).
+pub async fn setup_recovery(
+    p: &Profile,
+    on_rotation: impl FnOnce(&RecoveryRotation),
+) -> Result<CatalogOutcome> {
     let id = p.identity()?;
     if id.endpoints.cluster_hosts {
         return Err(err("recovery setup requires a self-hosted glaze server"));
     }
+    p.require_this_machine()?;
     let mut data_keys = vec![crypto::generate_rsa_keypair(2048)?.private_key];
     data_keys.extend(p.data_keys()?);
+    let mut old_catalog_keys: Vec<Vec<u8>> = p.catalog_key().into_iter().collect();
+    old_catalog_keys.extend(p.old_catalog_keys());
     let keys = EnvelopeKeys {
         data_keys,
-        catalog_key: p.catalog_key().unwrap_or_else(|| crypto::random_bytes(32)),
+        catalog_key: crypto::random_bytes(32),
+        old_catalog_keys,
     };
     let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
     let ix = p.index()?;
+    // Owed before anything changes remotely: a crash from here on leaves a full republication
+    // pending, which rewrites every segment under the new catalog key.
     ix.request_catalog_publication()?;
     let recovery_key = setup_envelope(p, &live, &keys).await?;
-    let hs = live.sync_host_info("1234", "none", false).await?;
-    let catalog_files = publish_catalog(
-        &ix,
-        &live,
-        &hs,
-        CatalogOptions {
-            key: &keys.catalog_key,
-            name: &p.name,
-            min_interval: std::time::Duration::ZERO,
-        },
-    )
-    .await?;
-    Ok(RecoverySetup {
+    on_rotation(&RecoveryRotation {
         recovery_key,
         retired_keys: keys.data_keys.len() - 1,
-        catalog_files,
+    });
+    let published = async {
+        let hs = live.sync_host_info("1234", "none", false).await?;
+        publish_catalog(
+            &ix,
+            &live,
+            &hs,
+            CatalogOptions {
+                key: &keys.catalog_key,
+                name: &p.name,
+                min_interval: std::time::Duration::ZERO,
+            },
+        )
+        .await
+    }
+    .await;
+    Ok(match published {
+        Ok(files) => CatalogOutcome::Published(files),
+        Err(e) => CatalogOutcome::Pending(e.to_string()),
     })
 }
 
@@ -601,6 +863,9 @@ pub enum RecoverOutcome {
         hguid: String,
         files: usize,
         drives: Vec<RecoveredDrive>,
+        /// Catalog segments on the server the `meta` doesn't list (left over from drives that
+        /// no longer hold backed-up files): not imported.
+        ignored_segments: Vec<String>,
     },
     /// No single backup matched: the caller should list `backups` and ask again.
     Choose {
@@ -609,9 +874,104 @@ pub enum RecoverOutcome {
     },
 }
 
+/// Split the server's `catalog/<id>` blob names into the drive ids to import and those to
+/// ignore. `listed` is the drive ids the `meta` blob lists; `None` (no `meta`) imports all.
+fn select_segments(names: &[String], listed: Option<&[String]>) -> (Vec<String>, Vec<String>) {
+    let (mut import, mut ignore) = (Vec::new(), Vec::new());
+    for name in names {
+        let Some(id) = name.strip_prefix("catalog/") else {
+            continue;
+        };
+        if listed.map_or(true, |l| l.iter().any(|d| d == id)) {
+            import.push(id.to_string());
+        } else {
+            ignore.push(id.to_string());
+        }
+    }
+    (import, ignore)
+}
+
+/// The drive ids a `meta` blob lists.
+fn meta_drive_ids(meta: &[u8]) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_slice(meta).ok()?;
+    Some(
+        v["drives"]
+            .as_array()?
+            .iter()
+            .filter_map(|d| d["id"].as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// What importing a set of segments did.
+struct Imported {
+    files: usize,
+    drives: Vec<RecoveredDrive>,
+    /// The first fileId safe to allocate after everything imported, before the safety gap.
+    file_id_floor: u64,
+}
+
+/// Open and import `segments` (drive id, sealed blob) into `ix`. A path present in several
+/// segments keeps its newest version whatever the order (see [`catalog::import`]).
+fn import_segments(
+    ix: &Index,
+    keys: &EnvelopeKeys,
+    hguid: &str,
+    segments: &[(String, Vec<u8>)],
+) -> Result<Imported> {
+    let catalog_keys = keys.catalog_keys();
+    let mut out = Imported {
+        files: 0,
+        drives: Vec::new(),
+        file_id_floor: 0,
+    };
+    for (drive_id, blob) in segments {
+        let seg = catalog::open_any(&catalog_keys, hguid, drive_id, blob)?;
+        let n = catalog::import(ix, &seg)?;
+        out.files += n;
+        out.file_id_floor = out
+            .file_id_floor
+            .max(seg.next_file_id)
+            .max(seg.max_file_id().map_or(0, |m| m.saturating_add(1)));
+        out.drives.push(RecoveredDrive {
+            drive: seg.drive.clone(),
+            files: n,
+        });
+    }
+    Ok(out)
+}
+
+/// Fetch the server's current catalog segments: the drives `meta` lists, decrypted and ready to
+/// import. Returns the segments and the names of the ones ignored as stale.
+async fn fetch_segments(
+    live: &LiveClient,
+    hs: &bzkit::live_client::HostSession,
+) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>)> {
+    let listed = live
+        .get_blob(hs, "meta")
+        .await?
+        .and_then(|m| meta_drive_ids(&m));
+    let names = live.list_blobs(hs).await?;
+    let (import, ignored) = select_segments(&names, listed.as_deref());
+    let mut segments = Vec::new();
+    for id in import {
+        let blob = live
+            .get_blob(hs, &format!("catalog/{id}"))
+            .await?
+            .ok_or_else(|| err(format!("catalog/{id} vanished")))?;
+        segments.push((id, blob));
+    }
+    Ok((segments, ignored))
+}
+
 /// Rebuild a backup's local state in `p` from the server (a lost or new machine): sign in,
 /// choose the backup (`backup` matches its name or hguid; omitted, the only recoverable one),
-/// open its envelope with the recovery key, and import every drive's catalog.
+/// open its envelope with the recovery key, and import the catalog.
+///
+/// Only the drives the backup's `meta` lists are imported: a stale segment (a drive that no
+/// longer holds backed-up files) is ignored, and where a path appears in more than one segment
+/// the newest version wins. Afterwards the fileId counter is raised
+/// [`FILE_ID_SAFETY_GAP`] above anything the catalog shows.
 ///
 /// `recovery_key` is called only once the envelope is in hand, so a prompt comes after sign-in.
 ///
@@ -688,71 +1048,189 @@ pub async fn recover(
     let rk = RecoveryKey::parse(&recovery_key()?)?;
     let keys = recovery::open_envelope(&rk, &hguid, &envelope)?;
 
-    // Rebuild the index from every drive's catalog segment.
+    // Rebuild the index from the current catalog segments only.
     let ix = p.index()?;
-    let mut files = 0;
-    let mut drives = Vec::new();
-    for name in live.list_blobs(&hs).await? {
-        let Some(drive_id) = name.strip_prefix("catalog/") else {
-            continue;
-        };
-        let blob = live
-            .get_blob(&hs, &name)
-            .await?
-            .ok_or_else(|| err(format!("{name} vanished")))?;
-        let seg = catalog::open(&keys.catalog_key, &hguid, drive_id, &blob)?;
-        let n = catalog::import(&ix, &seg)?;
-        files += n;
-        drives.push(RecoveredDrive {
-            drive: seg.drive.clone(),
-            files: n,
-        });
-    }
+    let (segments, ignored_segments) = fetch_segments(&live, &hs).await?;
+    let imported = import_segments(&ix, &keys, &hguid, &segments)?;
+    ix.raise_next_file_id(imported.file_id_floor.saturating_add(FILE_ID_SAFETY_GAP))?;
 
     p.save_keys(&keys)?;
     p.save_identity(&id, server)?;
     Ok(RecoverOutcome::Recovered {
         hguid,
-        files,
-        drives,
+        files: imported.files,
+        drives: imported.drives,
+        ignored_segments,
     })
 }
 
-/// Restore `path`'s last uploaded version from a glaze server into `to` (which must not exist).
-/// Every chunk's SHA-1 and JAMCRC and the whole file's SHA-1 are verified before the output is
-/// moved into place. Returns the bytes written.
+/// What [`takeover`] did.
+#[derive(Debug)]
+pub struct Takeover {
+    /// Files taken from the server's catalog that were newer than (or missing from) this index.
+    pub files_imported: usize,
+    pub segments: usize,
+    /// The fileId counter after the takeover.
+    pub next_file_id: u64,
+    /// The machine id now recorded (None when this machine's id can't be read).
+    pub machine_id: Option<String>,
+    /// False when recovery was never set up, so there is no server catalog to read: only the
+    /// local fileIds were skipped past.
+    pub catalog_read: bool,
+}
+
+/// Move a backup whose state was copied here (a new Mac via Migration Assistant) to this
+/// machine: re-read the server's catalog (taking newer versions the other machine uploaded),
+/// raise the fileId counter [`FILE_ID_SAFETY_GAP`] above anything the server may hold (the glaze
+/// API cannot report a host's highest fileId, so the catalog's maximum plus the gap stands in),
+/// schedule a full catalog republication, and record this machine's id so uploads resume.
+///
+/// Callers hold the profile lock.
+///
+/// # Errors
+/// For an unregistered or Backblaze profile, or on a network or local failure.
+pub async fn takeover(p: &Profile) -> Result<Takeover> {
+    let id = p.identity()?;
+    if id.endpoints.cluster_hosts {
+        return Err(err("takeover requires a self-hosted glaze server"));
+    }
+    let ix = p.index()?;
+    let mut floor = ix
+        .next_file_id()?
+        .unwrap_or(0)
+        .max(ix.max_chunk_file_id()?.map_or(0, |m| m.saturating_add(1)));
+    let (mut files_imported, mut segment_count) = (0, 0);
+    let catalog_read = if let Some(catalog_key) = p.catalog_key() {
+        let hguid = id.hguid.clone();
+        let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
+        let hs = live.sync_host_info("1234", "none", false).await?;
+        let (segments, _ignored) = fetch_segments(&live, &hs).await?;
+        let keys = EnvelopeKeys {
+            // `import_segments` only opens segments, so the data keys aren't consulted.
+            data_keys: Vec::new(),
+            catalog_key,
+            old_catalog_keys: p.old_catalog_keys(),
+        };
+        let imported = import_segments(&ix, &keys, &hguid, &segments)?;
+        files_imported = imported.files;
+        segment_count = segments.len();
+        floor = floor.max(imported.file_id_floor);
+        ix.request_catalog_publication()?;
+        true
+    } else {
+        false
+    };
+    let next_file_id = floor.saturating_add(FILE_ID_SAFETY_GAP);
+    ix.raise_next_file_id(next_file_id)?;
+    let machine_id = crate::machine::current();
+    let mut meta = p.meta();
+    meta.machine_id.clone_from(&machine_id);
+    p.save_meta(&meta)?;
+    Ok(Takeover {
+        files_imported,
+        segments: segment_count,
+        next_file_id: ix.next_file_id()?.unwrap_or(next_file_id),
+        machine_id,
+        catalog_read,
+    })
+}
+
+/// Which earlier version of a file `restore` should write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionSelector {
+    /// The version uploaded at this Unix time (the `uploaded_at` that `ls` shows).
+    UploadedAt(i64),
+    /// The Nth version, newest first: 0 is the latest, 1 the one before it.
+    Index(usize),
+}
+
+impl VersionSelector {
+    /// `--version` text: a number below 10^9 is an index, anything larger an `uploaded_at`.
+    ///
+    /// # Errors
+    /// If it isn't a non-negative integer.
+    pub fn parse(s: &str) -> Result<Self> {
+        let n: i64 = s.trim().parse().map_err(|_| {
+            err(format!(
+                "--version {s:?}: expected an uploaded_at time or an index"
+            ))
+        })?;
+        if n < 0 {
+            return Err(err("--version must not be negative"));
+        }
+        Ok(if n >= 1_000_000_000 {
+            VersionSelector::UploadedAt(n)
+        } else {
+            VersionSelector::Index(usize::try_from(n).unwrap_or(usize::MAX))
+        })
+    }
+}
+
+/// Restore `path` from a glaze server into `to` (which must not exist): its last uploaded
+/// version, or the one `version` selects. Every chunk's SHA-1 and JAMCRC and the whole file's
+/// SHA-1 are verified before the output is moved into place. Returns the bytes written.
 ///
 /// Blocking: runs the network calls on `rt`, so call it from outside an async context.
 ///
 /// # Errors
-/// For a Backblaze destination, an unknown path, a verification failure, or a network or local
-/// failure. A failed restore leaves nothing at `to`.
-pub fn restore(p: &Profile, rt: &tokio::runtime::Handle, path: &Path, to: &Path) -> Result<u64> {
+/// For a Backblaze destination, an unknown path or version, a verification failure, or a
+/// network or local failure. A failed restore leaves nothing at `to`.
+pub fn restore(
+    p: &Profile,
+    rt: &tokio::runtime::Handle,
+    path: &Path,
+    to: &Path,
+    version: Option<VersionSelector>,
+) -> Result<u64> {
     if p.targets_backblaze() {
         return Err(err("restore is unsupported for Backblaze destinations. Use a self-hosted glaze server with this command."));
     }
     if to.exists() {
         return Err(err(format!("{}: already exists", to.display())));
     }
-    let key = canonical_path(path)?;
+    let key = canonical_path(path).map_err(io_ctx("cannot resolve the path to restore", path))?;
     let key = key.to_str().ok_or_else(|| err("non-UTF-8 path"))?;
     let ix = p.index()?;
+    let chosen = match version {
+        None => None,
+        Some(sel) => {
+            let versions = ix.versions(key)?;
+            let found = match sel {
+                VersionSelector::Index(i) => versions.get(i),
+                VersionSelector::UploadedAt(t) => versions.iter().find(|v| v.uploaded_at == t),
+            };
+            Some(found.cloned().ok_or_else(|| {
+                err(format!(
+                    "{key}: no such version (known: {})",
+                    if versions.is_empty() {
+                        "none".to_string()
+                    } else {
+                        versions
+                            .iter()
+                            .map(|v| v.uploaded_at.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ))
+            })?)
+        }
+    };
     let keys = p.data_keys()?;
     let live = LiveClient::new(LiveEndpoints::default(), Some(p.identity()?))?;
     let hs = rt.block_on(live.sync_host_info("1234", "none", false))?;
 
     let tmp = to.with_extension("bzclient-partial");
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-    let r = upload::restore_file(
-        &ix,
-        key,
-        &keys,
-        |c| {
-            rt.block_on(live.fetch_chunk(&hs, c.file_id))
-                .map_err(|e| err(e.to_string()))
-        },
-        &mut out,
-    )
+    let mut out = std::io::BufWriter::new(
+        std::fs::File::create(&tmp).map_err(io_ctx("cannot create the restore output", &tmp))?,
+    );
+    let fetch = |c: &crate::index::ChunkRecord| {
+        rt.block_on(live.fetch_chunk(&hs, c.file_id))
+            .map_err(|e| err(e.to_string()))
+    };
+    let r = match &chosen {
+        None => upload::restore_file(&ix, key, &keys, fetch, &mut out),
+        Some(v) => upload::restore_file_version(&ix, key, v, &keys, fetch, &mut out),
+    }
     .and_then(|n| {
         use std::io::Write;
         out.flush()?;
@@ -761,7 +1239,7 @@ pub fn restore(p: &Profile, rt: &tokio::runtime::Handle, path: &Path, to: &Path)
     drop(out);
     match r {
         Ok(n) => {
-            std::fs::rename(&tmp, to)?;
+            std::fs::rename(&tmp, to).map_err(io_ctx("cannot move the restored file to", to))?;
             Ok(n)
         }
         Err(e) => {
@@ -830,5 +1308,303 @@ mod tests {
         assert!(is_production("production"));
         assert!(is_production("production:002"));
         assert!(!is_production("https://backup.example.com"));
+    }
+
+    // ---- recovery import ----------------------------------------------------------------
+
+    use crate::catalog::{ChunkEntry, DriveInfo, FileEntry, Segment};
+
+    const HG: &str = "0123456789abcdef01234567";
+
+    fn segment(drive: &str, path: &str, fid: u64, key: &[u8], at: i64, next: u64) -> Segment {
+        Segment {
+            v: 1,
+            drive: DriveInfo {
+                id: drive.into(),
+                label: drive.into(),
+                root: "/".into(),
+            },
+            next_file_id: next,
+            files: vec![FileEntry {
+                p: path.into(),
+                size: 5,
+                mtime_ns: 1,
+                sha1: hex::encode([fid as u8; 20]),
+                chunks: vec![ChunkEntry {
+                    fid: format!("{fid:016x}"),
+                    i: 0,
+                    off: 0,
+                    len: 5,
+                    sk: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key),
+                    cs: hex::encode([0u8; 20]),
+                    fg: "fg".into(),
+                    cvt: "cvt".into(),
+                    at,
+                }],
+            }],
+        }
+    }
+
+    fn keys_with(catalog_key: &[u8], old: Vec<Vec<u8>>) -> EnvelopeKeys {
+        EnvelopeKeys {
+            data_keys: Vec::new(),
+            catalog_key: catalog_key.to_vec(),
+            old_catalog_keys: old,
+        }
+    }
+
+    #[test]
+    fn recovery_imports_only_the_drives_meta_lists() {
+        let names: Vec<String> = ["catalog/uuid-a", "catalog/mnt-old", "envelope", "meta"]
+            .map(String::from)
+            .into();
+        let listed = vec!["uuid-a".to_string()];
+        let (import, ignore) = select_segments(&names, Some(&listed));
+        assert_eq!(
+            (import, ignore),
+            (vec!["uuid-a".into()], vec!["mnt-old".into()])
+        );
+        // No meta at all (an old backup): everything is imported, newest-wins protects it.
+        let (import, ignore) = select_segments(&names, None);
+        assert_eq!((import.len(), ignore.len()), (2, 0));
+        let meta = br#"{"v":1,"name":"x","drives":[{"id":"uuid-a","files":1},{"id":"uuid-b"}]}"#;
+        assert_eq!(meta_drive_ids(meta).unwrap(), ["uuid-a", "uuid-b"]);
+        assert!(meta_drive_ids(b"not json").is_none());
+    }
+
+    #[test]
+    fn a_stale_segment_never_replaces_a_newer_version_in_either_order() {
+        let key = crypto::random_bytes(32);
+        let keys = keys_with(&key, Vec::new());
+        // The current drive holds /d/f at version "new" (uploaded at 2000); a stale segment from
+        // an abandoned drive id still lists the older version "old" (1000) of the same path.
+        let current = segment("uuid-cur", "/d/f", 20, b"new-key", 2000, 21);
+        let stale = segment("mnt-stale", "/d/f", 10, b"old-key", 1000, 11);
+        let blobs = |a: &Segment, b: &Segment| {
+            vec![
+                (a.drive.id.clone(), catalog::seal(&key, HG, a).unwrap()),
+                (b.drive.id.clone(), catalog::seal(&key, HG, b).unwrap()),
+            ]
+        };
+        for order in [blobs(&current, &stale), blobs(&stale, &current)] {
+            let ix = Index::open_in_memory().unwrap();
+            let got = import_segments(&ix, &keys, HG, &order).unwrap();
+            // Newest first: the stale copy is skipped (1). Stale first: it is imported, then
+            // replaced by the newer one (2). Either way only the newer version remains.
+            assert!((1..=2).contains(&got.files), "{}", got.files);
+            let chunks = ix.latest_version("/d/f").unwrap();
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(
+                chunks[0].sealed_key, b"new-key",
+                "the newer version survives"
+            );
+            assert_eq!(chunks[0].uploaded_at, 2000);
+            // The stale segment's ids still count towards the next fileId floor.
+            assert_eq!(got.file_id_floor, 21);
+        }
+        // And through the real selection: a stale segment the meta doesn't list isn't opened at
+        // all (here it couldn't be: it is sealed under another key).
+        let other = crypto::random_bytes(32);
+        let stale_blob = catalog::seal(&other, HG, &stale).unwrap();
+        assert!(catalog::open_any(&keys.catalog_keys(), HG, "mnt-stale", &stale_blob).is_err());
+    }
+
+    #[test]
+    fn upserts_never_replace_a_newer_version_with_an_older_one() {
+        let ix = Index::open_in_memory().unwrap();
+        let st = crate::index::Stat::default();
+        let chunk = |key: &[u8], fid: u64, at: i64| crate::index::ChunkRecord {
+            file_id: fid,
+            path: "/p".into(),
+            chunk_index: 0,
+            offset: 0,
+            len: 5,
+            sealed_key: key.to_vec(),
+            content_sha1: vec![0; 20],
+            batch_fguid: "fg".into(),
+            cvt: "cvt".into(),
+            uploaded_at: at,
+        };
+        assert!(ix
+            .import_uploaded("/p", &st, &[2; 20], &[chunk(b"v2", 2, 200)])
+            .unwrap());
+        // Older: refused. Same instant, other key: refused (no churn on ties).
+        assert!(!ix
+            .import_uploaded("/p", &st, &[1; 20], &[chunk(b"v1", 1, 100)])
+            .unwrap());
+        assert!(!ix
+            .import_uploaded("/p", &st, &[3; 20], &[chunk(b"v3", 3, 200)])
+            .unwrap());
+        assert_eq!(ix.latest_version("/p").unwrap()[0].sealed_key, b"v2");
+        // The same version again is idempotent; a newer one replaces it.
+        assert!(ix
+            .import_uploaded("/p", &st, &[2; 20], &[chunk(b"v2", 2, 200)])
+            .unwrap());
+        assert!(ix
+            .import_uploaded("/p", &st, &[4; 20], &[chunk(b"v4", 4, 300)])
+            .unwrap());
+        assert_eq!(ix.latest_version("/p").unwrap()[0].sealed_key, b"v4");
+        // Both versions stay listed, newest first, and restorable by key.
+        let versions = ix.versions("/p").unwrap();
+        assert_eq!(
+            versions.iter().map(|v| v.uploaded_at).collect::<Vec<_>>(),
+            [300, 200]
+        );
+        assert_eq!(ix.chunks_of_version("/p", b"v2").unwrap()[0].file_id, 2);
+    }
+
+    #[test]
+    fn segments_sealed_under_a_retired_catalog_key_still_open() {
+        let (old, new) = (crypto::random_bytes(32), crypto::random_bytes(32));
+        let seg = segment("uuid-a", "/f", 5, b"k", 10, 6);
+        let blob = catalog::seal(&old, HG, &seg).unwrap();
+        // After a rotation the envelope's current key is `new`; `old` is carried as retired.
+        let keys = keys_with(&new, vec![old.clone()]);
+        assert_eq!(
+            catalog::open_any(&keys.catalog_keys(), HG, "uuid-a", &blob).unwrap(),
+            seg
+        );
+        assert!(catalog::open_any(&[new], HG, "uuid-a", &blob).is_err());
+    }
+
+    // ---- machine identity, re-registration ----------------------------------------------
+
+    #[test]
+    fn a_profile_adopts_the_first_machine_and_flags_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store.profile("default").unwrap();
+        // No id yet: the current machine is adopted silently.
+        assert_eq!(
+            p.check_machine_as(Some("mac-A".into())).unwrap(),
+            MachineCheck::Adopted
+        );
+        assert_eq!(p.meta().machine_id.as_deref(), Some("mac-A"));
+        assert_eq!(
+            p.check_machine_as(Some("mac-A".into())).unwrap(),
+            MachineCheck::Ok
+        );
+        // Copied to another Mac: refused, and the stored id is not overwritten.
+        assert_eq!(
+            p.check_machine_as(Some("mac-B".into())).unwrap(),
+            MachineCheck::Moved
+        );
+        assert_eq!(p.meta().machine_id.as_deref(), Some("mac-A"));
+        // An unreadable id never blocks.
+        assert_eq!(p.check_machine_as(None).unwrap(), MachineCheck::Ok);
+        let mut meta = p.meta();
+        meta.machine_id = Some("mac-A".into());
+        assert!(machine_moved_between(&meta, Some("mac-B")));
+        assert!(!machine_moved_between(&meta, Some("mac-A")));
+        assert!(!machine_moved_between(&meta, None));
+        meta.machine_id = None;
+        assert!(!machine_moved_between(&meta, Some("mac-B")));
+    }
+
+    fn machine_moved_between(meta: &ProfileMeta, current: Option<&str>) -> bool {
+        matches!((meta.machine_id.as_deref(), current), (Some(a), Some(b)) if a != b)
+    }
+
+    #[test]
+    fn registering_over_a_registered_profile_is_refused_unless_forced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store.profile("default").unwrap();
+        ensure_can_register(&p, false).unwrap();
+        std::fs::write(p.identity_path(), br#"{"hguid":"abc"}"#).unwrap();
+        let e = ensure_can_register(&p, false).unwrap_err().to_string();
+        assert!(
+            e.contains("already registered") && e.contains("--force"),
+            "{e}"
+        );
+        assert!(e.contains("recover"), "{e}");
+        ensure_can_register(&p, true).unwrap();
+    }
+
+    #[test]
+    fn a_forced_registration_keeps_every_earlier_data_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store.profile("default").unwrap();
+        let k = |bits| crypto::generate_rsa_keypair(bits).unwrap().private_key;
+        let (first, second, third) = (k(1024), k(1024), k(1024));
+        p.save_data_keys(std::slice::from_ref(&first)).unwrap();
+        // What register_retrying does with --force: new key first, then everything in use.
+        let mut all = vec![second.clone()];
+        all.extend(p.data_keys().unwrap());
+        p.save_data_keys(&all).unwrap();
+        let mut all = vec![third.clone()];
+        all.extend(p.data_keys().unwrap());
+        p.save_data_keys(&all).unwrap();
+        assert_eq!(p.data_keys().unwrap(), [third, second, first]);
+    }
+
+    #[test]
+    fn retired_catalog_keys_round_trip_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store.profile("default").unwrap();
+        let (cur, o1, o2) = (
+            crypto::random_bytes(32),
+            crypto::random_bytes(32),
+            crypto::random_bytes(32),
+        );
+        let key = crypto::generate_rsa_keypair(1024).unwrap().private_key;
+        p.save_keys(&EnvelopeKeys {
+            data_keys: vec![key],
+            catalog_key: cur.clone(),
+            old_catalog_keys: vec![o1.clone(), o2.clone()],
+        })
+        .unwrap();
+        assert_eq!(p.catalog_key(), Some(cur));
+        assert_eq!(p.old_catalog_keys(), [o1, o2]);
+    }
+
+    #[test]
+    fn version_selectors_parse_times_and_indexes() {
+        assert_eq!(
+            VersionSelector::parse("0").unwrap(),
+            VersionSelector::Index(0)
+        );
+        assert_eq!(
+            VersionSelector::parse(" 2 ").unwrap(),
+            VersionSelector::Index(2)
+        );
+        assert_eq!(
+            VersionSelector::parse("1765203600").unwrap(),
+            VersionSelector::UploadedAt(1_765_203_600)
+        );
+        assert!(VersionSelector::parse("-1").is_err());
+        assert!(VersionSelector::parse("yesterday").is_err());
+    }
+
+    #[test]
+    fn existing_profile_never_creates_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let e = store.existing_profile("default").unwrap_err().to_string();
+        assert!(e.contains("no such backup"), "{e}");
+        assert!(!dir.path().join("prefixes").exists(), "nothing was created");
+        Store::open(dir.path()).unwrap().profile("photos").unwrap();
+        let e = store.existing_profile("default").unwrap_err().to_string();
+        assert!(e.contains("backups here: photos"), "{e}");
+        assert!(store.existing_profile("photos").is_ok());
+        assert!(store.existing_profile("../x").is_err());
+    }
+
+    #[test]
+    fn io_errors_name_the_path_and_the_action() {
+        let e = std::fs::read("/definitely/not/here")
+            .map_err(io_ctx(
+                "cannot read the thing",
+                Path::new("/definitely/not/here"),
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("cannot read the thing /definitely/not/here"),
+            "{e}"
+        );
+        assert!(e.contains("No such file"), "{e}");
     }
 }

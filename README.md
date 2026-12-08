@@ -50,6 +50,9 @@ cargo build --release -p bzclient      # cross-platform client
 cd packages/BackblazeKit && swift build && swift test
 ```
 
+Running a glaze server for a family (durability, backing the server up, systemd/launchd):
+[docs/apps/server.md](docs/apps/server.md).
+
 Each app has its own README with details:
 [emulator](apps/emulator/README.md) ·
 [Rust client](apps/bzclient/README.md) ·

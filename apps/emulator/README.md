@@ -2,7 +2,7 @@
 
 A 1:1 local emulator of the Backblaze datacenter API — enough of the control and
 storage surface to drive a real account → upload → restore cycle offline. Node 24,
-no transpile step (native type stripping).
+no transpile step (native type stripping), no native modules (`node:sqlite`).
 
 ## Live protocol surface (what real clients speak)
 
@@ -20,6 +20,7 @@ client and verified against production. That makes it a server you can run yours
 | restore | `POST /glaze/v1/get_chunk` (**glaze extension**, not Backblaze; see below) |
 | blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
 | hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
+| max id | `GET /glaze/v1/hosts/<hguid>/max-file-id` (**glaze extension**; session authToken of the owning account, or the host's own write token) → `{hguid,maxFileId,chunks}` |
 
 The blob and hosts endpoints support recoverable backups; see
 [docs/approach/recovery.md](../../docs/approach/recovery.md) §3.
@@ -29,8 +30,15 @@ The blob and hosts endpoints support recoverable backups; see
   hguid and cvt binding, and the payload's `0x71`. Failures answer `reason="interrupted"`, as
   Backblaze does, plus a `glaze_detail` attribute naming the check that failed.
 - **Tenancy.** Hosts belong to one account; a write token is bound to one host; chunks are
-  stored per `(hguid, fileId)` under `$BZ_DATA_DIR/live-vault/`. A token can only read or write
-  its own host's chunks. State is in `$BZ_DATA_DIR/live.json`, written atomically.
+  indexed per `(hguid, fileId)`; the bytes are one pack file per batch under `$BZ_DATA_DIR/live-vault/<hguid>/packs/`. A token can only read or write
+  its own host's chunks. Metadata is SQLite (`$BZ_DATA_DIR/live.db`, WAL, `synchronous=FULL`):
+  one transaction per upload batch, bytes fsynced and renamed before their row commits, so an
+  acknowledged batch survives power loss. An old `live.json` is imported on first start and kept
+  as `live.json.migrated`.
+- **No silent overwrite.** A chunk id re-sent with identical content is accepted; one that
+  already holds different content refuses the whole batch (409, `reason="conflict"`, the
+  offending ids in `glaze_detail`). `GET /glaze/v1/hosts/<hguid>/max-file-id` returns the highest
+  stored id so a client taking over an identity can pick safe ones.
 - **Accounts.** `BZ_AUTH_MODE=owner` (default): one account, the owner. Set
   `BZ_OWNER_PASSWORD` (or `_FILE`), or let the first start generate one and print it once.
   `BZ_OWNER_TOTP_SECRET` adds a real TOTP challenge; `BZ_OWNER_EMAIL` restricts the email.
@@ -49,6 +57,15 @@ End-to-end proof: `npm run e2e` (repo root) drives the real Rust client through 
 
 The legacy routes below (`upload_to_vault`, `bzcomb`, JSON `sync_host_info`, …) still speak the
 older **stand-in** format the Swift CLI's emulator verbs use. They are slated for removal.
+
+## Running it for a family
+
+Durability rules, the `live.json` migration, **backing the server up** (`npm run -w @glaze/emulator
+backup -- <dest>`: SQLite online backup plus the vault, safe while running), getting that copy
+offsite, and running the server as a systemd or launchd service are in
+[docs/apps/server.md](../../docs/apps/server.md). `npm run -w @glaze/emulator load-test` drives a
+real server with synthetic batches; results in
+[bench/results-2026-12-08-server-sqlite.md](../../bench/results-2026-12-08-server-sqlite.md).
 
 ## Two tiers (as in the real architecture)
 
@@ -80,7 +97,11 @@ src/
   server.ts          tier router (BZ_TIER=ca|b2|all)
   routes/            control.ts (CA) · storage.ts + restore.ts (B2)
   lib/               bzformat.ts (bzff/bzcomb) · store.ts · auth.ts
+  lib/livestore.ts   SQLite metadata store + durable vault writes (live flow)
 scripts/smoke.ts     end-to-end account→upload→restore check
+scripts/backup.ts    consistent snapshot of the server's own state (npm run backup -- <dest>)
+scripts/load-test.ts synthetic upload load against a real server process
+scripts/*-check.ts   auth-check, glaze-check, store-check (migration, durability, backup): `npm test`
 Dockerfile           node:24-alpine, runs .ts via native type-strip
 ```
 

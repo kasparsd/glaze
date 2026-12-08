@@ -487,25 +487,59 @@ pub fn restore_file(
     index: &Index,
     path: &str,
     keys: &[RsaPrivateKey],
-    mut fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
+    fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
     out: &mut impl Write,
 ) -> Result<u64> {
     let row = index
         .get(path)?
-        .ok_or_else(|| Error::Other(format!("{path}: not in index")))?;
+        .ok_or_else(|| Error::Other(format!("{path}: not in this backup's index")))?;
     let chunks = index.latest_version(path)?;
     if chunks.is_empty() {
         return Err(Error::Other(format!(
             "{path}: no completed upload to restore"
         )));
     }
+    restore_chunks(path, &chunks, row.sha1.as_deref(), keys, fetch, out)
+}
+
+/// Restore one specific earlier (or the current) version of `path`, as listed by
+/// [`Index::versions`]. Verified like [`restore_file`], against that version's own whole-file
+/// SHA-1.
+///
+/// # Errors
+/// If the version's chunks are missing, a chunk fails verification, or no key unseals it.
+pub fn restore_file_version(
+    index: &Index,
+    path: &str,
+    version: &crate::index::VersionInfo,
+    keys: &[RsaPrivateKey],
+    fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
+    out: &mut impl Write,
+) -> Result<u64> {
+    let chunks = index.chunks_of_version(path, &version.key)?;
+    if chunks.is_empty() {
+        return Err(Error::Other(format!(
+            "{path}: the chunks of that version are not in the index"
+        )));
+    }
+    restore_chunks(path, &chunks, version.sha1.as_deref(), keys, fetch, out)
+}
+
+fn restore_chunks(
+    path: &str,
+    chunks: &[ChunkRecord],
+    expected_sha1: Option<&[u8]>,
+    keys: &[RsaPrivateKey],
+    mut fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
+    out: &mut impl Write,
+) -> Result<u64> {
     let key = keys
         .iter()
         .find_map(|k| crypto::unseal_fek(&chunks[0].sealed_key, k).ok())
         .ok_or_else(|| Error::Other(format!("{path}: no data key unseals this version")))?;
     let mut h = Sha1::new();
     let mut written = 0u64;
-    for c in &chunks {
+    for c in chunks {
         let bytes = fetch(c)?;
         if bzkit::livewire::sha1(&bytes)[..] != c.content_sha1[..] {
             return Err(Error::Other(format!(
@@ -527,7 +561,7 @@ pub fn restore_file(
         written += plain.len() as u64;
     }
     let got: [u8; 20] = h.finalize().into();
-    if row.sha1.as_deref() != Some(&got[..]) {
+    if expected_sha1 != Some(&got[..]) {
         return Err(Error::Other(format!(
             "{path}: restored content SHA-1 does not match the index"
         )));

@@ -6,10 +6,12 @@
   "description": "1:1 emulator of the Backblaze Personal Backup datacenter API (CA control cluster + B2 storage vault), reconstructed from client v10.0.4.1082. TypeScript, Node 24 (native type stripping).",
   "main": "src/server.ts",
   "scripts": {
-    "start": "node src/server.ts",
+    "start": "node --disable-warning=ExperimentalWarning src/server.ts",
     "dev": "node --watch src/server.ts",
     "smoke": "node scripts/smoke.ts",
-    "test": "node scripts/auth-check.ts && node scripts/glaze-check.ts",
+    "test": "node scripts/auth-check.ts && node scripts/glaze-check.ts && node scripts/store-check.ts",
+    "backup": "node scripts/backup.ts",
+    "load-test": "node scripts/load-test.ts",
     "admin": "node scripts/admin.ts",
     "typecheck": "tsc --noEmit"
   },

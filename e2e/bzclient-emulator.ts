@@ -19,10 +19,13 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { crc32, inflateSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BIN = process.env.BZCLIENT_BIN
   || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'bzclient.exe' : 'bzclient');
+// The probe asks the OS, which depends on the terminal that launched this run; pin it.
+process.env.BZCLIENT_FULL_DISK_ACCESS = 'granted';
 const OWNER_PASSWORD = 'pw-1';
 const OWNER_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'; // base32
 
@@ -127,6 +130,14 @@ async function writeToken(id: TestIdentity): Promise<string> {
   return /bz_auth_token="([^"]+)"/.exec(await res.text())?.[1] ?? '';
 }
 
+/** The fileIds the server holds for a host, from its metadata database (chunks live in pack files). */
+function chunkIds(hguid: string): string[] {
+  const db = new DatabaseSync(path.join(dataDir, 'live.db'), { readOnly: true });
+  try {
+    return (db.prepare('SELECT DISTINCT file_id FROM chunks WHERE hguid=? ORDER BY file_id').all(hguid) as Array<{ file_id: string }>).map((r) => r.file_id);
+  } finally { db.close(); }
+}
+
 async function checkNativeUpload(): Promise<void> {
   const current = identity('default');
   const hguid = crypto.randomBytes(12).toString('hex');
@@ -156,10 +167,7 @@ async function checkNativeUpload(): Promise<void> {
   check(upload.ok && upload.out.includes('experimental') && upload.out.includes('0 refused'), 'Rust CLI uploads native envelopes to the local pod', upload.out);
   if (!upload.ok) return;
 
-  const vault = path.join(dataDir, 'live-vault', hguid);
-  const fileIds = fs.existsSync(vault)
-    ? fs.readdirSync(vault).filter(name => name.endsWith('.bzff')).sort().map(name => name.slice(0, -5))
-    : [];
+  const fileIds = chunkIds(hguid);
   check(fileIds.length === 3, 'native upload wrote three chunks');
   const token = await writeToken(id);
   const slices: Buffer[] = [];
@@ -353,6 +361,109 @@ async function checkDaemon(): Promise<void> {
   check(flushed.catalog_pending === false, 'daemon: a clean shutdown publishes the pending catalog', JSON.stringify(flushed));
 }
 
+/** Named backups, version history, refusal of a second signin, and recovery that ignores a stale segment. */
+async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
+  // restore --backup names the backup explicitly.
+  let r = bz(['restore', '--backup', 'photos', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'named-cat.jpg')]);
+  check(r.ok && sameBytes(path.join(tmp, 'named-cat.jpg'), path.join(photos, 'cat.jpg')), 'restore --backup photos restores from the named backup', r.out);
+  r = bz(['restore', '--backup', 'nope', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'never.jpg')]);
+  check(!r.ok && r.out.includes('no such backup') && !fs.existsSync(path.join(state, 'prefixes', 'nope')), 'restore on a missing backup names it and creates nothing', r.out);
+
+  // Two versions, then delete: ls --json still lists it, restore brings either version back.
+  const gone = path.join(photos, 'gone.txt');
+  fs.writeFileSync(gone, 'first version\n');
+  r = bz(['--prefix', 'photos', 'backup', photos]);
+  check(r.ok, 'photos: first version of gone.txt uploads', r.out);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  fs.writeFileSync(gone, 'second version, longer\n');
+  r = bz(['--prefix', 'photos', 'backup', photos]);
+  check(r.ok, 'photos: second version of gone.txt uploads', r.out);
+  fs.rmSync(gone);
+  r = bz(['ls', '--backup', 'photos', '--json']);
+  interface LsFile { path: string; size: number; exists_locally: boolean; uploaded_at: number; versions: Array<{ uploaded_at: number; size: number }> }
+  let ls: { v: number; files: LsFile[] } = { v: 0, files: [] };
+  try { ls = JSON.parse(r.out) as typeof ls; } catch { /* reported below */ }
+  const entry = ls.files.find((f) => f.path.endsWith('/gone.txt'));
+  check(r.ok && ls.v === 1 && entry !== undefined && entry.exists_locally === false && entry.versions.length === 2,
+    'ls --json lists the deleted file as not local with both versions', r.out);
+  const cat = ls.files.find((f) => f.path.endsWith('/cat.jpg'));
+  check(cat?.exists_locally === true, 'ls --json marks a present file as local', r.out);
+  if (entry) {
+    const back = path.join(tmp, 'gone-back.txt');
+    r = bz(['restore', '--backup', 'photos', entry.path, '--to', back]);
+    check(r.ok && fs.readFileSync(back, 'utf8') === 'second version, longer\n', 'a deleted file restores (newest version)', r.out);
+    const older = path.join(tmp, 'gone-old.txt');
+    const oldest = entry.versions[entry.versions.length - 1]!;
+    r = bz(['restore', '--backup', 'photos', '--version', String(oldest.uploaded_at), entry.path, '--to', older]);
+    check(r.ok && fs.readFileSync(older, 'utf8') === 'first version\n', 'restore --version returns the older version', r.out);
+  }
+  r = bz(['ls', '--backup', 'photos', '--prefix', photos, '--json']);
+  check(r.ok, 'ls --prefix is accepted', r.out);
+
+  // A registered backup is not silently replaced by another signin.
+  r = bz(['--backup', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  check(!r.ok && r.out.includes('--force'), 'signin over a registered backup is refused and mentions --force', r.out);
+
+  // recover ignores a stale segment, and a full publish deletes it.
+  const id = identity('default');
+  const wt = await writeToken(id);
+  const staleName = 'catalog/mnt-stale0000';
+  const put = await fetch(`${URL_}/glaze/v1/blobs/${staleName}`, { method: 'PUT', headers: { authorization: wt, 'content-type': 'application/octet-stream' }, body: crypto.randomBytes(64) });
+  check(put.status === 200, 'planted a stale catalog segment on the host', `HTTP ${put.status}`);
+  const fresh2 = path.join(tmp, 'fresh-machine-2');
+  const signinEnv = async () => ({ BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp(), BZ_RECOVERY_KEY: recoveryKey.toLowerCase() });
+  r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test', '--backup', 'default'], await signinEnv(), fresh2);
+  check(r.ok && r.out.includes('ignored stale catalog segment') && r.out.includes('mnt-stale0000'), 'recover ignores a segment the meta does not list', r.out);
+  const out2 = path.join(tmp, 'fresh2-note.txt');
+  r = bz(['restore', path.join(tree, 'note.txt'), '--to', out2], {}, fresh2);
+  check(r.ok && sameBytes(out2, path.join(tree, 'note.txt')), 'recovery with a stale segment around still restores', r.out);
+  r = bz(['recovery', 'setup']);
+  check(r.ok, 'recovery setup republishes the catalog in full', r.out);
+  const list = await fetch(`${URL_}/glaze/v1/blobs`, { headers: { authorization: wt } });
+  const names = ((await list.json()) as { blobs: Array<{ name: string }> }).blobs.map((b) => b.name);
+  check(!names.includes(staleName) && names.some((n) => n.startsWith('catalog/')), 'a full publish deletes segments the meta no longer lists', names.join(', '));
+}
+
+/** A daemon with one source missing still backs up the present one and reports the absent one. */
+async function checkMissingSource(): Promise<void> {
+  const ssd = path.join(tmp, 'ssd');
+  fs.mkdirSync(ssd, { recursive: true });
+  fs.writeFileSync(path.join(ssd, 'x.txt'), 'on the drive\n');
+  let r = bz(['--prefix', 'photos', 'backup', photos, ssd]);
+  check(r.ok, 'photos: a second source is recorded and backed up', r.out);
+  fs.rmSync(ssd, { recursive: true });
+  const logPath = path.join(tmp, 'daemon-missing.log');
+  const log = fs.openSync(logPath, 'w');
+  daemon = spawn(BIN, ['--data', state, 'daemon'], {
+    env: { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER: '', BZ_RECOVERY_KEY: '' },
+    stdio: ['ignore', log, log],
+  });
+  const exited = new Promise<number | null>((resolve) => daemon!.once('exit', (code) => resolve(code)));
+  const photosOf = (j: StatusJson) => j.backups.find((b) => b.name === 'photos') as unknown as { uploaded: number; pending: number; absent_sources: Array<{ path: string; label: string }>; health: Array<{ condition: string; kind: string }> };
+  const ready = await waitFor('the daemon to settle with a source missing', () => {
+    const j = statusJson();
+    return j.daemon.running && j.daemon.state === 'idle' && photosOf(j).absent_sources.length === 1 && j;
+  });
+  check(ready !== false, 'daemon: starts with one source missing and reports it in absent_sources', fs.readFileSync(logPath, 'utf8'));
+  // Only edit once the watcher is armed: a file written between the startup scan and the watch is
+  // left to the next scheduled rescan, by design.
+  const armed = ready && await waitFor('the photos watcher to start', () => /\[photos\] watching /.test(fs.readFileSync(logPath, 'utf8')), 20_000);
+  if (ready && armed) {
+    const before = photosOf(ready).uploaded;
+    fs.writeFileSync(path.join(photos, 'while-ssd-away.txt'), 'present source keeps backing up\n' + crypto.randomBytes(500).toString('hex'));
+    const up = await waitFor('the present source to upload', () => {
+      const b = photosOf(statusJson());
+      return b.uploaded > before && b.pending === 0 && b;
+    });
+    check(up !== false, 'daemon: the present source uploads while the other is missing', fs.readFileSync(logPath, 'utf8'));
+    const h = photosOf(statusJson()).health.find((c) => c.condition === 'drive_absent');
+    check(h?.kind === 'info', 'an absent source within the grace period is an info condition', JSON.stringify(photosOf(statusJson()).health));
+  }
+  daemon.kill('SIGTERM');
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 20_000))]);
+  daemon = null;
+}
+
 try {
   await startServer();
 
@@ -411,7 +522,7 @@ try {
   fs.rmdirSync(catalogPath);
   fs.renameSync(originalCatalog, catalogPath);
 
-  const chunkNames = () => fs.readdirSync(backupVault).filter((name) => name.endsWith('.bzff')).sort().join('\n');
+  const chunkNames = () => chunkIds(path.basename(backupVault)).join('\n');
   const chunksBeforeRetry = chunkNames();
   r = bz(['backup']);
   check(r.ok && /catalog: 3 file\(s\) recoverable/.test(r.out) && chunkNames() === chunksBeforeRetry,
@@ -462,8 +573,9 @@ try {
 
   // The server holds the escrowed registration key, never the data key: the escrowed key must
   // not unseal any file key.
-  const liveDb = JSON.parse(fs.readFileSync(path.join(dataDir, 'live.json'), 'utf8')) as { hosts: Record<string, { privateKey: string }> };
-  const escrowed = liveDb.hosts[identity('default').hguid]?.privateKey ?? '';
+  const hostDb = new DatabaseSync(path.join(dataDir, 'live.db'), { readOnly: true });
+  const escrowed = (hostDb.prepare('SELECT private_key FROM hosts WHERE hguid=?').get(identity('default').hguid) as { private_key?: string } | undefined)?.private_key ?? '';
+  hostDb.close();
   const localDer = fs.readFileSync(path.join(state, 'prefixes', 'default', 'keys', 'pek_private.der'));
   const localPem = crypto.createPrivateKey({ key: localDer, format: 'der', type: 'pkcs1' }).export({ format: 'pem', type: 'pkcs1' }).toString();
   check(escrowed.includes('PRIVATE KEY') && escrowed.trim() !== localPem.trim(), 'the server holds an escrowed key, and it is not the data key');
@@ -491,6 +603,8 @@ try {
   r = bz(['restore', path.join(tree, 'note.txt'), '--to', v3], {}, fresh);
   check(r.ok && sameBytes(v3, path.join(tree, 'note.txt')), 'restore returns the version uploaded after recovery', r.out);
 
+  await checkRestoreAndRecovery(recoveryKey);
+
   // --- rotate: new recovery key + data key; older versions stay restorable ---
   r = bz(['--prefix', 'photos', 'recovery', 'setup']);
   const rotated = RK_RE.exec(r.out)?.[1] ?? '';
@@ -500,6 +614,7 @@ try {
   check(r.ok && sameBytes(cat, path.join(photos, 'cat.jpg')), 'after rotation, a version sealed to the old key restores', r.out);
   await checkNativeUpload();
   await checkDaemon();
+  await checkMissingSource();
   await checkSigninJson();
 } finally {
   daemon?.kill('SIGKILL');

@@ -9,6 +9,7 @@
 //!
 //! The loops themselves (scan, pass, watch) are the caller's; this module holds no terminal I/O.
 
+use crate::app::HealthLimits;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -47,6 +48,14 @@ pub struct DaemonFile {
     pub updated_at: i64,
     #[serde(default)]
     pub backups: Vec<BackupActivity>,
+    /// The health limits this daemon runs with. `status` prefers them over its own environment,
+    /// so the daemon and `status` can't disagree about "stale" or an overdue catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<HealthLimits>,
+    /// Whether the daemon process itself has Full Disk Access (macOS; probed at start and
+    /// hourly). It is the daemon's access that matters, not the caller's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_disk_access: Option<bool>,
 }
 
 /// The daemon as `status --json` reports it.
@@ -154,6 +163,22 @@ pub fn status(dir: &Path) -> DaemonStatus {
     }
 }
 
+/// The Full Disk Access probe of a running daemon, if there is one and it has probed. The
+/// daemon's answer wins over a probe by the calling process: launchd attributes access to the
+/// daemon binary, a caller may have inherited another app's.
+#[must_use]
+pub fn running_full_disk_access(dir: &Path) -> Option<bool> {
+    read_state(dir)
+        .filter(|f| f.state != DaemonState::Stopped && pid_alive(f.pid))
+        .and_then(|f| f.full_disk_access)
+}
+
+/// Full Disk Access as health should see it: the running daemon's probe, else this process's.
+#[must_use]
+pub fn full_disk_access(dir: &Path) -> Option<bool> {
+    running_full_disk_access(dir).or_else(crate::privacy::full_disk_access)
+}
+
 /// Write `contents` to `path` via a temporary file and rename, so readers never see a torn file.
 ///
 /// # Errors
@@ -253,6 +278,8 @@ impl Supervisor {
                     last_error: None,
                     updated_at: t,
                     backups: backups.iter().map(|n| fresh(n)).collect(),
+                    limits: None,
+                    full_disk_access: None,
                 },
                 last: None,
             }),
@@ -305,6 +332,16 @@ impl Supervisor {
                 state_path(&self.dir).display()
             );
         }
+    }
+
+    /// Persist the limits this daemon judges health by (see [`DaemonFile::limits`]).
+    pub fn set_limits(&self, limits: HealthLimits) {
+        self.update(|f| f.limits = Some(limits));
+    }
+
+    /// Persist the daemon's own Full Disk Access probe result.
+    pub fn set_full_disk_access(&self, access: Option<bool>) {
+        self.update(|f| f.full_disk_access = access);
     }
 
     /// Begin supervising another backup (one created while the daemon runs).

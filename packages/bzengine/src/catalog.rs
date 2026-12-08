@@ -366,14 +366,47 @@ pub fn open(key: &[u8], hguid: &str, drive_id: &str, blob: &[u8]) -> Result<Segm
     Ok(seg)
 }
 
+/// Open a segment with the first of `keys` that authenticates: the current catalog key, then the
+/// keys a rotation retired (a segment published before the rotation is still sealed under one).
+///
+/// # Errors
+/// If no key opens it, or it doesn't parse (see [`open`]).
+pub fn open_any(keys: &[Vec<u8>], hguid: &str, drive_id: &str, blob: &[u8]) -> Result<Segment> {
+    let mut last = Error::Other(format!("catalog/{drive_id}: no catalog key"));
+    for key in keys {
+        match open(key, hguid, drive_id, blob) {
+            Ok(seg) => return Ok(seg),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+impl Segment {
+    /// The largest fileId any chunk of this segment carries.
+    #[must_use]
+    pub fn max_file_id(&self) -> Option<u64> {
+        self.files
+            .iter()
+            .flat_map(|f| &f.chunks)
+            .filter_map(|c| u64::from_str_radix(&c.fid, 16).ok())
+            .max()
+    }
+}
+
 /// Rebuild index rows from a segment. Returns the number of files imported. Rows get no drive:
 /// the first publication from this machine assigns them to its own volumes.
+///
+/// A file whose path already has a different, more recent version in the index is skipped, so
+/// importing a stale segment (an older copy of a path, from an abandoned drive) can never
+/// replace newer data, in whatever order segments arrive. Skipped files aren't counted.
 ///
 /// # Errors
 /// On a malformed entry or a database error.
 pub fn import(index: &Index, seg: &Segment) -> Result<usize> {
     let bad = |what: &str| Error::Other(format!("catalog/{}: bad {what}", seg.drive.id));
     let tx = index.begin()?;
+    let mut imported = 0;
     for f in &seg.files {
         let path = seg.path_of(f).to_string_lossy().into_owned();
         let chunks = f
@@ -401,11 +434,13 @@ pub fn import(index: &Index, seg: &Segment) -> Result<usize> {
             ctime_ns: 0,
         };
         let sha1 = hex::decode(&f.sha1).map_err(|_| bad("file sha1"))?;
-        index.import_uploaded(&path, &stat, &sha1, &chunks)?;
+        if index.import_uploaded(&path, &stat, &sha1, &chunks)? {
+            imported += 1;
+        }
     }
     index.raise_next_file_id(seg.next_file_id)?;
     tx.commit()?;
-    Ok(seg.files.len())
+    Ok(imported)
 }
 
 /// The plaintext `meta` blob: labels and counts only, never paths.

@@ -59,6 +59,8 @@ pub struct PassReport {
 /// Where catalog blobs go. The live server in production, a fake in tests.
 pub(crate) trait BlobSink {
     async fn put_blob(&self, name: &str, bytes: Vec<u8>) -> Result<()>;
+    async fn list_blobs(&self) -> Result<Vec<String>>;
+    async fn delete_blob(&self, name: &str) -> Result<()>;
 }
 
 struct LiveSink<'a> {
@@ -70,11 +72,21 @@ impl BlobSink for LiveSink<'_> {
     async fn put_blob(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
         Ok(self.live.put_blob(self.hs, name, bytes).await?)
     }
+    async fn list_blobs(&self) -> Result<Vec<String>> {
+        Ok(self.live.list_blobs(self.hs).await?)
+    }
+    async fn delete_blob(&self, name: &str) -> Result<()> {
+        self.live.delete_blob(self.hs, name).await?;
+        Ok(())
+    }
 }
 
 /// Publish the catalog segments of the drives that changed since the last publication (all of
 /// them the first time, or when a full republish was requested), then the metadata. Only record
-/// success after every write. Returns the number of files the published catalog covers.
+/// success after every write. After a *full* publication, segments on the server that the new
+/// `meta` doesn't list (a drive that no longer holds backed-up files, an abandoned volume) are
+/// deleted, best effort, so recovery never imports them. Returns the number of files the
+/// published catalog covers.
 /// Callers serialize upload and catalog publication for the same backup.
 pub async fn publish_catalog(
     ix: &Index,
@@ -132,7 +144,26 @@ pub(crate) async fn publish_to(
     }
     sink.put_blob("meta", meta).await?;
     ix.record_catalog_publication(&plan, &rebuilt)?;
+    if plan.all {
+        prune_stale_segments(sink, &listed).await;
+    }
     Ok(listed.iter().map(|d| d.files as usize).sum())
+}
+
+/// Delete `catalog/*` blobs the published `meta` doesn't list. Failures are ignored: a leftover
+/// segment is untidy, and recovery ignores segments the `meta` doesn't list anyway.
+async fn prune_stale_segments(sink: &impl BlobSink, listed: &[crate::index::CatalogDrive]) {
+    let Ok(names) = sink.list_blobs().await else {
+        return;
+    };
+    for name in names {
+        let Some(id) = name.strip_prefix("catalog/") else {
+            continue;
+        };
+        if !listed.iter().any(|d| d.id == id) {
+            let _ = sink.delete_blob(&name).await;
+        }
+    }
 }
 
 /// Publish a pending catalog now, regardless of the throttle (clean daemon shutdown). Does
@@ -178,6 +209,7 @@ pub async fn upload_pass(
     if job.is_none()
         && (backblaze || catalog.is_none() || !catalog.as_ref().map_or(Ok(false), |c| c.due(ix))?)
     {
+        record_if_complete(ix, backblaze, &report)?;
         return Ok(report);
     }
     let hguid = id.hguid.clone();
@@ -279,7 +311,26 @@ pub async fn upload_pass(
             }
         }
     }
+    record_if_complete(ix, backblaze, &report)?;
     Ok(report)
+}
+
+/// Record `last_complete_pass_at` when a pass ended with nothing left to upload: nothing
+/// pending or rejected, no refused batch, no early stop. That is the mark health's `stale`
+/// is measured from, so an unchanged Mac (nothing to upload for days) stays healthy.
+fn record_if_complete(ix: &Index, backblaze: bool, report: &PassReport) -> Result<()> {
+    if report.batches_refused > 0 || report.stopped_early || report.changed > 0 {
+        return Ok(());
+    }
+    let counts = if backblaze {
+        ix.counts_backblaze()?
+    } else {
+        ix.counts()?
+    };
+    if counts.pending == 0 && counts.rejected == 0 {
+        ix.record_complete_pass(chrono::Utc::now().timestamp())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -309,6 +360,13 @@ mod tests {
             }
             self.puts.borrow_mut().push(name.to_string());
             self.blobs.borrow_mut().insert(name.to_string(), bytes);
+            Ok(())
+        }
+        async fn list_blobs(&self) -> Result<Vec<String>> {
+            Ok(self.blobs.borrow().keys().cloned().collect())
+        }
+        async fn delete_blob(&self, name: &str) -> Result<()> {
+            self.blobs.borrow_mut().remove(name);
             Ok(())
         }
     }
@@ -656,6 +714,86 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_full_publication_deletes_segments_the_meta_no_longer_lists() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        fx.upload(DRIVE_A, "/fake/a/one.txt", b"one");
+        // A segment from an abandoned drive id, and an unrelated blob, already on the server.
+        sink.blobs
+            .borrow_mut()
+            .insert("catalog/mnt-abandoned0000".into(), b"stale".to_vec());
+        sink.blobs
+            .borrow_mut()
+            .insert("envelope".into(), b"env".to_vec());
+
+        // The first publication is a full one: the stale segment goes, the envelope stays.
+        fx.publish(&sink).unwrap();
+        let names: Vec<String> = sink.blobs.borrow().keys().cloned().collect();
+        assert_eq!(
+            names,
+            ["catalog/mnt-aaaaaaaaaaaaaaaa", "envelope", "meta"],
+            "{names:?}"
+        );
+
+        // An incremental publication never deletes anything.
+        sink.blobs
+            .borrow_mut()
+            .insert("catalog/mnt-other".into(), b"x".to_vec());
+        fx.upload(DRIVE_A, "/fake/a/two.txt", b"two");
+        fx.publish(&sink).unwrap();
+        assert!(sink.blobs.borrow().contains_key("catalog/mnt-other"));
+
+        // A requested full republish prunes again.
+        fx.ix.request_catalog_publication().unwrap();
+        fx.publish(&sink).unwrap();
+        assert!(!sink.blobs.borrow().contains_key("catalog/mnt-other"));
+    }
+
+    #[test]
+    fn a_pass_records_completion_only_when_nothing_is_left() {
+        let ix = Index::open_in_memory().unwrap();
+        let clean = PassReport::default();
+        // Nothing indexed at all: nothing is left, so the pass is complete.
+        record_if_complete(&ix, false, &clean).unwrap();
+        let first = ix.last_complete_pass_at().unwrap().unwrap();
+        assert!(first > 0);
+
+        let past = 1_000;
+        ix.record_complete_pass(past).unwrap();
+        let st = Stat::default();
+        // A file still waiting: not complete.
+        ix.mark_pending("/p", &st).unwrap();
+        record_if_complete(&ix, false, &clean).unwrap();
+        assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
+        // Uploaded, but a batch was refused (or the pass stopped early): not complete.
+        ix.mark_uploaded("/p", &st, &[1; 20], b"k").unwrap();
+        for report in [
+            PassReport {
+                batches_refused: 1,
+                ..PassReport::default()
+            },
+            PassReport {
+                stopped_early: true,
+                ..PassReport::default()
+            },
+            PassReport {
+                changed: 1,
+                ..PassReport::default()
+            },
+        ] {
+            record_if_complete(&ix, false, &report).unwrap();
+            assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
+        }
+        // A rejected file is retried every pass; it keeps the pass incomplete.
+        ix.mark_rejected("/p", "refused").unwrap();
+        record_if_complete(&ix, false, &clean).unwrap();
+        assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
+        ix.mark_uploaded("/p", &st, &[1; 20], b"k").unwrap();
+        record_if_complete(&ix, false, &clean).unwrap();
+        assert!(ix.last_complete_pass_at().unwrap().unwrap() > past);
     }
 
     fn info_for(id: &str) -> catalog::DriveInfo {

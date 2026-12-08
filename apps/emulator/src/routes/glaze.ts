@@ -4,6 +4,8 @@
 //   PUT|GET|DELETE /glaze/v1/blobs/<name>   Authorization: <bz_auth_token>  (scoped to its host)
 //   GET            /glaze/v1/blobs          same
 //   GET            /glaze/v1/hosts          Authorization: <signed-in session authToken>
+//   GET            /glaze/v1/hosts/<hguid>/max-file-id   session authToken (account owns the host)
+//                                           or the host's own write token → {hguid,maxFileId,chunks}
 
 import { Router } from 'express';
 import type { Request, Response } from 'express';
@@ -79,6 +81,26 @@ router.get('/glaze/v1/hosts', (req: Request, res: Response) => {
     };
   });
   res.json({ hosts });
+});
+
+const HGUID_RE = /^[0-9a-f]{24}$/;
+
+/**
+ * The highest fileId the server holds for a host, so a client taking over an identity on a new
+ * machine can choose ids that cannot collide with stored chunks (a colliding id with different
+ * content is refused with 409 conflict). `maxFileId` is 16 lowercase hex, or null for a host
+ * with no chunks. Callable with the account's session token or the host's own write token.
+ */
+router.get('/glaze/v1/hosts/:hguid/max-file-id', (req: Request, res: Response) => {
+  const hguid = req.params.hguid ?? '';
+  const auth = req.get('authorization');
+  const t = live.writeToken(auth);
+  const accountId = t ? t.accountId : accountForInstall(auth);
+  if (!accountId) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired token');
+  // Same 404 for "no such host" and "someone else's host": do not reveal other accounts' hguids.
+  const h = HGUID_RE.test(hguid) ? live.host(hguid) : null;
+  if (!h || h.accountId !== accountId || (t && t.hguid !== hguid)) return b2Error(res, 404, 'not_found', 'no such host');
+  res.json({ hguid, ...live.maxFileId(hguid) });
 });
 
 export default router;

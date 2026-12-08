@@ -29,4 +29,4 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=15s --timeout=3s --retries=5 \
   CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
-CMD ["node", "src/server.ts"]
+CMD ["node", "--disable-warning=ExperimentalWarning", "src/server.ts"]

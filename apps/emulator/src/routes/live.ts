@@ -166,7 +166,16 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
     // says which check failed (an extension the client surfaces when present).
     return xmlResponse(res, 400, { result: 'false', reason: 'interrupted', glaze_detail: v.reason });
   }
-  live.storeChunks(t.hguid, v.fguid, v.chunks);
+  const stored = live.storeChunks(t.hguid, v.fguid, v.chunks);
+  if (!stored.ok) {
+    // A chunk id that already holds different content is refused, whole batch, nothing stored.
+    // The pod's acknowledgement unit is the batch, so this is the protocol's per-item
+    // rejection: HTTP 409, reason="conflict", glaze_detail naming each offending fileId. The
+    // client reports it as a refused batch with that text (bzkit: `HTTP 409 conflict (…)`).
+    const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId}: ${c.reason}`).join('; ')
+      + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
+    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
+  }
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
 });
 

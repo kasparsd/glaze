@@ -78,6 +78,29 @@ pub struct FileRow {
     pub reason: Option<String>,
 }
 
+/// One completed, still-restorable version of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionInfo {
+    /// The version's sealed-key identifier (see [`ChunkRecord::sealed_key`]).
+    pub key: Vec<u8>,
+    pub size: u64,
+    /// Whole-file SHA-1 of the plaintext, verified on restore.
+    pub sha1: Option<Vec<u8>>,
+    /// When the version's last chunk was accepted (Unix seconds).
+    pub uploaded_at: i64,
+}
+
+/// A file with at least one completed version, as `ls` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestorableFile {
+    pub path: String,
+    /// The indexed stat's size and mtime (the file as last seen, which may be newer than the
+    /// backed-up version while it is `Pending`).
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub state: FileState,
+}
+
 /// One uploaded chunk, enough to locate and decrypt it on restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkRecord {
@@ -244,6 +267,14 @@ impl Index {
              CREATE TABLE IF NOT EXISTS catalog_drives(
                id TEXT PRIMARY KEY, label TEXT NOT NULL, root TEXT NOT NULL,
                files INTEGER NOT NULL, bytes INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS absent_roots(
+               path TEXT PRIMARY KEY, since INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS file_versions(
+               path TEXT NOT NULL, version_key BLOB NOT NULL, size INTEGER NOT NULL,
+               sha1 BLOB, uploaded_at INTEGER NOT NULL,
+               PRIMARY KEY(path, version_key)
              );",
         )?;
         // The drive a completed file belongs to, so the catalog can be built per drive without
@@ -691,6 +722,29 @@ impl Index {
                 sealed_key,
                 Self::now()
             ])?;
+        // Remember this version (its size and whole-file SHA-1) so earlier ones stay listable
+        // and restorable after the file changes again.
+        self.record_version(path, sealed_key, stat.size, sha1, Self::now())
+    }
+
+    /// Remember a completed version of `path`: `sealed_key` identifies it, `uploaded_at` is when
+    /// its last chunk was accepted.
+    pub(crate) fn record_version(
+        &self,
+        path: &str,
+        sealed_key: &[u8],
+        size: u64,
+        sha1: &[u8],
+        uploaded_at: i64,
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO file_versions(path, version_key, size, sha1, uploaded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(path, version_key) DO UPDATE SET size=excluded.size,
+                   sha1=excluded.sha1, uploaded_at=excluded.uploaded_at",
+            )?
+            .execute(params![path, sealed_key, to_db(size), sha1, uploaded_at])?;
         Ok(())
     }
 
@@ -979,8 +1033,13 @@ impl Index {
         Ok(())
     }
 
-    /// Import a file as uploaded at the version its `chunks` carry (recovery). Chunks already
-    /// present (same fileId) are kept.
+    /// Import a file as uploaded at the version its `chunks` carry (recovery, takeover). Chunks
+    /// already present (same fileId) are kept.
+    ///
+    /// A stale import never replaces a newer version: when the path already has a completed
+    /// version with a different key whose newest chunk is at least as recent as the incoming
+    /// one, the import is skipped and `false` is returned. The same version re-imports
+    /// idempotently.
     ///
     /// # Errors
     /// If `chunks` is empty or mixes versions, or on a database error.
@@ -990,7 +1049,7 @@ impl Index {
         stat: &Stat,
         sha1: &[u8],
         chunks: &[ChunkRecord],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let key = &chunks
             .first()
             .ok_or_else(|| Error::Other(format!("{path}: no chunks to import")))?
@@ -1001,7 +1060,28 @@ impl Index {
         {
             return Err(Error::Other(format!("{path}: chunks of mixed versions")));
         }
+        let incoming_at = chunks.iter().map(|c| c.uploaded_at).max().unwrap_or(0);
+        let existing: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT version_key FROM files WHERE path = ?1 AND sha1 IS NOT NULL",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(cur) = existing.filter(|cur| cur != key) {
+            let cur_at: Option<i64> = self.conn.query_row(
+                "SELECT MAX(uploaded_at) FROM chunks WHERE path = ?1 AND sealed_key = ?2",
+                params![path, cur],
+                |r| r.get(0),
+            )?;
+            if cur_at.is_some_and(|at| at >= incoming_at) {
+                return Ok(false);
+            }
+        }
         self.mark_uploaded(path, stat, sha1, key)?;
+        self.record_version(path, key, stat.size, sha1, incoming_at)?;
         for c in chunks {
             self.conn
                 .prepare_cached(
@@ -1022,7 +1102,205 @@ impl Index {
                     c.uploaded_at
                 ])?;
         }
+        Ok(true)
+    }
+
+    /// The largest fileId of any recorded chunk, if there are any.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn max_chunk_file_id(&self) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT MAX(file_id) FROM chunks", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })?
+            .map(from_db))
+    }
+
+    /// Record when a scan pass last finished with nothing left to upload.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn record_complete_pass(&self, now: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('last_complete_pass_at', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [now],
+        )?;
         Ok(())
+    }
+
+    /// Unix time a pass last finished with nothing left to upload, if one ever did.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn last_complete_pass_at(&self) -> Result<Option<i64>> {
+        self.meta_value("last_complete_pass_at")
+    }
+
+    /// Record the configured sources that are absent right now (their first-missing time is
+    /// kept while they stay absent) and forget the ones that are `present` again.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn note_absent_roots(&self, absent: &[String], present: &[String], now: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for p in absent {
+            tx.execute(
+                "INSERT INTO absent_roots(path, since) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING",
+                params![p, now],
+            )?;
+        }
+        for p in present {
+            tx.execute("DELETE FROM absent_roots WHERE path = ?1", [p])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// When each recorded absent root was first found missing, as `(path, since)`.
+    ///
+    /// # Errors
+    /// On a database error (an index from before this table reads as empty).
+    pub fn absent_roots(&self) -> Result<Vec<(String, i64)>> {
+        let Ok(mut st) = self
+            .conn
+            .prepare_cached("SELECT path, since FROM absent_roots ORDER BY path")
+        else {
+            return Ok(Vec::new());
+        };
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The completed versions of `path` that are still restorable, newest first: those whose
+    /// chunks are in the index. The file's current version is always listed.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn versions(&self, path: &str) -> Result<Vec<VersionInfo>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT v.version_key, v.size, v.sha1, v.uploaded_at,
+                    (SELECT MAX(c.uploaded_at) FROM chunks c
+                      WHERE c.path = v.path AND c.sealed_key = v.version_key)
+             FROM file_versions v
+             WHERE v.path = ?1
+               AND EXISTS (SELECT 1 FROM chunks c WHERE c.path = v.path AND c.sealed_key = v.version_key)
+             ORDER BY v.uploaded_at DESC, v.rowid DESC",
+        )?;
+        let rows = st.query_map([path], |r| {
+            let recorded: i64 = r.get(3)?;
+            Ok(VersionInfo {
+                key: r.get(0)?,
+                size: from_db(r.get(1)?),
+                sha1: r.get(2)?,
+                uploaded_at: r.get::<_, Option<i64>>(4)?.unwrap_or(recorded),
+            })
+        })?;
+        let mut out: Vec<VersionInfo> = rows.collect::<rusqlite::Result<_>>()?;
+        // The current version of an index from before versions were recorded: derive it from
+        // the file row and its chunks.
+        let current: Option<(Vec<u8>, Option<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT version_key, sha1 FROM files WHERE path = ?1 AND sha1 IS NOT NULL
+                   AND version_key IS NOT NULL",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((key, sha1)) = current.filter(|(k, _)| !out.iter().any(|v| &v.key == k)) {
+            let (size, at): (Option<i64>, Option<i64>) = self.conn.query_row(
+                "SELECT MAX(offset + len), MAX(uploaded_at) FROM chunks
+                 WHERE path = ?1 AND sealed_key = ?2",
+                params![path, key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let Some(at) = at {
+                out.insert(
+                    0,
+                    VersionInfo {
+                        key,
+                        size: size.map_or(0, from_db),
+                        sha1,
+                        uploaded_at: at,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// The chunks of one specific completed version of `path`, in reassembly order.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn chunks_of_version(&self, path: &str, key: &[u8]) -> Result<Vec<ChunkRecord>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
+             FROM chunks WHERE path = ?1 AND sealed_key = ?2 ORDER BY file_id",
+        )?;
+        let rows = st.query_map(params![path, key], |r| {
+            Ok(ChunkRecord {
+                file_id: from_db(r.get(0)?),
+                path: path.to_string(),
+                chunk_index: r.get(1)?,
+                offset: from_db(r.get(2)?),
+                len: usize::try_from(from_db(r.get(3)?)).unwrap_or(usize::MAX),
+                sealed_key: r.get(4)?,
+                content_sha1: r.get(5)?,
+                batch_fguid: r.get(6)?,
+                cvt: r.get(7)?,
+                uploaded_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every file with a completed version, by path, optionally only those at or under `under`
+    /// (a file or directory path). Files deleted locally stay: the index keeps their versions.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn restorable_files(&self, under: Option<&str>) -> Result<Vec<RestorableFile>> {
+        let like = under.map(|u| {
+            let u = u.trim_end_matches('/');
+            let escaped = u
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            (u.to_string(), format!("{escaped}/%"))
+        });
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, size, mtime_ns, state FROM files
+             WHERE sha1 IS NOT NULL AND version_key IS NOT NULL
+               AND (?1 IS NULL OR path = ?1 OR path LIKE ?2 ESCAPE '\\')
+             ORDER BY path",
+        )?;
+        let (exact, pattern) = like.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+        let rows = st.query_map(params![exact, pattern], |r| {
+            Ok(RestorableFile {
+                path: r.get(0)?,
+                size: from_db(r.get(1)?),
+                mtime_ns: r.get(2)?,
+                state: FileState::from_i64(r.get(3)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether `path` has a completed version in this index.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn has_restorable(&self, path: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1 AND sha1 IS NOT NULL
+                              AND version_key IS NOT NULL)",
+            [path],
+            |r| r.get(0),
+        )?)
     }
 
     /// Up to `limit` rejected files with their reasons (for `status`).
@@ -1315,5 +1593,113 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn absent_roots_keep_their_first_missing_time_until_they_return() {
+        let ix = Index::open_in_memory().unwrap();
+        let (a, b) = ("/Volumes/A".to_string(), "/Volumes/B".to_string());
+        ix.note_absent_roots(&[a.clone(), b.clone()], &[], 100)
+            .unwrap();
+        // Still gone later: the clock keeps its start.
+        ix.note_absent_roots(std::slice::from_ref(&a), &[], 500)
+            .unwrap();
+        assert_eq!(
+            ix.absent_roots().unwrap(),
+            [(a.clone(), 100), (b.clone(), 100)]
+        );
+        // B comes back and is forgotten; if it goes again the clock restarts.
+        ix.note_absent_roots(std::slice::from_ref(&a), std::slice::from_ref(&b), 600)
+            .unwrap();
+        assert_eq!(ix.absent_roots().unwrap(), [(a.clone(), 100)]);
+        ix.note_absent_roots(&[a.clone(), b.clone()], &[], 900)
+            .unwrap();
+        assert_eq!(ix.absent_roots().unwrap(), [(a, 100), (b, 900)]);
+    }
+
+    #[test]
+    fn restorable_files_filter_by_path_boundary_and_keep_deleted_files() {
+        let ix = Index::open_in_memory().unwrap();
+        let st = st(5, 1);
+        for p in ["/d/a.txt", "/d/sub/b.txt", "/d2/c.txt", "/d/100%_odd.txt"] {
+            ix.mark_uploaded(p, &st, &[1; 20], b"k").unwrap();
+        }
+        ix.mark_pending("/d/never-uploaded", &st).unwrap();
+        let paths = |under| -> Vec<String> {
+            ix.restorable_files(under)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect()
+        };
+        assert_eq!(
+            paths(None).len(),
+            4,
+            "a never-uploaded file isn't restorable"
+        );
+        assert_eq!(
+            paths(Some("/d")),
+            ["/d/100%_odd.txt", "/d/a.txt", "/d/sub/b.txt"],
+            "/d2 is not under /d"
+        );
+        assert_eq!(paths(Some("/d/")).len(), 3);
+        assert_eq!(paths(Some("/d/a.txt")), ["/d/a.txt"]);
+        assert_eq!(paths(Some("/d/100%_odd.txt")), ["/d/100%_odd.txt"]);
+        assert!(paths(Some("/nowhere")).is_empty());
+        assert!(ix.has_restorable("/d/a.txt").unwrap());
+        assert!(!ix.has_restorable("/d/never-uploaded").unwrap());
+    }
+
+    #[test]
+    fn versions_survive_new_uploads_and_a_legacy_current_version_is_derived() {
+        let ix = Index::open_in_memory().unwrap();
+        let chunk = |key: &[u8], fid: u64, at: i64, len: usize| ChunkRecord {
+            file_id: fid,
+            path: "/f".into(),
+            chunk_index: 0,
+            offset: 0,
+            len,
+            sealed_key: key.to_vec(),
+            content_sha1: vec![0; 20],
+            batch_fguid: "fg".into(),
+            cvt: "cvt".into(),
+            uploaded_at: at,
+        };
+        ix.mark_uploaded("/f", &st(3, 1), &[1; 20], b"v1").unwrap();
+        ix.record_chunk(&chunk(b"v1", 1, 100, 3)).unwrap();
+        ix.mark_uploaded("/f", &st(7, 2), &[2; 20], b"v2").unwrap();
+        ix.record_chunk(&chunk(b"v2", 2, 200, 7)).unwrap();
+        let v = ix.versions("/f").unwrap();
+        assert_eq!(
+            v.iter()
+                .map(|v| (v.uploaded_at, v.size))
+                .collect::<Vec<_>>(),
+            [(200, 7), (100, 3)]
+        );
+        assert_eq!(v[1].sha1.as_deref(), Some(&[1u8; 20][..]));
+        // A later incomplete replacement doesn't hide the completed versions.
+        ix.mark_pending("/f", &st(9, 3)).unwrap();
+        assert_eq!(ix.versions("/f").unwrap().len(), 2);
+
+        // An index from before versions were recorded: the current version is still listed.
+        let old = Index::open_in_memory().unwrap();
+        old.conn_for_test("INSERT INTO files(path,size,mtime_ns,inode,ctime_ns,sha1,version_key,state,updated_at) VALUES('/g',4,1,1,1,x'0101010101010101010101010101010101010101',x'6b31',1,1)");
+        old.record_chunk(&ChunkRecord {
+            path: "/g".into(),
+            ..chunk(b"k1", 9, 50, 4)
+        })
+        .unwrap();
+        let v = old.versions("/g").unwrap();
+        assert_eq!((v.len(), v[0].uploaded_at, v[0].size), (1, 50, 4));
+    }
+
+    #[test]
+    fn the_complete_pass_is_remembered_and_the_highest_chunk_id_found() {
+        let ix = Index::open_in_memory().unwrap();
+        assert_eq!(ix.last_complete_pass_at().unwrap(), None);
+        assert_eq!(ix.max_chunk_file_id().unwrap(), None);
+        ix.record_complete_pass(10).unwrap();
+        ix.record_complete_pass(20).unwrap();
+        assert_eq!(ix.last_complete_pass_at().unwrap(), Some(20));
     }
 }

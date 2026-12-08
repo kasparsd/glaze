@@ -723,6 +723,23 @@ impl LiveClient {
         }
     }
 
+    /// DELETE /glaze/v1/blobs/<name>; `false` when the host had no such blob.
+    pub async fn delete_blob(&self, hs: &HostSession, name: &str) -> Result<bool> {
+        let url = self.blob_url(name)?;
+        let (status, data) = self
+            .glaze_request(reqwest::Method::DELETE, &url, &hs.bz_auth_token, None)
+            .await?;
+        match status {
+            200 | 204 => Ok(true),
+            404 if !Self::no_endpoint(&data) => Ok(false),
+            _ => Err(Self::glaze_error(
+                &format!("delete blob {name}"),
+                status,
+                &data,
+            )),
+        }
+    }
+
     /// GET /glaze/v1/blobs — the names of this host's blobs.
     pub async fn list_blobs(&self, hs: &HostSession) -> Result<Vec<String>> {
         let id = self.require_identity()?;

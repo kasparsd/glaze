@@ -54,9 +54,19 @@ impl ServiceSpec {
         })
     }
 
+    /// The daemon's own log (`daemon --log-file`): it redirects its output here and rotates it
+    /// at about 5 MB, keeping `daemon.log.1`.
     #[must_use]
     pub fn log_path(&self) -> PathBuf {
         self.data.join("logs").join("daemon.log")
+    }
+
+    /// Where the init system sends the daemon's stdout/stderr: only what is printed before the
+    /// daemon redirects to [`Self::log_path`], or after a crash. It stays tiny, so it needs no
+    /// rotation (the init system holds that file open, so the daemon couldn't rotate it).
+    #[must_use]
+    pub fn launcher_log_path(&self) -> PathBuf {
+        self.data.join("logs").join("launcher.log")
     }
 }
 
@@ -70,13 +80,13 @@ fn xml_escape(s: &str) -> String {
 #[must_use]
 pub fn plist(spec: &ServiceSpec) -> String {
     let arg = |s: &str| format!("    <string>{}</string>\n", xml_escape(s));
-    let log = xml_escape(&spec.log_path().display().to_string());
+    let log = xml_escape(&spec.launcher_log_path().display().to_string());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n\
          \x20 <key>Label</key>\n  <string>{LAUNCHD_LABEL}</string>\n\
-         \x20 <key>ProgramArguments</key>\n  <array>\n{}{}{}{}  </array>\n\
+         \x20 <key>ProgramArguments</key>\n  <array>\n{}{}{}{}{}{}  </array>\n\
          \x20 <key>RunAtLoad</key>\n  <true/>\n\
          \x20 <key>KeepAlive</key>\n  <true/>\n\
          \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
@@ -89,6 +99,8 @@ pub fn plist(spec: &ServiceSpec) -> String {
         arg("--data"),
         arg(&spec.data.display().to_string()),
         arg("daemon"),
+        arg("--log-file"),
+        arg(&spec.log_path().display().to_string()),
     )
 }
 
@@ -99,15 +111,16 @@ fn systemd_quote(s: &str) -> String {
 /// The systemd user unit.
 #[must_use]
 pub fn unit(spec: &ServiceSpec) -> String {
-    let log = spec.log_path().display().to_string();
+    let log = spec.launcher_log_path().display().to_string();
     format!(
         "[Unit]\nDescription=Glaze backup daemon\n\n\
-         [Service]\nExecStart={} --data {} daemon\nRestart=always\nRestartSec=10\n\
+         [Service]\nExecStart={} --data {} daemon --log-file {}\nRestart=always\nRestartSec=10\n\
          Nice=10\nIOSchedulingClass=idle\n\
          StandardOutput=append:{log}\nStandardError=append:{log}\n\n\
          [Install]\nWantedBy=default.target\n",
         systemd_quote(&spec.exe.display().to_string()),
         systemd_quote(&spec.data.display().to_string()),
+        systemd_quote(&spec.log_path().display().to_string()),
     )
 }
 
@@ -281,7 +294,10 @@ mod tests {
             "<string>Background</string>",
             "<key>LowPriorityIO</key>",
             "<integer>10</integer>",
-            "/Users/me/.bzclient/logs/daemon.log",
+            "<string>--log-file</string>",
+            "<string>/Users/me/.bzclient/logs/daemon.log</string>",
+            // launchd's own output goes to a separate, tiny file the daemon never rotates.
+            "<key>StandardOutPath</key>\n  <string>/Users/me/.bzclient/logs/launcher.log</string>",
         ] {
             assert!(p.contains(needle), "{needle} missing:\n{p}");
         }

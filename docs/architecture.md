@@ -44,7 +44,7 @@ The emulator's all-in-one tier serves the live flow on the real codec, so "works
 `e2e` CI job: the Rust client signs in, backs up and restores byte-exact against our own server.
 The same suite sends Rust's native envelope to the loopback pod and verifies its
 stored bytes with Node's crypto and zlib implementations.
-Glaze-only extensions (currently `POST /glaze/v1/get_chunk`, for own-key restore) live under
+Glaze-only extensions (`POST /glaze/v1/get_chunk` for own-key restore, blobs, the host list and `max-file-id`) live under
 `/glaze/` so they can't be mistaken for Backblaze protocol.
 
 Data model: account → **backup** (CLI `--prefix`; one hguid, key, index and destination, like a
