@@ -21,7 +21,8 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ProxyAgent, setGlobalDispatcher } from 'undici';
 import {
-  encodeBzmany2, decodeBzmany2, decodeBzffChunk, buildBzffChunk, BZFF_FLAG, type Bzmany2Entry,
+  encodeBzmany2, decodeBzmany2, decodeBzffChunk, buildBzffChunk, BZFF_FLAG,
+  BZFF_PAYLOAD_TERMINATOR, type Bzmany2Entry,
 } from './bzmany2.ts';
 import { makeProdFguid } from './bzformat.ts';
 import { aesEncrypt, randomBytes } from './crypto.ts';
@@ -79,7 +80,9 @@ function buildFileBatch(creds: Creds): { batch: Buffer; note: string; key: Buffe
   const key = randomBytes(16);
   const iv = randomBytes(16);
   const ct = aesEncrypt(content, key, iv);                       // PKCS7, whole blocks
-  const payload = Buffer.concat([Buffer.from([BZFF_FLAG]), iv, ct]); // 0x7d + IV + ciphertext
+  // The pod only requires the payload to END in 0x71 (BZFF_PAYLOAD_TERMINATOR); the body is
+  // opaque. We use our OWN key/IV (kept for restore) and frame: flag + IV + ciphertext + 0x71.
+  const payload = Buffer.concat([Buffer.from([BZFF_FLAG]), iv, ct, Buffer.from([BZFF_PAYLOAD_TERMINATOR])]);
   const entry: Bzmany2Entry = buildBzffChunk({
     typeDigit: 0, hguid: creds.hguid, fileId, timestamp: ts14(when), payload,
   });

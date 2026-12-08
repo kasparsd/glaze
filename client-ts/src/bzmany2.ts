@@ -52,8 +52,20 @@ export function jamcrc32(data: Buffer): number {
   return crc >>> 0;
 }
 
-/** The constant bzff payload flag byte observed on every chunk. */
+/**
+ * The bzff payload's first byte. The real client varies it per file (0x7d, 0x77, 0x86 observed);
+ * the pod does NOT validate it (verified: any value is accepted). Kept as a sensible default.
+ */
 export const BZFF_FLAG = 0x7d;
+
+/**
+ * The bzff payload's REQUIRED last byte — a constant frame terminator (0x71 = 'q') present on
+ * every captured chunk. This is the ONLY byte of the payload the pod validates: a payload whose
+ * last byte is not 0x71 is rejected ("interrupted"); every other byte (flag, length, body) is
+ * opaque to the pod. So an independent client may put any (self-encrypted) bytes in the body as
+ * long as the payload ends in 0x71. Verified end-to-end against production. (LIVE-CAPTURE.md §7)
+ */
+export const BZFF_PAYLOAD_TERMINATOR = 0x71;
 
 // --- Large-file chunking (measured from the capture; LIVE-CAPTURE.md §4) ---------------
 export const AES_BLOCK = 16;

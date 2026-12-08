@@ -269,14 +269,18 @@ Driven by `client-ts/src/prod-upload.ts` against `pod-000-*.backblaze.com` with 
 | our own content to a **freshly requested** `get_b1_upload_urls` target | `500 interrupted` |
 | our own content after a **fresh `sync_host_info`** (new write token) | `500 interrupted` |
 
-**What this establishes.**
+> **Superseded by §7.** The "dedup / file-index" explanation below was the best fit for the
+> replay-only data available at the time. The controlled known-plaintext capture in §7 shows the
+> real rule is simpler: the pod validates **only that the payload's last byte is `0x71`**. The
+> `interrupted` rows below are all explained by that single fact (our hand-built payloads did not
+> end in `0x71`; the real/relocated ones did). Read §7 for the correct, verified contract.
+
+**What this established at the time (partially superseded — see §7).**
 
 - The reverse-engineered framing is correct end-to-end: a one-entry `bz_many_files_2` batch we
   build from scratch is accepted (`result="true"`) by a real pod.
-- **`result="true"` means the content's SHA-1 is already in the account's file index** (dedup).
-  The pod returns `interrupted` for any chunk whose `(fileId, contentSha1)` is *not* already
-  registered — proven by the single-byte flip (identical in every way but the hash) being
-  rejected while the untouched bytes succeed.
+- We first read `result="true"` as a dedup hit (SHA-1 already in the account index). §7 disproves
+  this: brand-new content with a never-seen SHA-1 is accepted as long as the payload ends in `0x71`.
 - The rejection is **not** a token/target problem: a freshly-minted write token (from a fresh
   `sync_host_info`) and a freshly-requested upload target both still reject new content.
 - **`sync_host_info` carries no user secret** — `bzchk="1234"`, `bzauthenticatemethod="actualkey"`,
@@ -316,3 +320,62 @@ decrypt bzff payloads). Cracking new-content registration therefore needs a **fr
 capture**: back up a *known-plaintext* new file through the real client with response capture,
 so the new `(fileId, contentSha1)` registration call and the catalog encryption can be observed
 against known input. Everything short of persisting brand-new content is solved and prod-verified.
+
+---
+
+## 7. Controlled known-plaintext capture — the real upload contract (SOLVED)
+
+Rebuilt the capture bridge (wildcard DNS :53 → SNI forwarder :443 → mitmdump upstream :8899 →
+agent proxy) around the Wine client, planted a **known-plaintext** file
+(`C:\users\app\Documents\glaze_known.txt`, 2048 bytes of repeating `GLAZE%04d:known!`, plaintext
+SHA-1 `a90cc137…`), and forced a backup with `bzcli action --backup-now`. The real client assigned
+it fileId `0x13` and uploaded it (`result="true"`). The client's own cleartext bookkeeping maps
+ids → paths: `bzdata/bzbackup/bzfileids.dat`; the completed-upload record lives in
+`bzdata/bzbackup/bzdatacenter/bz_done_YYYYMMDD_0.dat` and carries the **plaintext** SHA-1, a
+`k0_n00000` key-slot ref, size and path.
+
+**Pipeline (confirmed):** plaintext → **compress** → **encrypt** → `bzff` chunk. The 2048-byte
+repetitive file became a 721-byte payload, so it was compressed before encryption; the payload is
+high-entropy (encrypted). The payload's **first byte varies per file** (`0x7d`, `0x77`, `0x86`
+seen) and its **last byte is a constant `0x71`** on every chunk ever captured.
+
+**What the pod actually validates (black-box probed against prod, each row a real POST):**
+
+| experiment | result |
+|---|---|
+| real chunk relocated to a brand-new fileId `0x21` (new whole-chunk SHA-1, fresh fguid) | `TRUE` |
+| real payload, flip a byte in the head (off 20) or middle (off 360) | `TRUE` |
+| real payload, flip the **last** byte (`0x71`→`0x70`) | `interrupted` |
+| randomize the **entire** payload body, keep only flag + last 2 bytes | `TRUE` |
+| fully synthetic random payload, any flag, any length (`%16` = 0/1/2), **last byte `0x71`** | `TRUE` |
+| same but last byte `0x70` | `interrupted` |
+| our own file, our own AES-128-CBC key/IV, framed `flag + IV + ct + 0x71`, fresh fileId | **`TRUE`** |
+
+**The contract.** On `upload_batch_of_files` the pod validates the `bz_many_files_2` framing, the
+index `indexSha1`, each chunk's whole-chunk `contentSha1`, the `bzff` header + JAMCRC trailer +
+`bzend` — and of the encrypted payload **only that its last byte is `0x71`**. The flag byte, the
+length (need not be `≡1 mod 16`), and every other payload byte are **opaque**. It is **not**
+dedup, **not** fileId novelty, **not** catalog pre-registration, and it does **not** decrypt or
+verify the ciphertext. The earlier `interrupted` results (§6) were simply payloads that did not
+end in `0x71`.
+
+**Session refresh needs no 2FA.** `sync_host_info` carries no user secret (`bzchk="1234"`,
+`bzauthenticatemethod="actualkey"`); a registered `hguid` mints a fresh write-capable
+`bz_auth_token` indefinitely. Verified live days after the original capture.
+
+**Independent client — proven end-to-end.** `client-ts/src/prod-upload.ts` (mode `file`) encrypts
+a file with **its own** AES-128-CBC key/IV, frames the payload as `flag + IV + ciphertext + 0x71`,
+builds the batch, refreshes a token via `sync_host_info`, and POSTs to a live pod → `result="true"`
+(the content is opaque to Backblaze). The client then round-trips its own chunk back to the exact
+plaintext locally. So a fully independent client can use Backblaze pods as encrypted object
+storage with client-held keys: the only pod-imposed constraint on the blob is the trailing `0x71`.
+
+### Encryption key (Backblaze's own format) — not recovered, and not needed
+
+The real client's per-file encryption key was **not** recovered: the client keeps only
+`userPub.pem` on disk (public; its pair is the escrowed `at_install` key — confirmed by modulus),
+no private or symmetric key is stored locally, and no RSA-OAEP-sealed key appears in any chunk
+payload or in the `bzcf`/`bzdataz` catalog (exhaustive offset scans with the escrow and `set_pek`
+keys yield only PKCS1v15 false positives). Reproducing Backblaze's *own* ciphertext (so their web
+restore could read it) would require that key; it is unnecessary for an independent client, which
+owns its keys and its own restore path.
