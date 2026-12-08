@@ -11,8 +11,9 @@
   import { homePath, terms, usePlatform } from '../model/platform';
   import * as f from '../model/format';
   import { HOUR } from '../model/fixtures';
+  import type { Target } from './settings/panes';
 
-  let { onopen }: { onopen?: (pane: string) => void } = $props();
+  let { onopen }: { onopen?: (t: Target) => void } = $props();
 
   const p = usePlatform();
   const t = terms[p];
@@ -70,7 +71,7 @@
     {:else if store.engine.phase === 'offline'}
       <Button icon="refresh" full onclick={() => store.goOnline()}>Try again</Button>
     {:else if issues.length}
-      <Button variant="primary" full onclick={() => onopen?.('activity')}>Review issues</Button>
+      <Button variant="primary" full onclick={() => onopen?.('overview')}>Review issues</Button>
       <Button icon="pause" onclick={() => store.pause('user', HOUR)}>Pause</Button>
     {:else if store.engine.phase === 'uploading'}
       <Button icon="pause" full onclick={() => store.pause('user', HOUR)}>Pause for 1 hour</Button>
@@ -91,6 +92,7 @@
   {/if}
 
   <nav>
+    <button onclick={() => onopen?.('overview')}><Icon name="shield-check" size={15} />Open Glaze</button>
     <button onclick={() => onopen?.('restore')}><Icon name="history" size={15} />Restore files…</button>
     <button onclick={() => onopen?.('general')}><Icon name="settings" size={15} />{t.settings}</button>
     <hr />

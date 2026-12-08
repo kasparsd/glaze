@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Target } from './panes';
   import { Badge, Button, Callout, Group, Row, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { label, sourceLabel, sourcePath, usePlatform } from '../../model/platform';
@@ -6,7 +7,7 @@
   import * as f from '../../model/format';
   import PaneHeader from './PaneHeader.svelte';
 
-  let { onopen }: { onopen?: (pane: string) => void } = $props();
+  let { onopen }: { onopen?: (t: Target) => void } = $props();
   const p = usePlatform();
   const sources = $derived(store.sourcesOn(p));
   const local = $derived(sources.filter((s) => s.kind === 'home' || s.kind === 'drive'));

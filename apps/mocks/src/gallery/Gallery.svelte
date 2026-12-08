@@ -1,15 +1,18 @@
 <script lang="ts">
-  import Mock, { mockSize, surfaceLabel, type Surface } from '../lib/platforms/Mock.svelte';
+  import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
   import { notes } from './notes';
   import { scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
   import { platformNames } from '../lib/model/platform';
   import { status } from '../lib/model/status';
-  import type { PaneId } from '../lib/screens/settings/panes';
+  import type { PageId, PaneId } from '../lib/screens/settings/panes';
   import type { Platform } from '../lib/model/types';
 
   const platforms: Platform[] = ['macos', 'windows', 'linux', 'ios'];
-  const surfaces: Surface[] = ['menubar', 'settings'];
+  const surfaces: Surface[] = ['menubar', 'app', 'settings', 'setup'];
+  const matrixRows: Surface[] = ['menubar', 'app', 'settings'];
+  const pageIds: PageId[] = ['overview', 'restore', 'activity'];
+  const paneIds: PaneId[] = ['general', 'account', 'folders', 'exclusions', 'performance'];
 
   // ── URL state: #/matrix?scenario=…&theme=… or #/macos/settings?… ──────────
   function parse() {
@@ -20,6 +23,8 @@
       focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
       scenario: (params.get('scenario') ?? 'protected') as ScenarioId,
       dark: params.get('theme') === 'dark',
+      page: pageIds.find((x) => x === params.get('page')),
+      pane: paneIds.find((x) => x === params.get('pane')),
     };
   }
   const initial = parse();
@@ -27,8 +32,21 @@
   let dark = $state(initial.dark);
   store.load(initial.scenario in scenarios ? initial.scenario : 'protected');
 
+  // Which page / settings pane each platform shows. Shared by every surface so
+  // the glance menu lands on the right view.
+  let pages = $state<Record<Platform, PageId>>({ macos: 'overview', windows: 'overview', linux: 'overview', ios: 'overview' });
+  let panes = $state<Record<Platform, PaneId>>({ macos: 'general', windows: 'general', linux: 'general', ios: 'general' });
+  const setPage = (p: Platform) => (page: PageId) => (pages[p] = page);
+  const setPane = (p: Platform) => (pane: PaneId) => (panes[p] = pane);
+  if (initial.focus) {
+    if (initial.page) pages[initial.focus.platform] = initial.page;
+    if (initial.pane) panes[initial.focus.platform] = initial.pane;
+  }
+
   $effect(() => {
-    const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}`;
+    let q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}`;
+    if (focus?.surface === 'app') q += `&page=${pages[focus.platform]}`;
+    if (focus?.surface === 'settings') q += `&pane=${panes[focus.platform]}`;
     const path = focus ? `${focus.platform}/${focus.surface}` : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);
   });
@@ -39,6 +57,8 @@
       const next = parse();
       focus = next.focus;
       dark = next.dark;
+      if (next.focus && next.page) pages[next.focus.platform] = next.page;
+      if (next.focus && next.pane) panes[next.focus.platform] = next.pane;
       if (next.scenario !== store.scenario && next.scenario in scenarios) store.load(next.scenario);
     };
     addEventListener('hashchange', onhash);
@@ -50,20 +70,22 @@
     return () => clearInterval(t);
   });
 
-  // Which settings pane each platform shows; shared by both surfaces so
-  // "Settings…" in the menu bar lands on the right pane.
-  let panes = $state<Record<Platform, PaneId>>({ macos: 'general', windows: 'general', linux: 'general', ios: 'general' });
-  const setPane = (p: Platform) => (pane: PaneId) => (panes[p] = pane);
   // Signed out, Settings opens where the person can act: the Account pane.
   $effect(() => {
     const pane: PaneId = store.scenario === 'signed-out' ? 'account' : 'general';
     for (const p of platforms) panes[p] = pane;
   });
-  let surfaceOverride = $state<Partial<Record<Platform, Surface>>>({});
+  // In the matrix every surface already has its own cell, so a request to
+  // open another surface only matters when a cell wants to show the tray
+  // flyout in place of its window; that is remembered per cell.
+  let cellOverride = $state<Record<string, Surface>>({});
 
-  function onsurface(p: Platform, s: Surface) {
+  function onsurface(p: Platform, s: Surface, from?: Surface) {
     if (focus) focus = { platform: p, surface: s };
-    else surfaceOverride[p] = s;
+    else if (from) {
+      if (s === 'menubar') cellOverride[`${p}/${from}`] = s;
+      else delete cellOverride[`${p}/${from}`];
+    }
   }
 </script>
 
@@ -74,7 +96,7 @@
     <nav class="views">
       <button class:on={!focus} onclick={() => (focus = null)}>All platforms</button>
       {#each platforms as p (p)}
-        <button class:on={focus?.platform === p} onclick={() => (focus = { platform: p, surface: focus?.surface ?? 'menubar' })}>{platformNames[p]}</button>
+        <button class:on={focus?.platform === p} onclick={() => (focus = { platform: p, surface: focus && surfacesOf(p).includes(focus.surface) ? focus.surface : 'menubar' })}>{platformNames[p]}</button>
       {/each}
     </nav>
 
@@ -100,19 +122,21 @@
           <span class="dot tone-{st.tone}"></span>
         </div>
       {/each}
-      {#each surfaces as s (s)}
+      {#each matrixRows as s (s)}
         {#each platforms as p (p)}
-          {@const shown = surfaceOverride[p] && s === 'settings' ? 'settings' : s}
+          {@const shown = cellOverride[`${p}/${s}`] ?? s}
+          {#if !surfacesOf(p).includes(s)}<div></div>{:else}
           <figure class="cell" class:ios={p === 'ios'}>
             <button class="label" onclick={() => (focus = { platform: p, surface: s })} title="Open full size">
               <b class="plat">{platformNames[p]} ·</b> {surfaceLabel[p][s]} <span>↗</span>
             </button>
             <div class="stage">
               <Frame width={mockSize(p).w} height={mockSize(p).h}>
-                <Mock platform={p} surface={shown} {dark} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next)} />
+                <Mock platform={p} surface={shown} {dark} page={pages[p]} onpage={setPage(p)} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next, s)} />
               </Frame>
             </div>
           </figure>
+          {/if}
         {/each}
       {/each}
     </div>
@@ -122,13 +146,13 @@
       <div class="focus-stage">
         {#key p}
           <Frame width={mockSize(p).w} height={mockSize(p).h}>
-            <Mock platform={p} surface={focus.surface} {dark} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next)} />
+            <Mock platform={p} surface={focus.surface} {dark} page={pages[p]} onpage={setPage(p)} pane={panes[p]} onpane={setPane(p)} onsurface={(next) => onsurface(p, next)} />
           </Frame>
         {/key}
       </div>
       <aside class="side">
         <div class="tabs">
-          {#each surfaces as s (s)}
+          {#each surfacesOf(p) as s (s)}
             <button class:on={focus.surface === s} onclick={() => (focus = { platform: p, surface: s })}>{surfaceLabel[p][s]}</button>
           {/each}
         </div>
