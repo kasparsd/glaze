@@ -54,6 +54,10 @@ What changed is **around** that core:
    main uploader moved from OpenSSL 1.1.1w to 3.4.5 and curl 8.4 to 8.15
    (§4.8).
 
+8. **The restore app moved to native vault restore in 9.0.1.778, not 10.0.** Since 10.0.1 it
+   carries no bzff decoder and sends the PEK to the server, which points to server-side
+   decryption for native restores too (§4.10).
+
 Two side results:
 
 - **The `0x71` byte is explained.** The pod's "trailing `0x71`" check
@@ -87,8 +91,11 @@ something is an inference, it is labelled as one.
 ## 2. Versions examined
 
 Build dates for 8.5–9.0 are the newest file date inside each installer zip
-(the same method gives 2024-11-21 for 9.1.0.818). Release notes were not
-checked for those builds.
+(the same method gives 2024-11-21 for 9.1.0.818). Headlines are paraphrased
+from Backblaze's [Mac release notes](https://www.backblaze.com/computer-backup/docs/backup-client-release-notes-mac),
+checked against every build on 2026-12-08. The page starts at 9.0.1.768 and
+skips 9.0.2.806, so "–" means there is no entry. §2.1 compares the notes with
+the binaries.
 
 | Version | Build date | Release-note headline (paraphrased) | Wire-relevant change found |
 |---|---|---|---|
@@ -98,29 +105,31 @@ checked for those builds.
 | 9.0.0.748 | 2023-10-20 | – | `bz_done` duplicate-reference cleanup pass removed (self-heal only) |
 | 9.0.0.750 | 2023-11-03 | – | none |
 | 9.0.1.764 | 2024-01-20 | – | **`bztransmit_legacy` appears**; modern uploader to OpenSSL 1.1.1w / curl 8.4.0; OS hospice/EOL mode from `clientversion.xml`; `bz_tofix.dat` |
-| 9.0.1.768 | 2024-02-09 | – | none (strings identical) |
-| 9.0.1.778 | 2024-04-12 | – | Client-side bzff/bzcomb sanity checks (`No bzx marker`, `VerifySHA1ofBzDone`); direct restore-zip download removed, restore reads `b2_url`; zlib 1.3 |
-| 9.0.2.784 | 2024-05-24 | – | none on the wire (Wi-Fi SSID lookup, EOL check rebuilt) |
-| 9.0.2.790 | 2024-07-22 | – | **Embedded B2 CLI toolkit removed** (~750 strings) along with `api/get_file_from_vault`, `get_bzff_backup_file_from_pod`, `get_userpriv_…`, `get_bz_comb_for_date_…` and plain `b2api/v1` calls |
-| 9.0.2.802 | 2024-09-06 | – | none (strings identical) |
+| 9.0.1.768 | 2024-02-09 | Wi-Fi block list without Location Services, command-line installer fixes | none (strings identical) |
+| 9.0.1.778 | 2024-04-12 | End-of-life handling, resource-fork backup fix (listed as "9.01.778") | Client-side bzff/bzcomb sanity checks (`No bzx marker`, `VerifySHA1ofBzDone`); direct restore-zip download removed, restore reads `b2_url`; zlib 1.3 |
+| 9.0.2.784 | 2024-05-24 | `.git` files no longer excluded, `.xip` excluded, end-of-life notifications | none on the wire (Wi-Fi SSID lookup, EOL check rebuilt) |
+| 9.0.2.790 | 2024-07-22 | **Critical**: "enhanced security", installer error messages | **Embedded B2 CLI toolkit removed** (~750 strings) along with `api/get_file_from_vault`, `get_bzff_backup_file_from_pod`, `get_userpriv_…`, `get_bz_comb_for_date_…` and plain `b2api/v1` calls |
+| 9.0.2.802 | 2024-09-06 | **Critical**: files expunged before the license expired | none (strings identical) |
 | 9.0.2.806 | 2024-09-20 | – | none (strings identical) |
-| 9.1.0.818 | 2024-11-21 | OpenSSL 3.3.2, curl 8.9.1 | `api/at_install_time_check*`/`addhost` removed; registration moves to the installer (`api2/at_install_time_add_host`, `api2/get_server_time`); installer gets its own B2 login with `smsFallbackCode`. Upload path unchanged |
+| 9.1.0.818 | 2024-11-21 | Installer "groundwork for a future installation", OpenSSL 3.3.2, curl 8.9.1 | `api/at_install_time_check*`/`addhost` removed; registration moves to the installer (`api2/at_install_time_add_host`, `api2/get_server_time`); installer gets its own B2 login with `smsFallbackCode`. Upload path unchanged |
 | 9.1.0.832 | 2025-01-27 | 2FA backup-code fix, SSO install fix | Group/partner account-creation JSON taken **out of `bztransmit`** (installer only now) |
 | 9.2.0.836 | 2025-02-07 | Missing-chunk auto-repair, large-file limits removed | Debug CLI verbs stripped; dedupe/expunged-chunk self-heal |
 | 9.2.1.852 | 2025-04-22 | B2 sessions explicitly closed, multi-HGUID bzdone repair | `b2_close_session` in the installer; `clientversion.xml` **revision gating** |
 | 9.2.1.860 | 2025-05-28 | Installer follows server-defined auth challenge flow | Server-driven `delete_bzdone` self-heal instruction **removed** |
-| 9.2.2.878 | 2025-08-20 | Mandatory **Email MFA**, NAS mounts blocked | `credentialsType:"email"`; **`api2/upload_healing_report`**, **`api2/upload_restore_stats`**; OpenSSL 3.4.0 |
-| 9.2.2.884 | 2025-09-05 | HGUID upgrade fix | none on the wire; installer only (+8/−5 strings): caches the previous installation's HGUID (`Found the previous HGUID…`, `CachePreviousInstallationInfo`) |
-| 9.2.2.888 | 2025-09-11 | bz_tofix and expunged-cache fixes¹ | none (strings identical) |
-| 9.2.2.896 | 2025-09-30 | ¹ | none (only `bzserv`'s build-machine macOS tag `22G720` → `22H730`, plus 3 binary-noise strings in `bztransmit_legacy`) |
-| 9.2.2.898 | 2025-10-10 | ¹ | none (strings identical) |
-| 10.0.0.1030 | 2026-02-20 | New `bzCLI`, logging and network-scheme hardening | **`api/set_pek`, `api/set_pek_group`** (JSON with a `data` blob) replace `hostkey`-based PEK change; TOTP+SMS fallback; `EnforceHTTPSForUrl`; legacy `/api/ul`, `/api/upload_to_vault` code removed from `bztransmit` |
+| 9.2.2.878 | 2025-08-20 | Mandatory **Email MFA**, NAS and cloud-mount exclusions, installer `payload.pkg` integrity check, "OpenSSL 1.1.1za"² | `credentialsType:"email"`; **`api2/upload_healing_report`**, **`api2/upload_restore_stats`**; OpenSSL 3.4.0 |
+| 9.2.2.884 | 2025-09-05 | Upgrade no longer reinstalls with a new HGUID; email shown during upgrade | none on the wire; installer only (+8/−5 strings): caches the previous installation's HGUID (`Found the previous HGUID…`, `CachePreviousInstallationInfo`) |
+| 9.2.2.888 | 2025-09-11 | "No new fixes", version bumped for parity with Windows | none (strings identical) |
+| 9.2.2.896 | 2025-09-30 | `bz_tofix` list no longer generated after successful uploads | none (only `bzserv`'s build-machine macOS tag `22G720` → `22H730`, plus 3 binary-noise strings in `bztransmit_legacy`) |
+| 9.2.2.898 | 2025-10-10 | Expunged-chunk cache fix that could block uploads | none (strings identical) |
+| 10.0.0.1030 | 2026-02-20 | New `bzCLI`, hardening of logging and network schemes, 2FA SMS-fallback and PEK/SSO login fixes | **`api/set_pek`, `api/set_pek_group`** (JSON with a `data` blob) replace `hostkey`-based PEK change; TOTP+SMS fallback; `EnforceHTTPSForUrl`; legacy `/api/ul`, `/api/upload_to_vault` code removed from `bztransmit` |
 | 10.0.1.1038 | 2026-03-25 | Suspended-account messaging | `hguid_suspended` / `unauthorized` check over a 32-endpoint table; transmit code split into modules |
-| 10.0.2.1048 | 2026-05-02 | bz_done validation, curl 8.14+ | **`api/bz_comb_inventory`**; SQLite-tracked bzcombs; XPath response parsing; new `sync_host_info` attributes; OpenSSL 3.4.5, curl 8.15.0 |
+| 10.0.2.1048 | 2026-05-02 | bz_done metadata validation, bzfilelist memory, PEK safety-freeze recovery | **`api/bz_comb_inventory`**; SQLite-tracked bzcombs; XPath response parsing; new `sync_host_info` attributes; OpenSSL 3.4.5, curl 8.15.0 |
 | 10.0.3.1076 | 2026-08-26 | Safety-freeze repair for PEK users | `-fixsafetyfreeze[pek]`; bzff encoder logs its key parameters (reveals the FEK slot) |
-| 10.0.4.1082 | 2026-10-06 | Symlink fix, continuous-schedule fix | Nothing on the wire; >20 GB file read path reworked |
+| 10.0.4.1082 | 2026-10-06 | Symlink paths, Continuous-schedule fix, macOS 27 menu bar fix; known issue: silent 10.0.3 installs stuck on `ca900/bzlicensecheck`³ | Nothing on the wire; >20 GB file read path reworked |
 
-¹ The release notes for 9.2.2.888–898 list these fixes without saying which build carries which.
+² The binaries contradict this: 9.2.2.878's modern binaries link OpenSSL 3.4.0 and `bztransmit_legacy` still links 1.1.1p. No 1.1.1za string is in any binary. The note may describe the Windows client.
+
+³ `ca900.backblaze.net` is the `STAGING_1` datacenter in the strings (§3, Hosts). The note suggests some production installs reached the staging stack. The release notes also name a build **10.0.3.1075** that is not among the 27 diffed here.
 
 Diff sizes (strings added/removed in `bztransmit`): the large jumps are
 9.0.0.750→9.0.1.764 (+2130/−1025, mostly curl 8.4), 9.0.2.784→9.0.2.790
@@ -128,6 +137,25 @@ Diff sizes (strings added/removed in `bztransmit`): the large jumps are
 install-time move), 9.2.1.860→9.2.2.878 (+665/−235), 9.2.2.898→10.0.0 (+659/−422) and
 10.0.1→10.0.2 (+2214/−552, mostly the curl 8.15 upgrade). Full table:
 `strdiff_counts.tsv` in the workdir.
+
+### 2.1 Release notes against the binaries
+
+**Where they agree.** The notes confirm several string-level findings:
+- 9.0.2.790 is marked critical for "enhanced security". The strings show that release removed the embedded B2 toolkit and four pod/vault download endpoints (§4.9).
+- 9.2.1.860 fixes self-healing that "incorrectly modified" backup metadata. That is the release that removed the server-driven `delete_bzdone` instruction (§4.6).
+- 9.2.2.884's HGUID upgrade fix matches its only string change, the installer's new previous-HGUID cache.
+- 9.2.2.888 is a parity bump and its strings are identical. 9.0.2.802's fix is code-only and its strings are identical too.
+- 9.1.0.818's installer "groundwork" is the move of registration from `bztransmit` into the installer (§4.9).
+
+**What the notes leave out.** None of the protocol changes appear in the notes:
+- `bztransmit_legacy` (9.0.1.764, no entry at all)
+- client-side bzff/bzcomb validation and the switch of restore to `b2_url` (9.0.1.778)
+- the PEK redesign onto `api/set_pek` / `set_pek_group` (10.0.0)
+- `api2/upload_healing_report` and `upload_restore_stats` (9.2.2.878)
+- `api/bz_comb_inventory` and XPath response parsing (10.0.2)
+- the curl 8.15 / OpenSSL 3.4.5 upgrade (10.0.2)
+
+So the release notes cannot stand in for the binary diff when tracking the protocol.
 
 ---
 
@@ -423,6 +451,45 @@ installation and registration**, which changed on both sides of it.
 
 ---
 
+### 4.10 The restore app (`BackblazeRestore.app`, 9.0.0.742 → 10.0.4.1082)
+
+Every installer since 9.0.0.742 bundles the restore app, so it has the same 21-build history as the
+client. Its endpoints and restore mechanics were tracked per build and compared with the
+[restore app release notes](https://www.backblaze.com/computer-backup/docs/restore-app-release-notes-mac).
+This is the native transport in [capture log §8h](capture-log.md#8h-the-standalone-restore-app--a-third-transport-direct-vault-chunk-download).
+
+| Builds | Transport | Evidence |
+|---|---|---|
+| 9.0.0.742 – 9.0.1.768 | **Downloader-style**: `api/restoreinfo` + `api/restorezipdownloadex` byte ranges with `bzftp` framing | `bzftp` strings present; no `api2/` restore calls |
+| **9.0.1.778** | **Native vault restore arrives**: `api2/list_b1_computers`, `api2/user_b1_build_file_tree` (with `AssignRestoreId` / candidate list), `api/download_b1_files_from_vault`, hunk download and a SQLite chunk database, `b2_close_session`, `b2api/v2/b2_authorize_account` | `bzftp` gone; hunk strings rise from 50 to 156 |
+| 9.1.0.818 | Candidate-list handling extended (`AssignRestoreId` references 4 → 7) | release notes: only "distribution files" |
+| 9.2.2.878 | Email MFA (`credentialsType:"email"`); calls `api2/upload_restore_stats` | release notes: email MFA, chunk ordering, temporary files in a hidden folder at the destination |
+| 10.0.0.1030 | Swift UI layer (`BZFoundationSwift`); also published as a standalone app | release notes: "new standalone Restore App" |
+| **10.0.1.1038** | **Trimmed to a restore-only set** of 9 endpoints: four B2 session calls, `list_b1_computers`, `user_b1_build_file_tree`, `download_b1_files_from_vault`, `upload_restore_stats`, `inherit_backup_state_info_secure`. The bzff codec (`qbzend`, `TestPrivKeyWithFirst400BytesOfBzffFile`) and `restorezipdownloadex` are gone | string count 38,891 → 32,054 |
+| 10.0.2 – 10.0.4 | Auth rate-limit handling (`RATELIMITING`) | release notes agree |
+
+**What can be learned:**
+- **The native transport is older than the notes suggest.** The notes present it as new in 10.0.0,
+  but the vault-chunk restore path has been in the bundled app since 9.0.1.778 (April 2024).
+  10.0.0 only repackaged it as a standalone app.
+- **Restore no longer parses bzff.** Since 10.0.1 the restore app contains no bzff frame or
+  RSA-envelope code. It still checks each downloaded chunk by `Fguid` and `Sha1Hash` (the
+  `Chunks` table), has a `Can't decrypt the chunk.` error, and stores hunks as numbered `.zip`
+  files (`%018jd.zip`, `RestoreProcessorZipArchive`). This points to
+  `download_b1_files_from_vault` returning server-packaged hunks rather than raw vault bzff
+  chunks. That fits the server-side decryption already seen for ZIP restores
+  ([capture log §8b](capture-log.md#8b-zip-restore--official-client-file-verified)), but a captured
+  response is still needed to confirm it.
+- **The PEK goes to the server for browsing.** The tree call has always taken it as a parameter
+  (`fetchRootFolderForHguid:folderId:privateEncryptionKey:beginDate:endDate:`).
+- **Tree dates are server-sensitive.** The 9.2.2.878 notes fix a bug where locale-formatted
+  dates, such as 12-hour AM/PM, made the server fail to load the tree. A client must send
+  `beginDate` / `endDate` in a fixed format, not the user's locale.
+- **The Downloader app cannot be diffed.** The Backblaze Downloader (the `bzftp` path, §8c) is not
+  in any installer and has no public per-version download; it arrives only inside a prepared
+  "downloader" restore. The standalone restore DMG on the B2 bucket is served only as the latest
+  build.
+
 ## 5. Implications for this repo
 
 1. **Nothing in the Glaze codecs (`packages/protocol-ts` and its ports) needs
@@ -457,6 +524,7 @@ installation and registration**, which changed on both sides of it.
   (e.g. 9.2.2.897 and 10.0.4.1081 return 200). Not diffed here. Windows has one
   build with no Mac counterpart, **10.0.1.1069** (symlink / CVE fix), and moved
   to a 64-bit client in 10.0.1.1037.
+- **10.0.3.1075**: named in the 10.0.4.1082 release notes but not served; only 10.0.3.1076 was diffed.
 - **Builds before 8.5.0.686** (7.0.0.392 → 8.5.0.678 per the Homebrew cask) are
   no longer served by `secure.backblaze.com` or the B2 bucket.
 - **Request shapes of the pre-9.1 install-time endpoints and the four
