@@ -1528,15 +1528,16 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if args.dry_run {
         let backblaze = ctx.profile.targets_backblaze();
-        let (p, bound) = if backblaze {
+        // Chunks are compressed on both destinations, so the size is an upper bound.
+        let p = if backblaze {
             say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
-            (upload::preview_backblaze(ix, &opts)?, "at most ")
+            upload::preview_backblaze(ix, &opts)?
         } else {
-            (upload::preview(ix, &opts)?, "")
+            upload::preview(ix, &opts)?
         };
         say!(
             ctx,
-            "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), {bound}{} bytes on the wire",
+            "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), at most {} bytes on the wire",
             p.files, p.plaintext_bytes, p.chunks, p.batches, p.wire_bytes
         );
         return Ok(());

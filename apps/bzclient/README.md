@@ -129,8 +129,10 @@ catalog records and a verified Backblaze restore.
 
 ## Notes
 
-- For a Glaze destination, the AES file key is sealed to the backup's RSA data
-  key and stored in the local index and encrypted catalog. That payload uses
-  `flag + IV + ciphertext` followed by the shared `qbzend` marker.
+- Both destinations get the official envelope, `sealed_FEK(256) + AES-128-CBC(zlib(slice))`
+  followed by the shared `qbzend` marker. For a Glaze destination the key and IV are sealed to
+  the backup's RSA data key inside each chunk, so the index and catalog hold only a random
+  16-byte version tag. Versions uploaded before this used `flag + IV + ciphertext` with the
+  file key sealed in the index and catalog. Restore still reads them.
 - Byte identity with the TS and Swift implementations is enforced by the shared
   [`conformance`](../../conformance) vectors (`cargo test -p bzkit --test conformance`).

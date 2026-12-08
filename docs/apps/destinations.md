@@ -39,8 +39,9 @@ destination instead of hard-coding it.
 
 **Backblaze restore for Glaze uploads remains unverified.** The recovered
 default-account envelope carries the AES key and IV encrypted to the escrowed RSA
-public key. Glaze can write that envelope, and Backblaze can read chunks written
-this way using the escrowed private key. The production integration still needs
+public key. Glaze writes that envelope to both destinations. For a Glaze server the key
+is sealed to the backup's own data key instead, which only the client holds. Backblaze can
+read chunks written for it using the escrowed private key. The production integration still needs
 to establish the required inner records and catalog publication, then demonstrate
 restore-tree visibility and byte-exact download for a Glaze upload. The standalone
 Restore app's vault response also remains unverified. [Production capture and

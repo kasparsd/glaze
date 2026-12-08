@@ -1,9 +1,13 @@
-//! Upload planning and self-hosted chunk sealing.
+//! Upload planning, plus the legacy Glaze chunk payload.
 //!
 //! * a large file is split into standard chunks (≈62 KB plaintext each, [`CHUNK_PLAINTEXT_DEFAULT`]);
 //! * every chunk gets its own consecutive fileId and multiple chunks share a batch;
-//! * self-hosted chunks have a fixed-size envelope for a given input length, so plans are exact;
-//! * native chunks are compressed, so plans use a worst-case bound before files are read.
+//! * uploads use the official envelope ([`crate::native`]); its chunks are compressed, so plans
+//!   use a worst-case bound ([`plan_native_upload`]) before files are read;
+//! * [`seal_chunk`] and [`open_chunk`] are the older Glaze payload (`0x7d ‖ IV ‖ AES-CBC`, no
+//!   zlib, fixed size for a given input length, so [`plan_upload`] is exact). No client writes it
+//!   any more. [`open_chunk`] reads chunks already stored that way, and [`seal_chunk`] builds
+//!   them for tests.
 
 use crate::crypto;
 use crate::error::{BzError, Result};
@@ -173,7 +177,9 @@ fn plan_with_wire_len(
     Ok(batches)
 }
 
-/// Encrypt one planned self-hosted chunk and build its bzff32x entry.
+/// Encrypt one planned chunk in the legacy Glaze payload and build its bzff32x entry. No upload
+/// path calls this any more (uploads use [`native::build_bzff_chunk_with_key`]); it remains for
+/// tests that need chunks as older clients stored them.
 ///
 /// `position_in_batch` decides the type digit (0 for the batch's lead chunk). A fresh random IV
 /// is drawn per chunk; `key` is the source file's AES-128 key (keep it: it is the only way to
@@ -209,7 +215,8 @@ pub fn seal_chunk(
     Ok(entry)
 }
 
-/// Recover a self-hosted chunk's plaintext from its bzff32x bytes with the file's key.
+/// Recover a legacy Glaze-payload chunk's plaintext from its bzff32x bytes with the file's key.
+/// Chunks in the official envelope open with [`native::open_bzff_chunk`] instead.
 ///
 /// # Errors
 /// If the chunk is malformed, its trailer is wrong, or decryption fails.

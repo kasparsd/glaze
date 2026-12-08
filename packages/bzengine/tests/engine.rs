@@ -7,6 +7,7 @@ use bzengine::upload::{commit_batch, reject_batch, restore_file, UploadJob, Uplo
 use bzkit::crypto::{self, KeyPair};
 use bzkit::livewire;
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -180,6 +181,178 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
     assert_eq!(ix.counts().unwrap().uploaded, 1);
 }
 
+/// Upload every pending file the way releases before the official envelope did: the Glaze
+/// payload (`0x7d ‖ IV ‖ AES-CBC(data)`), with the file key sealed with RSA-OAEP into the index.
+/// Nothing writes this any more; it stands in for chunks already stored by an older client.
+fn legacy_upload_pass(ix: &Index, pod: &mut Pod) {
+    const TS: &str = "20261207225836";
+    for (path, stat) in ix.pending().unwrap() {
+        let data = std::fs::read(&path).unwrap();
+        let fek = crypto::random_aes128_key();
+        let sealed_key = crypto::seal_fek(&fek, &keys().public_key).unwrap();
+        let sizes = [data.len() as u64];
+        let n = bzkit::pack::plan_upload(&sizes, 0, 1024, usize::MAX >> 40)
+            .unwrap()
+            .iter()
+            .map(|b| b.chunks.len() as u64)
+            .sum();
+        let first = ix.allocate_file_ids(n).unwrap();
+        let plan = bzkit::pack::plan_upload(&sizes, first, 1024, usize::MAX >> 40).unwrap();
+        for (pos, spec) in plan.iter().flat_map(|b| &b.chunks).enumerate() {
+            let end = spec.offset as usize + spec.len;
+            let plain = &data[spec.offset as usize..end];
+            let e = bzkit::pack::seal_chunk(spec, plain, &fek, pos.min(1), HGUID, TS).unwrap();
+            pod.store.insert(spec.file_id, e.chunk.clone());
+            ix.record_chunk(&bzengine::index::ChunkRecord {
+                file_id: spec.file_id,
+                path: path.clone(),
+                chunk_index: spec.chunk_index,
+                offset: spec.offset,
+                len: spec.len,
+                sealed_key: sealed_key.clone(),
+                content_sha1: e.content_sha1,
+                batch_fguid: "legacy".into(),
+                cvt: CVT.into(),
+                uploaded_at: 1,
+            })
+            .unwrap();
+        }
+        let sha1 = livewire::sha1(&data);
+        ix.mark_uploaded(&path, &stat, &sha1, &sealed_key).unwrap();
+    }
+}
+
+#[test]
+fn self_hosted_upload_writes_the_official_envelope() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut pod = Pod::default();
+    upload_pass(&ix, &mut pod, |_| false);
+
+    // Chunking and fileIds are unchanged: one fresh id per chunk, never shared.
+    assert_eq!(pod.store.len(), 1 + 1 + 4 + 1);
+
+    for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
+        let p = t.root.join(f);
+        let chunks = ix.latest_version(&key(&p)).unwrap();
+        // The version is an opaque 16-byte tag: the key is in the chunks, not in the index.
+        assert_eq!(chunks[0].sealed_key.len(), 16, "{f}");
+        let mut plain = Vec::new();
+        for c in &chunks {
+            let bytes = &pod.store[&c.file_id];
+            let decoded = livewire::decode_bzff_chunk(bytes).unwrap();
+            // sealed_FEK(256) ‖ AES-128-CBC(zlib(data)) ‖ q
+            assert!(livewire::payload_is_terminated(&decoded.payload));
+            assert_eq!((decoded.payload.len() - 257) % 16, 0);
+            let key_and_iv = keys()
+                .private_key
+                .decrypt(rsa::Pkcs1v15Encrypt, &decoded.payload[..256])
+                .unwrap();
+            assert_eq!(key_and_iv.len(), 32);
+            let compressed = crypto::aes_decrypt(
+                &decoded.payload[256..decoded.payload.len() - 1],
+                &key_and_iv[..16],
+                &key_and_iv[16..],
+            )
+            .unwrap();
+            let mut inner = Vec::new();
+            flate2::read::ZlibDecoder::new(compressed.as_slice())
+                .read_to_end(&mut inner)
+                .unwrap();
+            assert_eq!(inner.len(), c.len);
+            plain.extend(inner);
+        }
+        assert_eq!(plain, std::fs::read(&p).unwrap(), "{f}");
+        assert_eq!(restore(&ix, &pod, &p), plain, "{f}");
+    }
+    let c = ix.counts().unwrap();
+    assert_eq!((c.uploaded, c.pending), (4, 0));
+}
+
+#[test]
+fn old_glaze_payload_versions_still_restore_next_to_new_ones() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut pod = Pod::default();
+    legacy_upload_pass(&ix, &mut pod);
+    assert_eq!(ix.counts().unwrap().uploaded, 4);
+    let large = t.root.join("sub/large.bin");
+    let old = ix.latest_version(&key(&large)).unwrap();
+    assert_eq!(old[0].sealed_key.len(), 256);
+    for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
+        let p = t.root.join(f);
+        assert_eq!(restore(&ix, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
+    }
+
+    // A changed file uploads in the new envelope, and the old version is still listed and
+    // restorable beside it, by its own version key.
+    std::fs::write(t.root.join("small.txt"), b"hello again, world").unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    upload_pass(&ix, &mut pod, |_| false);
+    let small = key(&t.root.join("small.txt"));
+    assert_eq!(
+        restore(&ix, &pod, &t.root.join("small.txt")),
+        b"hello again, world"
+    );
+    let versions = ix.versions(&small).unwrap();
+    assert_eq!(versions.len(), 2);
+    let (new, older) = (&versions[0], &versions[1]);
+    assert_eq!(new.key.len(), 16);
+    assert_eq!(older.key.len(), 256);
+    let mut out = Vec::new();
+    bzengine::upload::restore_file_version(
+        &ix,
+        &small,
+        older,
+        &[keys().private_key.clone()],
+        |c| Ok(pod.store[&c.file_id].clone()),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out, b"hello world");
+    // The untouched files keep their legacy versions and still restore.
+    assert_eq!(
+        ix.latest_version(&key(&large)).unwrap(),
+        old,
+        "unchanged files aren't re-uploaded"
+    );
+}
+
+#[test]
+fn a_fresh_machine_restores_a_new_envelope_file_from_the_catalog() {
+    use bzengine::catalog;
+    use bzengine::drives::DriveCache;
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut pod = Pod::default();
+    upload_pass(&ix, &mut pod, |_| false);
+    assert!(
+        ix.catalog_pending().unwrap(),
+        "new-envelope files are catalogued"
+    );
+
+    // Publish: one sealed segment per drive; the key to the files is not in it.
+    let catalog_key = crypto::random_bytes(32);
+    let segments = catalog::build(&ix, &mut DriveCache::default()).unwrap();
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].files.len(), 4);
+    let blob = catalog::seal(&catalog_key, HGUID, &segments[0]).unwrap();
+
+    // A machine with the account private key and the server's chunks, and nothing else.
+    let fresh = Index::open_in_memory().unwrap();
+    let seg = catalog::open(&catalog_key, HGUID, &segments[0].drive.id, &blob).unwrap();
+    assert_eq!(catalog::import(&fresh, &seg).unwrap(), 4);
+    for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
+        let p = t.root.join(f);
+        assert_eq!(restore(&fresh, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
+    }
+    // Recovered rows are plain self-hosted rows: a later upload takes fresh fileIds.
+    assert!(fresh.allocate_file_ids(1).unwrap() > ix.max_chunk_file_id().unwrap().unwrap());
+}
+
 #[test]
 fn native_upload_requeues_an_unchanged_legacy_version_once() {
     let t = tree();
@@ -188,7 +361,7 @@ fn native_upload_requeues_an_unchanged_legacy_version_once() {
     scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
 
     let mut pod = Pod::default();
-    assert_eq!(upload_pass(&ix, &mut pod, |_| false), (1, 0));
+    legacy_upload_pass(&ix, &mut pod);
     let stored_path = key(&path);
     let old = ix.latest_version(&stored_path).unwrap();
     assert_eq!(old[0].sealed_key.len(), 256);

@@ -4,9 +4,13 @@
 //!   index, assign fileIds, and pack chunks into budgeted batches. Self-hosted jobs reserve
 //!   fresh consecutive fileIds; Backblaze jobs reuse each path's fileIds, as the stock client
 //!   does, so the server can build its version history. Each file version has a fresh AES-128
-//!   key. Self-hosted jobs seal these keys separately for the index.
-//! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then encrypt
-//!   and frame them in parallel (CPU, rayon). Each file's stat is re-checked before every read:
+//!   key and a random opaque version tag for the index.
+//! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then
+//!   compress, encrypt and frame them in parallel (CPU, rayon). Both destinations get the
+//!   official envelope, `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))` (docs/protocol/spec.md §4),
+//!   so the key travels inside each chunk and the index keeps none. The older Glaze payload
+//!   (`0x7d ‖ IV ‖ AES-CBC(data)`, file key sealed in the index) is read on restore only.
+//!   Each file's stat is re-checked before every read:
 //!   a file that changes mid-job is dropped from the job and stays queued for the next pass,
 //!   rather than being uploaded torn. Memory is bounded to one batch (~576 KiB) per sealer.
 //! * **Commit / reject** ([`commit_batch`], [`reject_batch`]): record accepted chunks; a file is
@@ -59,6 +63,7 @@ pub struct CompletedFile {
     pub path: String,
     pub stat: Stat,
     pub sha1: [u8; 20],
+    /// The version's opaque tag (see [`NATIVE_VERSION_TAG_SIZE`]).
     pub sealed_key: Vec<u8>,
 }
 
@@ -66,6 +71,8 @@ pub struct CompletedFile {
 #[derive(Clone, Debug)]
 pub struct SealedBatch {
     pub batch: usize,
+    /// Completed files of this batch belong in the encrypted catalog (self-hosted uploads).
+    pub catalog: bool,
     pub entries: Vec<Bzmany2Entry>,
     /// Parallel to `entries`: the source index of each chunk.
     pub sources: Vec<usize>,
@@ -94,7 +101,7 @@ pub struct Preview {
     pub chunks: usize,
     pub batches: usize,
     pub plaintext_bytes: u64,
-    /// Exact for self-hosted backups, a compression upper bound for native envelopes.
+    /// An upper bound: compression makes the real size smaller.
     pub wire_bytes: u64,
 }
 
@@ -119,10 +126,10 @@ pub fn preview_backblaze(index: &Index, opts: &UploadOptions) -> Result<Preview>
     preview_format(index, opts, true)
 }
 
-fn preview_format(index: &Index, opts: &UploadOptions, native: bool) -> Result<Preview> {
-    let pending = pending_files(index, native)?;
+fn preview_format(index: &Index, opts: &UploadOptions, backblaze: bool) -> Result<Preview> {
+    let pending = pending_files(index, backblaze)?;
     let sizes: Vec<u64> = pending.iter().map(|(_, s)| s.size).collect();
-    let plan = plan_batches(&sizes, opts, native)?;
+    let plan = plan_batches(&sizes, opts)?;
     Ok(Preview {
         files: pending.len(),
         chunks: plan.iter().map(|b| b.chunks.len()).sum(),
@@ -132,8 +139,8 @@ fn preview_format(index: &Index, opts: &UploadOptions, native: bool) -> Result<P
     })
 }
 
-fn pending_files(index: &Index, native: bool) -> Result<Vec<(String, Stat)>> {
-    let mut raw = if native {
+fn pending_files(index: &Index, backblaze: bool) -> Result<Vec<(String, Stat)>> {
+    let mut raw = if backblaze {
         index.pending_backblaze()?
     } else {
         index.pending()?
@@ -172,13 +179,9 @@ fn pending_files(index: &Index, native: bool) -> Result<Vec<(String, Stat)>> {
     Ok(ordered)
 }
 
-fn plan_batches(sizes: &[u64], opts: &UploadOptions, native: bool) -> Result<Vec<BatchPlan>> {
-    let planner = if native {
-        pack::plan_native_upload
-    } else {
-        pack::plan_upload
-    };
-    Ok(planner(
+/// Chunks are compressed, so batches are planned against the writer's worst-case size.
+fn plan_batches(sizes: &[u64], opts: &UploadOptions) -> Result<Vec<BatchPlan>> {
+    Ok(pack::plan_native_upload(
         sizes,
         0,
         opts.chunk_plaintext,
@@ -186,18 +189,15 @@ fn plan_batches(sizes: &[u64], opts: &UploadOptions, native: bool) -> Result<Vec
     )?)
 }
 
-enum ChunkSealing {
-    SelfHosted,
-    Backblaze(RsaPublicKey),
-}
-
 pub struct UploadJob {
     files: Vec<PendingFile>,
     plan: Vec<BatchPlan>,
     n_chunks: Vec<u64>,
-    sealing: ChunkSealing,
+    public_key: RsaPublicKey,
+    /// Whether this job feeds the encrypted catalog (self-hosted) rather than Backblaze.
+    catalog: bool,
     keys: Vec<[u8; AES_BLOCK]>,
-    /// Sealed FEKs for self-hosted versions and opaque index tags for Backblaze attempts.
+    /// Opaque random tags, one per file version. They name the version in the index.
     version_keys: Vec<Vec<u8>>,
     hguid: String,
     timestamp: String,
@@ -220,8 +220,8 @@ impl UploadJob {
         Self::plan_format(index, hguid, public_key, opts, false)
     }
 
-    /// Plan experimental Backblaze uploads. This passes raw file slices to the native
-    /// envelope writer. A pod acknowledgement records local transport progress only.
+    /// Plan Backblaze uploads. Same envelope as [`UploadJob::plan`], but each path keeps its
+    /// fileIds across versions. A pod acknowledgement records local transport progress only.
     pub fn plan_backblaze(
         index: &Index,
         hguid: &str,
@@ -236,9 +236,9 @@ impl UploadJob {
         hguid: &str,
         public_key: &RsaPublicKey,
         opts: &UploadOptions,
-        native: bool,
+        backblaze: bool,
     ) -> Result<Option<Self>> {
-        let files: Vec<PendingFile> = pending_files(index, native)?
+        let files: Vec<PendingFile> = pending_files(index, backblaze)?
             .into_iter()
             .map(|(path, stat)| PendingFile { path, stat })
             .collect();
@@ -246,12 +246,12 @@ impl UploadJob {
             return Ok(None);
         }
         let sizes: Vec<u64> = files.iter().map(|f| f.stat.size).collect();
-        let mut plan = plan_batches(&sizes, opts, native)?;
+        let mut plan = plan_batches(&sizes, opts)?;
         let n_chunks: Vec<u64> = sizes
             .iter()
             .map(|&size| chunk_count(size, opts.chunk_plaintext))
             .collect();
-        if native {
+        if backblaze {
             // Backblaze keys version history on the fileId, so every version of a path reuses
             // the path's fileIds (docs/protocol/spec.md §1).
             let wanted: Vec<(&str, u64)> = files
@@ -271,24 +271,16 @@ impl UploadJob {
             }
         }
         let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
-        let (sealing, version_keys) = if native {
-            let tags = files
-                .iter()
-                .map(|_| crypto::random_bytes(NATIVE_VERSION_TAG_SIZE))
-                .collect();
-            (ChunkSealing::Backblaze(public_key.clone()), tags)
-        } else {
-            let sealed_keys = keys
-                .par_iter()
-                .map(|k| crypto::seal_fek(k, public_key))
-                .collect::<bzkit::Result<_>>()?;
-            (ChunkSealing::SelfHosted, sealed_keys)
-        };
+        let version_keys = files
+            .iter()
+            .map(|_| crypto::random_bytes(NATIVE_VERSION_TAG_SIZE))
+            .collect();
         Ok(Some(UploadJob {
             files,
             plan,
             n_chunks,
-            sealing,
+            public_key: public_key.clone(),
+            catalog: !backblaze,
             keys,
             version_keys,
             hguid: hguid.to_string(),
@@ -356,15 +348,13 @@ impl UploadJob {
         }
 
         // CPU-bound: encrypt + frame every kept chunk in parallel. Position decides type digit.
-        let (hguid, ts, sealing, keys) = (&self.hguid, &self.timestamp, &self.sealing, &self.keys);
+        let (hguid, ts, public_key, keys) =
+            (&self.hguid, &self.timestamp, &self.public_key, &self.keys);
         let entries: Vec<Bzmany2Entry> = kept
             .par_iter()
             .enumerate()
-            .map(|(pos, (spec, buf))| match sealing {
-                ChunkSealing::SelfHosted => {
-                    pack::seal_chunk(spec, buf, &keys[spec.source], pos, hguid, ts)
-                }
-                ChunkSealing::Backblaze(public_key) => native::build_bzff_chunk_with_key(
+            .map(|(pos, (spec, buf))| {
+                native::build_bzff_chunk_with_key(
                     u8::from(pos != 0),
                     hguid,
                     spec.file_id,
@@ -372,7 +362,7 @@ impl UploadJob {
                     buf,
                     &keys[spec.source],
                     public_key,
-                ),
+                )
             })
             .collect::<bzkit::Result<_>>()?;
 
@@ -412,6 +402,7 @@ impl UploadJob {
         }
         let sealed = SealedBatch {
             batch,
+            catalog: self.catalog,
             entries,
             sources,
             records,
@@ -427,7 +418,8 @@ impl UploadJob {
     }
 }
 
-/// Record an acknowledged batch. For a Backblaze job this records transport acceptance.
+/// Record an acknowledged batch. For a Backblaze job this records transport acceptance only;
+/// a self-hosted job also marks its drives for the encrypted catalog.
 /// `failed` holds sources that failed in an earlier batch. Their acknowledged chunks are
 /// recorded, and the file remains incomplete.
 ///
@@ -457,7 +449,7 @@ pub fn commit_batch(
     let mut unknown = false;
     for c in b.completed.iter().filter(|c| !failed.contains(&c.source)) {
         index.mark_uploaded(&c.path, &c.stat, &c.sha1, &c.sealed_key)?;
-        if c.sealed_key.len() != NATIVE_VERSION_TAG_SIZE {
+        if b.catalog {
             match crate::catalog::drive_for(&mut cache, std::path::Path::new(&c.path)) {
                 Ok(d) => {
                     index.set_file_drive(&c.path, &d.id)?;
@@ -495,7 +487,8 @@ pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<Hash
 
 /// Restore the last completed version of `path`: `fetch` returns a chunk's stored bzff32x bytes
 /// (from wherever they are held). Every chunk's whole-chunk SHA-1 and JAMCRC trailer, and the
-/// reassembled file's SHA-1, are verified. Returns the number of bytes written.
+/// reassembled file's SHA-1, are verified. Reads the official envelope and, for versions written
+/// before it, the legacy Glaze payload. Returns the number of bytes written.
 ///
 /// # Errors
 /// If no completed version exists, a chunk fails verification, or none of `keys` unseals it.
@@ -550,10 +543,18 @@ fn restore_chunks(
     mut fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
     out: &mut impl Write,
 ) -> Result<u64> {
-    let key = keys
-        .iter()
-        .find_map(|k| crypto::unseal_fek(&chunks[0].sealed_key, k).ok())
-        .ok_or_else(|| Error::Other(format!("{path}: no data key unseals this version")))?;
+    // A 16-byte version tag means the official envelope: each chunk carries its own sealed key.
+    // Anything else is a version from the legacy Glaze payload, whose file key the index holds
+    // sealed to the account key. Nothing writes that payload any more; it is only read here.
+    let legacy_key = if chunks[0].sealed_key.len() == NATIVE_VERSION_TAG_SIZE {
+        None
+    } else {
+        Some(
+            keys.iter()
+                .find_map(|k| crypto::unseal_fek(&chunks[0].sealed_key, k).ok())
+                .ok_or_else(|| Error::Other(format!("{path}: no data key unseals this version")))?,
+        )
+    };
     let mut h = Sha1::new();
     let mut written = 0u64;
     for c in chunks {
@@ -564,7 +565,11 @@ fn restore_chunks(
                 c.file_id
             )));
         }
-        let plain = pack::open_chunk(&bytes, &key)?;
+        let plain = match &legacy_key {
+            Some(key) => pack::open_chunk(&bytes, key)?,
+            None => native::open_bzff_chunk(&bytes, keys, c.len)
+                .map_err(|e| Error::Other(format!("{path}: chunk {:x}: {e}", c.file_id)))?,
+        };
         if plain.len() != c.len {
             return Err(Error::Other(format!(
                 "chunk {:x}: length {} != {}",

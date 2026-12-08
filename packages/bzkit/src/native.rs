@@ -6,10 +6,10 @@
 use crate::crypto;
 use crate::error::{BzError, Result};
 use crate::livewire::{self, Bzmany2Entry, AES_BLOCK, BZFF_PAYLOAD_TERMINATOR, CHUNK_OVERHEAD};
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use rand::RngCore;
-use rsa::{traits::PublicKeyParts, Pkcs1v15Encrypt, RsaPublicKey};
-use std::io::Write;
+use rsa::{traits::PublicKeyParts, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use std::io::{Read, Write};
 
 const RSA_BITS: usize = 2048;
 const RSA_BYTES: usize = RSA_BITS / 8;
@@ -102,11 +102,70 @@ pub fn build_bzff_chunk_with_key(
     livewire::build_bzff_chunk_default(type_digit, hguid, file_id, timestamp, &payload)
 }
 
+/// Recover the inner bytes of a native bzff32x chunk written by [`build_bzff_chunk_with_key`].
+///
+/// Checks the JAMCRC trailer and the `q` terminator, unseals the AES key and IV from the first
+/// 256 payload bytes with RSA PKCS#1 v1.5, decrypts, and inflates. `keys` are tried in order
+/// (the current key first, then retired ones). `max_inner` caps the inflated size, so a corrupt
+/// or hostile chunk can't expand without bound.
+///
+/// # Errors
+/// If the chunk is malformed, no key opens it, or the inflated data is longer than `max_inner`.
+pub fn open_bzff_chunk(chunk: &[u8], keys: &[RsaPrivateKey], max_inner: usize) -> Result<Vec<u8>> {
+    if !livewire::verify_bzff_trailer(chunk) {
+        return Err(BzError::Format("bzff trailer (JAMCRC) mismatch".into()));
+    }
+    let decoded = livewire::decode_bzff_chunk(chunk)?;
+    let payload = decoded
+        .payload
+        .strip_suffix(&[BZFF_PAYLOAD_TERMINATOR])
+        .ok_or_else(|| BzError::Format("payload missing the q terminator".into()))?;
+    if payload.len() <= RSA_BYTES || (payload.len() - RSA_BYTES) % AES_BLOCK != 0 {
+        return Err(BzError::Format(
+            "payload is not sealed key + AES-CBC ciphertext".into(),
+        ));
+    }
+    let (envelope, ciphertext) = payload.split_at(RSA_BYTES);
+    let mut last = BzError::Crypto("no key given".into());
+    for key in keys {
+        match open_with_key(envelope, ciphertext, key, max_inner) {
+            Ok(inner) => return Ok(inner),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn open_with_key(
+    envelope: &[u8],
+    ciphertext: &[u8],
+    key: &RsaPrivateKey,
+    max_inner: usize,
+) -> Result<Vec<u8>> {
+    let key_and_iv = key
+        .decrypt(Pkcs1v15Encrypt, envelope)
+        .map_err(|e| BzError::Crypto(format!("native RSA envelope did not open: {e}")))?;
+    if key_and_iv.len() != 2 * AES_BLOCK {
+        return Err(BzError::Crypto("sealed key is not 32 bytes".into()));
+    }
+    let (aes_key, iv) = key_and_iv.split_at(AES_BLOCK);
+    let compressed = crypto::aes_decrypt(ciphertext, aes_key, iv)?;
+    let mut inner = Vec::new();
+    ZlibDecoder::new(compressed.as_slice())
+        .take(max_inner as u64 + 1)
+        .read_to_end(&mut inner)
+        .map_err(|e| BzError::Format(format!("native zlib stream: {e}")))?;
+    if inner.len() > max_inner {
+        return Err(BzError::Format(
+            "native chunk inflates past its recorded length".into(),
+        ));
+    }
+    Ok(inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::read::ZlibDecoder;
-    use std::io::Read;
 
     #[test]
     fn native_envelope_wraps_caller_bytes() {
@@ -139,6 +198,31 @@ mod tests {
             .read_to_end(&mut output)
             .unwrap();
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn open_round_trips_and_tries_retired_keys() {
+        let (new, old) = (
+            crypto::generate_rsa_keypair(2048).unwrap(),
+            crypto::generate_rsa_keypair(2048).unwrap(),
+        );
+        let input = b"hello glaze".repeat(100);
+        let entry = build_bzff_chunk(
+            0,
+            "0123456789abcdef01234567",
+            7,
+            "20261207225836",
+            &input,
+            &old.public_key,
+        )
+        .unwrap();
+        let keys = [new.private_key.clone(), old.private_key.clone()];
+        assert_eq!(open_bzff_chunk(&entry.chunk, &keys, 4096).unwrap(), input);
+        assert!(open_bzff_chunk(&entry.chunk, &keys[..1], 4096).is_err());
+        assert!(open_bzff_chunk(&entry.chunk, &keys, input.len() - 1).is_err());
+        let mut torn = entry.chunk.clone();
+        torn[100] ^= 1;
+        assert!(open_bzff_chunk(&torn, &keys, 4096).is_err());
     }
 
     #[test]

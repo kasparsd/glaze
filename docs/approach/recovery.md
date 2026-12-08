@@ -2,9 +2,10 @@
 
 **Problem.** Two defects, one fix.
 
-1. **Losing the machine loses the backup.** Per-file keys (sealed to the backup's RSA key) live
-   only in the local index, and the RSA private key only in `keys/pek_private.der`. Nothing that
-   could rebuild either is on the server.
+1. **Losing the machine loses the backup.** The RSA private key lives only in
+   `keys/pek_private.der`, and the index lived only on the machine. Nothing that could rebuild
+   either is on the server. (Per-file keys now travel inside each chunk, sealed to the RSA key.
+   Versions from before that kept theirs only in the index.)
 2. **The server can decrypt everything.** The protocol's registration
    (`at_install_time_add_host`) escrows an RSA private key inline, and `signin` escrowed **the
    same key** that seals every per-file key. Whoever holds the server's state can unseal all
@@ -22,7 +23,7 @@
 | Key | What it is | Where it lives | Who can use it |
 |---|---|---|---|
 | **escrow key** E | RSA-2048, generated at `signin` | sent to the server in `at_install_time_add_host` (the protocol requires it); not kept locally | the server, and it unlocks nothing |
-| **data key** D | RSA-2048; seals each file version's AES-128 key (OAEP-SHA1, unchanged format) | `keys/pek_private.der` (0600); on the server only inside the envelope | the client |
+| **data key** D | RSA-2048; seals each chunk's AES-128 key and IV (PKCS#1 v1.5, the official envelope; older versions: OAEP-SHA1 in the index) | `keys/pek_private.der` (0600); on the server only inside the envelope | the client |
 | **catalog key** C | 32 random bytes; AES-256-GCM key for catalog segments | `keys/catalog.key` (0600); on the server only inside the envelope | the client |
 | **recovery key** R | 20 random bytes (160 bit), shown **once** at setup | the user's password manager or paper; nowhere else | the user |
 
@@ -56,7 +57,7 @@ Server blob `catalog/<drive id>`:
 {"v":1, "drive":{"id":"…","label":"Macintosh HD","root":"/"},
  "next_file_id": 1765200000000123,
  "files":[{"p":"Users/me/notes.txt", "size":18, "mtime_ns":…, "sha1":"<hex>",
-           "chunks":[{"fid":"<16 hex>","i":0,"off":0,"len":18,"sk":"<b64 sealed key>","cs":"<hex>",
+           "chunks":[{"fid":"<16 hex>","i":0,"off":0,"len":18,"sk":"<b64 version key>","cs":"<hex>",
                       "fg":"<batch fguid>","cvt":"…","at":…}]}]}
 ```
 

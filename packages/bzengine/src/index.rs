@@ -4,8 +4,11 @@
 //! Per file it keeps the cheap dirty-check key (size, mtime, and on Unix inode + ctime), the
 //! plaintext SHA-1 of the last uploaded version, and its state. Per uploaded chunk it keeps the
 //! fileId, byte range, whole-chunk SHA-1, batch fguid/cvt, and the file version's identifier.
-//! Self-hosted versions use their RSA-OAEP(SHA-1)-sealed AES key as the identifier. Native
-//! Backblaze submissions use an opaque local tag.
+//! New versions, self-hosted and Backblaze, use an opaque random 16-byte tag as the identifier:
+//! their AES key travels inside each chunk (the official envelope), so the index keeps none.
+//! Self-hosted versions from before that use their RSA-OAEP(SHA-1)-sealed AES key (256 bytes),
+//! which restore still reads. Whether a chunk's fileId is shared across versions
+//! (Backblaze) or unique (self-hosted) is recorded per chunk, not read from the key's length.
 
 use crate::error::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -110,7 +113,10 @@ pub struct ChunkRecord {
     pub chunk_index: u32,
     pub offset: u64,
     pub len: usize,
-    /// The self-hosted version's RSA-OAEP(SHA-1)-sealed AES key or the native version's tag.
+    /// The version key: it names the version this chunk belongs to. A version written in the
+    /// official envelope has a random [`NATIVE_VERSION_TAG_SIZE`]-byte tag, because its key
+    /// travels inside each chunk. A version from before that has the RSA-OAEP(SHA-1)-sealed
+    /// AES key (256 bytes), which only the legacy read path uses.
     pub sealed_key: Vec<u8>,
     pub content_sha1: Vec<u8>,
     pub batch_fguid: String,
@@ -174,8 +180,13 @@ pub struct Index {
     conn: Connection,
 }
 
-// Native transport acknowledgements use a short opaque tag in the existing version_key BLOB.
-// Historical uploads have a 256-byte RSA-wrapped FEK or a missing version key.
+/// Versions written in the official envelope (both destinations) are named by a short opaque
+/// random tag in the `version_key` BLOB. Their AES key travels inside each chunk, sealed to the
+/// account key, so the index keeps no key for them.
+///
+/// Older self-hosted versions keep a 256-byte RSA-OAEP-sealed file key there (the legacy Glaze
+/// payload, read-only now). Restore tells the two apart by this length. The length does not tell
+/// destinations apart: whether chunks share fileIds is recorded per chunk (`shared_file_id`).
 pub(crate) const NATIVE_VERSION_TAG_SIZE: usize = 16;
 
 // SQLite integers are i64; these are bit-preserving for the u64 values we store.
@@ -288,9 +299,15 @@ impl Index {
     ///
     /// A Backblaze fileId names a file path, not one upload: every version of a path is uploaded
     /// under the same short fileId, and Backblaze builds version history and prunes old versions
-    /// from that (docs/protocol/spec.md §1). So native chunk rows share a fileId across versions
-    /// and are unique per (fileId, version). Self-hosted restores fetch chunks by fileId alone,
-    /// so those fileIds stay unique on their own.
+    /// from that (docs/protocol/spec.md §1). So Backblaze chunk rows share a fileId across
+    /// versions and are unique per (fileId, version). Self-hosted restores fetch chunks by fileId
+    /// alone, so those fileIds stay unique on their own.
+    ///
+    /// Both destinations write the same envelope and version tag now, so the tag's length can't
+    /// say which rule a row follows. `shared_file_id` does: 1 when the fileId came from the
+    /// path-to-fileId map (`file_ids`), 0 for a fresh allocation. The partial unique index covers
+    /// the 0 rows. Migration: older indexes get the column, with 1 on rows with a 16-byte tag
+    /// (only Backblaze wrote those) and 0 on the rest, so the old guarantee carries over.
     fn init_chunks(conn: &Connection) -> Result<()> {
         const COLUMNS: &str = "file_id, path, chunk_index, offset, len, sealed_key,
             content_sha1, batch_fguid, cvt, uploaded_at";
@@ -305,6 +322,7 @@ impl Index {
                batch_fguid TEXT NOT NULL,
                cvt         TEXT NOT NULL,
                uploaded_at INTEGER NOT NULL,
+               shared_file_id INTEGER NOT NULL DEFAULT 0,
                UNIQUE(file_id, sealed_key)
              );";
         let exists = conn
@@ -321,16 +339,31 @@ impl Index {
             tx.execute_batch(&format!(
                 "ALTER TABLE chunks RENAME TO chunks_v1;
                  {create}
-                 INSERT INTO chunks({COLUMNS}) SELECT {COLUMNS} FROM chunks_v1;
+                 INSERT INTO chunks({COLUMNS}, shared_file_id)
+                   SELECT {COLUMNS}, length(sealed_key) = {NATIVE_VERSION_TAG_SIZE}
+                   FROM chunks_v1;
                  DROP TABLE chunks_v1;"
             ))?;
             tx.commit()?;
         }
-        conn.execute_batch(&format!(
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('chunks') WHERE name = 'shared_file_id'")?
+            .exists([])?
+        {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(&format!(
+                "ALTER TABLE chunks ADD COLUMN shared_file_id INTEGER NOT NULL DEFAULT 0;
+                 UPDATE chunks SET shared_file_id = 1
+                   WHERE length(sealed_key) = {NATIVE_VERSION_TAG_SIZE};"
+            ))?;
+            tx.commit()?;
+        }
+        conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);
-             CREATE UNIQUE INDEX IF NOT EXISTS chunks_self_hosted_file_id ON chunks(file_id)
-               WHERE length(sealed_key) != {NATIVE_VERSION_TAG_SIZE};"
-        ))?;
+             DROP INDEX IF EXISTS chunks_self_hosted_file_id;
+             CREATE UNIQUE INDEX IF NOT EXISTS chunks_unique_file_id ON chunks(file_id)
+               WHERE shared_file_id = 0;",
+        )?;
         Ok(())
     }
 
@@ -435,9 +468,11 @@ impl Index {
                 0
             ) OR (
                 NOT EXISTS (SELECT 1 FROM meta WHERE k='catalog_published')
-                AND EXISTS (SELECT 1 FROM files WHERE sha1 IS NOT NULL AND length(version_key) != ?1)
+                AND EXISTS (SELECT 1 FROM files WHERE sha1 IS NOT NULL AND version_key IS NOT NULL
+                            AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.path = files.path
+                              AND c.sealed_key = files.version_key AND c.shared_file_id = 1))
             )",
-            [NATIVE_VERSION_TAG_SIZE],
+            [],
             |row| row.get(0),
         )?)
     }
@@ -511,9 +546,11 @@ impl Index {
     pub(crate) fn catalog_paths_without_drive(&self) -> Result<Vec<String>> {
         let mut st = self.conn.prepare_cached(
             "SELECT path FROM files WHERE drive IS NULL AND sha1 IS NOT NULL
-               AND length(version_key) != ?1",
+               AND version_key IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.path = files.path
+                 AND c.sealed_key = files.version_key AND c.shared_file_id = 1)",
         )?;
-        let rows = st.query_map([NATIVE_VERSION_TAG_SIZE], |r| r.get(0))?;
+        let rows = st.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -521,9 +558,12 @@ impl Index {
     pub(crate) fn catalog_drive_ids(&self) -> Result<Vec<String>> {
         let mut st = self.conn.prepare_cached(
             "SELECT DISTINCT drive FROM files WHERE drive IS NOT NULL AND sha1 IS NOT NULL
-               AND length(version_key) != ?1 ORDER BY drive",
+               AND version_key IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.path = files.path
+                 AND c.sealed_key = files.version_key AND c.shared_file_id = 1)
+             ORDER BY drive",
         )?;
-        let rows = st.query_map([NATIVE_VERSION_TAG_SIZE], |r| r.get(0))?;
+        let rows = st.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -927,14 +967,20 @@ impl Index {
             .collect())
     }
 
+    /// Record an accepted chunk. A fileId the path-to-fileId map owns (`file_ids`, see
+    /// [`Index::backblaze_file_ids`]) is shared across the path's versions; any other fileId is a
+    /// fresh allocation and stays unique.
+    ///
     /// # Errors
     /// On a database error (e.g. a chunk already recorded for this fileId and version, or a
-    /// self-hosted fileId already in use).
+    /// fresh fileId already in use).
     pub fn record_chunk(&self, c: &ChunkRecord) -> Result<()> {
         self.conn
             .prepare_cached(
                 "INSERT INTO chunks(file_id, path, chunk_index, offset, len, sealed_key, content_sha1,
-                   batch_fguid, cvt, uploaded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                   batch_fguid, cvt, uploaded_at, shared_file_id)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                   EXISTS (SELECT 1 FROM file_ids WHERE file_id = ?1)",
             )?
             .execute(params![
                 to_db(c.file_id),
@@ -974,10 +1020,10 @@ impl Index {
                     c.file_id, c.chunk_index, c.offset, c.len, c.sealed_key, c.content_sha1,
                     c.batch_fguid, c.cvt, c.uploaded_at
              FROM files f JOIN chunks c ON c.path = f.path AND c.sealed_key = f.version_key
-             WHERE f.drive = ?1 AND f.sha1 IS NOT NULL AND length(f.version_key) != ?2
+             WHERE f.drive = ?1 AND f.sha1 IS NOT NULL AND c.shared_file_id = 0
              ORDER BY f.path, c.chunk_index",
         )?;
-        let mut rows = st.query(params![drive_id, NATIVE_VERSION_TAG_SIZE])?;
+        let mut rows = st.query(params![drive_id])?;
         while let Some(r) = rows.next()? {
             let path: String = r.get(0)?;
             each(CatalogRow {
@@ -1763,6 +1809,8 @@ mod tests {
     #[test]
     fn native_versions_share_a_file_id_and_self_hosted_ones_do_not() {
         let ix = Index::open_in_memory().unwrap();
+        // fileId 9 is the path's lifetime id, as `backblaze_file_ids` hands out.
+        ix.conn_for_test("INSERT INTO file_ids(path, part, file_id) VALUES ('/n', 0, 9)");
         ix.record_chunk(&native_chunk(9, "/n", 0, 1, 1)).unwrap();
         ix.record_chunk(&native_chunk(9, "/n", 0, 2, 2)).unwrap();
         assert!(ix.record_chunk(&native_chunk(9, "/n", 0, 2, 3)).is_err());
@@ -1774,6 +1822,90 @@ mod tests {
             ix.record_chunk(&hosted).is_err(),
             "self-hosted fileIds are unique"
         );
+    }
+
+    #[test]
+    fn fresh_file_ids_stay_unique_whatever_the_version_tag() {
+        // A self-hosted upload in the official envelope has a 16-byte tag, like Backblaze, but
+        // its fileIds come from the counter, not the path map, so they must never repeat.
+        let ix = Index::open_in_memory().unwrap();
+        let id = ix.allocate_file_ids(1).unwrap();
+        ix.record_chunk(&native_chunk(id, "/s", 0, 1, 1)).unwrap();
+        assert!(ix.record_chunk(&native_chunk(id, "/s", 0, 2, 2)).is_err());
+        assert!(ix
+            .record_chunk(&native_chunk(id, "/other", 0, 3, 3))
+            .is_err());
+        // ...and such a version is catalogued, where a Backblaze one never is.
+        ix.mark_uploaded("/s", &st(10, 1), &[1; 20], &[1; NATIVE_VERSION_TAG_SIZE])
+            .unwrap();
+        assert!(ix.catalog_pending().unwrap());
+        assert_eq!(ix.catalog_paths_without_drive().unwrap(), ["/s"]);
+        let b = Index::open_in_memory().unwrap();
+        let ids = b.backblaze_file_ids(&[("/b", 1)]).unwrap();
+        b.record_chunk(&native_chunk(ids[0][0], "/b", 0, 1, 1))
+            .unwrap();
+        b.mark_uploaded("/b", &st(10, 1), &[1; 20], &[1; NATIVE_VERSION_TAG_SIZE])
+            .unwrap();
+        assert!(!b.catalog_pending().unwrap());
+        assert!(b.catalog_paths_without_drive().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_index_with_the_length_keyed_unique_index_is_migrated_in_place() {
+        // The schema before `shared_file_id`: chunks unique per (fileId, key), plus a partial
+        // unique index on fileId for rows whose key is not a 16-byte tag.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chunks(file_id INTEGER NOT NULL, path TEXT NOT NULL,
+                   chunk_index INTEGER NOT NULL, offset INTEGER NOT NULL, len INTEGER NOT NULL,
+                   sealed_key BLOB NOT NULL, content_sha1 BLOB NOT NULL,
+                   batch_fguid TEXT NOT NULL, cvt TEXT NOT NULL, uploaded_at INTEGER NOT NULL,
+                   UNIQUE(file_id, sealed_key));
+                 CREATE INDEX chunks_path ON chunks(path, uploaded_at);
+                 CREATE UNIQUE INDEX chunks_self_hosted_file_id ON chunks(file_id)
+                   WHERE length(sealed_key) != 16;",
+            )
+            .unwrap();
+            let legacy = vec![0xaa_u8; 256];
+            let tag = vec![0xbb_u8; 16];
+            for (id, key) in [(10, &legacy), (20, &tag), (20, &vec![0xcc_u8; 16])] {
+                conn.execute(
+                    "INSERT INTO chunks VALUES(?1, '/p', 0, 0, 10, ?2, x'00', 'g', 'c', 1)",
+                    params![id, key],
+                )
+                .unwrap();
+            }
+        }
+        let ix = Index::open(&path).unwrap();
+        assert_eq!(ix.counts().unwrap().chunks, 3);
+        let flags: Vec<(i64, i64)> = ix
+            .conn
+            .prepare("SELECT file_id, shared_file_id FROM chunks ORDER BY file_id, sealed_key")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(flags, [(10, 0), (20, 1), (20, 1)]);
+        // Old rows keep their rules: a legacy fileId is still unique, a Backblaze one shareable.
+        assert!(ix.record_chunk(&native_chunk(10, "/p", 0, 1, 2)).is_err());
+        ix.conn_for_test("INSERT INTO file_ids(path, part, file_id) VALUES ('/p', 0, 20)");
+        ix.record_chunk(&native_chunk(20, "/p", 0, 3, 2)).unwrap();
+        let old_index: bool = ix
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'chunks_self_hosted_file_id')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!old_index);
+        drop(ix);
+        // Opening again changes nothing.
+        assert_eq!(Index::open(&path).unwrap().counts().unwrap().chunks, 4);
     }
 
     #[test]

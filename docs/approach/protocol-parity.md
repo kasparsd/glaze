@@ -11,9 +11,11 @@ wire), REPORTED (the client's author said so), ASSUMED.
 
 ## Gaps today (2026-12-08)
 
+Gap 1 is closed (step 1 below). It stays in the table with its evidence.
+
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
-| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | Backblaze: same (`native::build_bzff_chunk_with_key`). Self-hosted: Glaze payload, `0x7d ‖ IV ‖ AES-CBC(data)`, no zlib, key kept in the local index | CONFIRMED (decrypted real chunks) |
+| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | both destinations: every file cut into 62,096-byte chunks | REPORTED, version-specific ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | Backblaze: one id per path and 62 KB chunk, reused across versions (`Index::backblaze_file_ids`). Self-hosted: fresh ids every upload | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
 | 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | Glaze's own catalog: deflated JSON segments sealed with AES-256-GCM, stored through `/glaze/v1/blobs` (self-hosted only); nothing on Backblaze | v5 line layout from public parsers; `bz_comb` byte layout unverified |
@@ -28,9 +30,17 @@ server stores the public key and never needs the private one.
 
 Each step lands on its own and keeps both destinations restorable.
 
-1. **One envelope (gap 1).** The self-hosted destination uploads the official envelope too. The
-   client unseals the key with its own private key on restore, so the index no longer needs to keep
-   file keys. Existing Glaze-payload chunks stay readable.
+1. **One envelope (gap 1). Done.** The self-hosted destination uploads the official envelope too.
+   The client unseals the key with its own private key on restore, so the index keeps no file keys
+   for new versions. Existing Glaze-payload chunks stay readable, found by the version key's length.
+   - Both destinations name a version with a random 16-byte tag. Older self-hosted versions keep
+     their 256-byte sealed file key.
+   - The tag's length no longer says which destination a row is for. The chunk row says whether its
+     fileId is shared across versions (`chunks.shared_file_id`), and the unique-fileId index covers
+     the rest. Self-hosted fileIds stay unique, as the server fetches by fileId alone.
+   - The encrypted catalog is unchanged. It lists the tag as the version key, and recovery restores
+     from the chunks with the data key. Old versions still carry their sealed key there.
+   - Chunk size (62,096 bytes) and fresh self-hosted fileIds are untouched. Step 2 changes them.
 2. **Official sizing and fileIds (gaps 2, 3).** Whole small files batched, single-unit medium files,
    10 MiB large-file parts, one fileId per path for life and `cf` ids for parts, on both
    destinations. The cutoffs need a decision: the 2020 notes and the author's 2022 and 2023 figures

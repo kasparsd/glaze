@@ -21,11 +21,13 @@ Swift: FSEvents) reports only what changed, debounced, so idle CPU ≈ 0. A one-
 
 ## Keys and encryption
 
-For a Glaze destination, the engine seals each file key to the host RSA public
-key and stores it in the index. Its chunk payload uses `flag + IV + ciphertext`.
-Production Backblaze uploads use the recovered RSA envelope and zlib-compressed
-input. Backblaze's native inner records, catalog publication, and restore of a
-Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
+Every upload, to Backblaze or to a Glaze server, uses the recovered RSA envelope:
+`sealed_FEK(256) + AES-128-CBC(zlib(slice))`. The file key and IV are sealed to the host
+RSA public key inside each chunk, so the index keeps no key for a version and names it with
+a random 16-byte tag. Restore unseals the first 256 bytes of each chunk with the private key.
+Versions uploaded before this keep a sealed file key in the index and the old
+`flag + IV + ciphertext` payload. Restore still reads them. Backblaze's native inner
+records, catalog publication, and restore of a Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Uploading
 
@@ -52,8 +54,8 @@ destination or lifecycle. Evidence, mapping and the proposed index and catalog c
 
 ## Restore
 
-Restore re-downloads, unseals the per-file key, decrypts and verifies against the
-stored SHA-1 before writing. Decryption happens on the user's machine. That is the
+Restore re-downloads, unseals the file key (from each chunk, or from the index for an
+old version), decrypts, inflates and verifies against the stored SHA-1 before writing. Decryption happens on the user's machine. That is the
 privacy gain over Backblaze's web, ZIP and USB restores, which by design need the
 private key on Backblaze's servers ([author](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzp27m7/)).
 
