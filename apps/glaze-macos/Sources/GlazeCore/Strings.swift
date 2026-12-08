@@ -5,7 +5,7 @@ public enum Strings {
     public static let backblazeNote = "Running alongside Backblaze (verification pending)"
     public static let signinCommand = "bzclient signin"
     public static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
-    public static let fullDiskAccessHint = "Add Glaze (and bzclient) in Full Disk Access, then click Back Up Now."
+    public static let fullDiskAccessHint = "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications."
     public static let backblazeStillProtects = "Backblaze app still protects this Mac"
     public static let serviceCommand = "bzclient service install"
 
@@ -30,6 +30,36 @@ public enum Strings {
     public static let glazeChoiceTitle = "My Glaze server"
     public static let recoveryKeyExplanation = "Keep this somewhere safe, like a password manager. With your sign-in, it restores your files on a new Mac."
     public static let setupDoneTitle = "Glaze is backing up in the background."
+    public static let setupDoneTitleBackblaze = "Glaze is uploading in the background."
+    public static let menuBarHint = "Find Glaze in the menu bar, at the top right of your screen."
+    public static let recoveryKeyNotSavedTitle = "Your recovery key hasn't been saved yet"
+    public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
+    public static let newRecoveryKeyTitle = "Create a new recovery key?"
+    public static let newRecoveryKeyDetail = "Your current recovery key will stop working as soon as the new one is created. The new key is shown once, so have somewhere ready to save it."
+    public static let newRecoveryKeyDetailFirst = "This backup has no recovery key yet. The new key is shown once, so have somewhere ready to save it."
+    public static let updateGlazeNote = "This Mac's backup engine is newer than Glaze. Update Glaze to see everything."
+    public static let backupFinishedAction = "Backup finished"
+    public static let uploadFinishedAction = "Upload finished"
+
+    public static let newRecoveryKeyExplanation = "Your previous recovery key no longer works. Keep this one somewhere safe, like a password manager."
+
+    /// The text file behind "Save as Text…". Only written where the user picks.
+    public static func recoveryKeyFileContents(key: String, backup: String?, server: String?) -> String {
+        var lines = ["Glaze recovery key", ""]
+        if let backup { lines.append("Backup: \(backup)") }
+        if let server { lines.append("Server: \(server)") }
+        lines += ["Key: \(key)", "",
+                  "With your sign-in, this key restores your files on a new Mac.",
+                  "Keep it somewhere safe, away from the Mac it protects."]
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func setupDoneTitle(backblaze: Bool) -> String { backblaze ? setupDoneTitleBackblaze : setupDoneTitle }
+
+    /// What the store says after Back Up Now: never "Backup" for a Backblaze upload.
+    public static func backUpNowFinished(anyBackblaze: Bool) -> String {
+        anyBackblaze ? uploadFinishedAction : backupFinishedAction
+    }
     public static let setupDoneDetailGlaze = "You can close this window. Glaze lives in your menu bar and tells you if anything needs attention."
     public static let setupDoneDetailBackblaze = "Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work."
 
@@ -90,6 +120,13 @@ public enum Strings {
     }
 
     public static func filesLeft(_ n: Int) -> String { plural(n, "file", "files") + " left" }
+
+    /// "~/Documents" style for display; the home folder shows as "Home folder".
+    public static func folderDisplay(_ path: String, home: String = NSHomeDirectory()) -> String {
+        if path == home { return "Home folder" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
 }
 
 public extension OverallState {
@@ -97,11 +134,15 @@ public extension OverallState {
         switch self {
         case .backedUp: return "Your files are backed up"
         case .backingUp: return "Backing up…"
+        case .firstBackup: return "First backup in progress"
         case .paused: return "Backups are paused"
         case .uploadedToBackblaze: return "Uploaded to Backblaze"
+        case .backedUpAndUploaded: return "Backed up to your server"
         case .needsFullDiskAccess: return "Glaze needs Full Disk Access"
+        case .movedToAnotherMac: return "This backup belongs to another Mac"
         case .needsAttention: return "Needs attention"
         case .notSetUp: return "Glaze isn't set up yet"
+        case .needsSetupFinish: return "Setup isn't finished"
         case .daemonStopped: return "Glaze backups are stopped"
         }
     }
@@ -109,14 +150,22 @@ public extension OverallState {
     func detail(now: Date = Date()) -> String {
         switch self {
         case .backedUp(let d): return Strings.lastBackup(d, now: now)
-        case .backingUp(let n): return n > 0 ? "Backing up — \(Strings.filesLeft(n))" : "Backing up — looking for changes"
+        // The headline already says "Backing up…": the detail adds the count, not the same words.
+        case .backingUp(let n): return n > 0 ? Strings.filesLeft(n) : "Looking for changes…"
+        case .firstBackup(let n): return n > 0 ? Strings.filesLeft(n) : "Getting ready…"
         case .paused: return "Resume to keep your files protected"
         case .uploadedToBackblaze(let d):
             let when = d.map { "Uploaded \(Strings.relativeTime(from: $0, now: now))" } ?? "Nothing uploaded yet"
             return "\(when) · \(Strings.backblazeStillProtects)"
+        case .backedUpAndUploaded(let server, let bb):
+            let s = Strings.lastBackup(server, now: now)
+            let u = bb.map { "Uploaded to Backblaze \(Strings.relativeTime(from: $0, now: now))" } ?? "Uploaded to Backblaze"
+            return "\(s) · \(u)"
         case .needsFullDiskAccess: return "Some of your files can't be read yet"
+        case .movedToAnotherMac: return "Take over this backup to back up this Mac"
         case .needsAttention(let reason): return reason
         case .notSetUp: return "Sign in to start your first backup"
+        case .needsSetupFinish: return "Choose the folders to back up to start"
         case .daemonStopped: return "Backups are not running."
         }
     }
@@ -126,11 +175,15 @@ public extension OverallState {
         switch self {
         case .backedUp: return "checkmark.circle.fill"
         case .backingUp: return "arrow.up.circle.fill"
+        case .firstBackup: return "clock.arrow.circlepath"
         case .paused: return "pause.circle.fill"
         case .uploadedToBackblaze: return "info.circle.fill"
+        case .backedUpAndUploaded: return "checkmark.icloud.fill"
         case .needsFullDiskAccess: return "lock.shield.fill"
+        case .movedToAnotherMac: return "arrow.left.arrow.right.circle.fill"
         case .needsAttention: return "exclamationmark.triangle.fill"
         case .notSetUp: return "questionmark.circle.fill"
+        case .needsSetupFinish: return "checklist"
         case .daemonStopped: return "icloud.slash.fill"
         }
     }
@@ -145,6 +198,7 @@ public extension BackupStatus {
     var pendingText: String? { pending > 0 ? Strings.plural(pending, "file", "files") + " waiting" : nil }
 
     var problemTexts: [String] { problems.map(\.text) }
+    func problemTexts(daemonWorking: Bool) -> [String] { activeProblems(daemonWorking: daemonWorking).map(\.text) }
 
     /// Shown only for Backblaze destinations. Never suggests quitting Backblaze.
     var destinationNote: String? { isBackblaze ? Strings.backblazeNote : nil }

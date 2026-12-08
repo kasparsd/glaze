@@ -95,10 +95,12 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(store.message, StatusStore.Message(text: "nope", isError: true))
         await store.backUpNow()
         XCTAssertEqual(store.message?.isError, false)
-        await store.restore(path: "/a b", to: "/c")
+        await store.restore(path: "/a b", to: "/c", backup: "Mum-s-MacBook")
         let calls = try String(contentsOf: log).split(separator: "\n").map(String.init)
         XCTAssertTrue(calls.contains("backup --all"))
-        XCTAssertTrue(calls.contains("restore /a b --to /c"))
+        // B1: the backup is named; without --backup bzclient would use the `default` profile.
+        XCTAssertTrue(calls.contains("--backup Mum-s-MacBook restore /a b --to /c"), "\(calls)")
+        XCTAssertFalse(calls.contains { $0.hasPrefix("restore ") })
     }
 
     @MainActor

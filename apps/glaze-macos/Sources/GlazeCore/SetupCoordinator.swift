@@ -1,6 +1,9 @@
 import Foundation
 
-/// The setup flow: destination → email → challenges → folders → recovery key → finishing → done.
+/// The setup flow: destination → email → challenges → recovery key → folders → finishing → done.
+/// The recovery key comes first on purpose: it exists the moment the backup is registered, so it is
+/// shown then, and nothing else can lose it. The same window also resumes an interrupted setup,
+/// changes folders later, and shows a new recovery key (`Purpose`).
 /// Holds no backup logic: sign-in, the folder scan and the service install are all bzclient commands.
 @MainActor
 public final class SetupCoordinator: ObservableObject {
@@ -8,15 +11,30 @@ public final class SetupCoordinator: ObservableObject {
         case destination
         case email
         case challenge(String)
-        case folders
         case recoveryKey
+        case folders
         case finishing
         case done
+        /// "Create a new recovery key?": the warning before `recovery setup` runs.
+        case newKeyIntro
+    }
+
+    /// What this run of the window is for.
+    public enum Purpose: Equatable {
+        /// Sign in and set up from the start.
+        case setup
+        /// A backup is registered but has no folders (setup was interrupted).
+        case finishSetup(backup: String)
+        /// Change the folders of an existing backup.
+        case editFolders(backup: String)
+        /// Show a recovery key: a new one (`recovery setup`) or one never confirmed.
+        case recoveryKey(backup: String)
     }
 
     public enum DestinationChoice: Equatable { case glazeServer, backblaze }
 
     @Published public private(set) var step: Step = .destination
+    @Published public private(set) var purpose: Purpose = .setup
     @Published public var choice: DestinationChoice = .glazeServer
     @Published public var serverURL = ""
     @Published public var email = ""
@@ -35,7 +53,16 @@ public final class SetupCoordinator: ObservableObject {
 
     public let runner: BZClientRunner?
     public private(set) var finishTask: Task<Void, Never>?
+    public private(set) var keyTask: Task<Void, Never>?
     public var onFinished: () -> Void = {}
+    /// The key must outlive this window: the app keeps it (in memory) until it's confirmed.
+    public var onRecoveryKeyHeld: (PendingRecoveryKey) -> Void = { _ in }
+    public var onRecoveryKeyConfirmed: () -> Void = {}
+    /// Whether finishing starts the background service. Changing folders of a running backup doesn't.
+    public private(set) var installsService = true
+    /// Shown on the final screen.
+    @Published public private(set) var recoveryKeySaved = false
+    @Published public private(set) var savedFolders: [String] = []
     private var session: SigninSession?
     private var sessionTask: Task<Void, Never>?
 
@@ -49,6 +76,8 @@ public final class SetupCoordinator: ObservableObject {
     public static func live(store: StatusStore) -> SetupCoordinator {
         let c = SetupCoordinator(runner: BZClientRunner.discover())
         c.onFinished = { Task { await store.refresh() } }
+        c.onRecoveryKeyHeld = { store.holdRecoveryKey($0) }
+        c.onRecoveryKeyConfirmed = { store.confirmRecoveryKey() }
         return c
     }
 
@@ -99,6 +128,19 @@ public final class SetupCoordinator: ObservableObject {
     public var canSubmitEmail: Bool { Self.looksLikeEmail(email) && !isBusy }
     public var canSubmitAnswer: Bool { !answer.isEmpty && !isBusy }
     public var canContinueRecovery: Bool { recoveryConfirmed }
+    /// A key is on screen or waiting that the user hasn't confirmed saving.
+    public var hasUnsavedRecoveryKey: Bool { recoveryKey != nil && !recoveryConfirmed }
+    public var backupInUse: String? {
+        switch purpose {
+        case .setup: return registration?.backup ?? backupName
+        case .finishSetup(let b), .editFolders(let b), .recoveryKey(let b): return b
+        }
+    }
+    public var serverDisplayName: String? {
+        guard let server = registration?.server, !server.isEmpty else { return nil }
+        if server == "production" || isBackblaze { return "Backblaze" }
+        return URL(string: server)?.host ?? server
+    }
 
     // MARK: Steps
 
@@ -171,7 +213,13 @@ public final class SetupCoordinator: ObservableObject {
             recoveryConfirmed = false
             answer = ""
             errorMessage = nil
-            step = .folders
+            // The key exists now. Show it now, before anything else can lose it.
+            if let key = recoveryKey {
+                onRecoveryKeyHeld(PendingRecoveryKey(key: key, backup: reg.backup ?? backupName, origin: .setup))
+                step = .recoveryKey
+            } else {
+                step = .folders
+            }
         }
     }
 
@@ -194,14 +242,107 @@ public final class SetupCoordinator: ObservableObject {
     public func continueFromFolders() {
         guard !folders.isEmpty else { errorMessage = "Choose at least one folder to back up."; return }
         errorMessage = nil
-        if recoveryKey != nil { step = .recoveryKey } else { beginFinishing() }
+        beginFinishing()
     }
 
     /// False (and no step change) until the user confirmed they saved the key.
     @discardableResult
     public func continueFromRecoveryKey() -> Bool {
-        guard recoveryConfirmed else { return false }
-        beginFinishing()
+        guard recoveryConfirmed, recoveryKey != nil else { return false }
+        recoveryKey = nil // shown once; don't keep it around
+        recoveryKeySaved = true
+        onRecoveryKeyConfirmed()
+        switch purpose {
+        case .recoveryKey:
+            savedFolders = []
+            step = .done
+        default:
+            step = .folders
+        }
+        return true
+    }
+
+    /// "Show it again" from the close prompt: back to the key, if there's one waiting.
+    public func showRecoveryKey() {
+        if recoveryKey != nil { step = .recoveryKey }
+    }
+
+    // MARK: New recovery key
+
+    /// `bzclient --backup N recovery setup`: the old key stops working, a new one is printed once.
+    public func createNewRecoveryKey() {
+        guard case .recoveryKey(let name) = purpose, step == .newKeyIntro, !isBusy else { return }
+        guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
+        errorMessage = nil
+        isBusy = true
+        // Not cancelled by closing the window: once it runs, the new key is the only valid one.
+        keyTask = Task { [self] in
+            let outcome: Result<String, SetupError>
+            do {
+                let r = try await runner.run(["--backup", name, "recovery", "setup"])
+                if !r.succeeded { outcome = .failure(SetupError(r.failureMessage)) }
+                else if let key = RecoveryKeyParser.parse(r.stdout) { outcome = .success(key) }
+                else { outcome = .failure(SetupError("Glaze couldn't read the new recovery key from the engine's output. Run “bzclient --backup \(name) recovery setup” in Terminal to see it.")) }
+            } catch {
+                outcome = .failure(SetupError("Can't run bzclient: \(error.localizedDescription)"))
+            }
+            isBusy = false
+            switch outcome {
+            case .success(let key):
+                onRecoveryKeyHeld(PendingRecoveryKey(key: key, backup: name, origin: .rotation))
+                if purpose == .recoveryKey(backup: name) {
+                    recoveryKey = key; recoveryConfirmed = false; step = .recoveryKey
+                }
+            case .failure(let e):
+                errorMessage = e.message
+            }
+        }
+    }
+
+    private struct SetupError: Error { let message: String; init(_ m: String) { message = m } }
+
+    // MARK: Resuming
+
+    /// Point a fresh window at what needs doing. Returns whether there is anything to show.
+    /// A key that was never confirmed always comes first; then the menu's request; then, with no
+    /// request, a registered backup that has no folders. Ignored in the middle of a sign-in.
+    @discardableResult
+    public func resume(report: StatusReport?, request: SetupRequest?, pending: PendingRecoveryKey?) -> Bool {
+        guard step == .destination || step == .done else { return step != .destination }
+        let registered = report?.backups.filter(\.isRegistered) ?? []
+        func status(_ name: String) -> BackupStatus? { registered.first { $0.name == name } }
+        func adopt(_ b: BackupStatus?, name: String) {
+            registration = SigninRegistration(backup: name, server: b?.server, destination: b?.destination ?? "glaze",
+                                              recovery: b?.recovery)
+            let known = b?.sources ?? []
+            folders = known.isEmpty ? [NSHomeDirectory()] : known
+            savedFolders = []; recoveryKeySaved = false; errorMessage = nil
+            // Folders of a backup whose daemon is already running are picked up by it; no service restart.
+            installsService = !(report?.daemon?.running == true) || (b?.hasNoSources ?? true)
+        }
+
+        if let pending {
+            let b = status(pending.backup)
+            adopt(b, name: pending.backup)
+            purpose = (pending.origin == .setup && (b?.hasNoSources ?? true)) ? .finishSetup(backup: pending.backup)
+                                                                              : .recoveryKey(backup: pending.backup)
+            recoveryKey = pending.key; recoveryConfirmed = false
+            step = .recoveryKey
+            return true
+        }
+        switch request {
+        case .finishSetup(let name)?:
+            adopt(status(name), name: name); purpose = .finishSetup(backup: name); step = .folders
+        case .editFolders(let name)?:
+            adopt(status(name), name: name); purpose = .editFolders(backup: name); installsService = false; step = .folders
+        case .newRecoveryKey(let name)?:
+            adopt(status(name), name: name); purpose = .recoveryKey(backup: name); step = .newKeyIntro
+        case .showRecoveryKey?:
+            return false // nothing pending (already confirmed)
+        case nil:
+            guard let b = registered.first(where: \.hasNoSources) else { return false }
+            adopt(b, name: b.name); purpose = .finishSetup(backup: b.name); step = .folders
+        }
         return true
     }
 
@@ -221,47 +362,57 @@ public final class SetupCoordinator: ObservableObject {
     func runFinish() async {
         errorMessage = nil
         guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
-        let name = registration?.backup ?? backupName
+        let name = backupInUse ?? backupName
         do {
             finishStatus = "Looking through your folders…"
+            // Records the folders (replacing the old list) without uploading; a running daemon notices.
             let dry = try await runner.run(["--backup", name, "backup", "--dry-run"] + folders)
             guard dry.succeeded else { errorMessage = dry.failureMessage; return }
-            finishStatus = "Starting background backups…"
-            let svc = try await runner.run(["service", "install"])
-            guard svc.succeeded else { errorMessage = svc.failureMessage; return }
+            if installsService {
+                finishStatus = "Starting background backups…"
+                let svc = try await runner.run(["service", "install"])
+                guard svc.succeeded else { errorMessage = svc.failureMessage; return }
+            }
         } catch {
             errorMessage = "Can't run bzclient: \(error.localizedDescription)"
             return
         }
         finishStatus = ""
-        recoveryKey = nil // shown once; don't keep it around
+        savedFolders = folders
         step = .done
         onFinished()
     }
 
-    /// Back to a clean first step (window closed). Cancels a sign-in in progress.
+    /// Back to a clean first step (window closed). Cancels a sign-in in progress. A key the user
+    /// hasn't confirmed is NOT lost: the app holds it (`onRecoveryKeyHeld`) until it's confirmed.
     public func reset() {
         guard step != .finishing else { return }
         abortSession()
         step = .destination
+        purpose = .setup
         choice = .glazeServer
         serverURL = ""; email = ""
         folders = [NSHomeDirectory()]
         registration = nil; recoveryKey = nil; recoveryConfirmed = false
+        recoveryKeySaved = false; savedFolders = []; installsService = true
         errorMessage = nil; finishStatus = ""; finishTask = nil
     }
 
     // MARK: Fixtures (snapshots, previews)
 
-    public static func fixture(step: Step, choice: DestinationChoice = .glazeServer, serverURL: String = "",
-                               email: String = "", answer: String = "", folders: [String] = ["/Users/me"],
-                               recoveryKey: String? = nil, recoveryConfirmed: Bool = false,
+    public static func fixture(step: Step, purpose: Purpose = .setup, choice: DestinationChoice = .glazeServer,
+                               serverURL: String = "", email: String = "", answer: String = "",
+                               folders: [String] = ["/Users/me"], recoveryKey: String? = nil,
+                               recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
                                errorMessage: String? = nil, isBusy: Bool = false) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me")
-        c.step = step; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
+        c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed
+        c.recoveryKeySaved = recoveryKeySaved; c.savedFolders = step == .done ? folders : []
         c.errorMessage = errorMessage; c.isBusy = isBusy
-        c.registration = SigninRegistration(destination: choice == .backblaze ? "backblaze" : "glaze")
+        c.registration = SigninRegistration(
+            server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),
+            destination: choice == .backblaze ? "backblaze" : "glaze")
         return c
     }
 }

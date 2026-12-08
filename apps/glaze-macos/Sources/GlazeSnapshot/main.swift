@@ -17,6 +17,8 @@ func report(_ daemon: DaemonInfo, _ backups: [BackupStatus]) -> StatusReport {
 }
 let home = ["/Users/me"]
 
+let unsavedKey = PendingRecoveryKey(key: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567", backup: "Mum's MacBook", origin: .setup)
+
 let fixtures: [(String, StatusReport?, String?)] = [
     ("backed-up", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300))]), nil),
@@ -39,6 +41,27 @@ let fixtures: [(String, StatusReport?, String?)] = [
                      lastBackupAt: at(3600),
                      health: [HealthProblem(condition: "unreadable", detail: "1,204 files can't be read (Operation not permitted)"),
                               HealthProblem(condition: "pending", detail: "30,345 files waiting")])]), nil),
+    // Registered, but setup stopped before the folders step: nothing is being backed up.
+    ("finish-setup", report(DaemonInfo(running: false, state: "stopped"), [
+        BackupStatus(name: "Mum's MacBook", sources: [], lastBackupAt: nil)]), nil),
+    // A Glaze server backup and a Backblaze upload side by side: never green.
+    ("mixed-destinations", report(DaemonInfo(), [
+        BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300)),
+        BackupStatus(name: "Backblaze", destination: "backblaze", recovery: "unsupported", sources: home,
+                     files: 98000, uploaded: 98000, lastBackupAt: at(1500),
+                     health: [HealthProblem(condition: "unverified", detail: "Backblaze destination: restore is unverified")])]), nil),
+    ("first-backup", report(DaemonInfo(state: "uploading"), [
+        BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 75000, pending: 45345,
+                     lastBackupAt: nil,
+                     health: [HealthProblem(condition: "stale", detail: "no completed backup recorded"),
+                              HealthProblem(condition: "pending", detail: "45,345 files waiting")])]), nil),
+    ("moved", report(DaemonInfo(), [
+        BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(86400 * 9),
+                     health: [HealthProblem(condition: "moved", detail: "registered by host ABC123")])]), nil),
+    ("recovery-key-unsaved", report(DaemonInfo(), [
+        BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300))]), nil),
+    ("update-glaze", StatusReport(v: 2, daemon: DaemonInfo(), backups: [
+        BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300))]), nil),
     ("daemon-stopped", report(DaemonInfo(running: false, state: "stopped"), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(5 * 3600))]), nil),
     ("not-set-up", nil, nil),
@@ -53,9 +76,16 @@ typealias SetupFixture = (String, SetupCoordinator)
                                     errorMessage: "That password didn't work. Please try again.")),
         ("setup-code", .fixture(step: .challenge("totp"), answer: "482")),
         ("setup-folders", .fixture(step: .folders, folders: ["/Users/me", "/Volumes/Photos/Family"])),
+        // The key arrives at registration and is shown first, before the folders.
+        ("setup-recovery-key-after-signin", .fixture(step: .recoveryKey, recoveryKey: key)),
         ("setup-recovery-key", .fixture(step: .recoveryKey, recoveryKey: key, recoveryConfirmed: true)),
-        ("setup-done", .fixture(step: .done)),
-        ("setup-done-backblaze", .fixture(step: .done, choice: .backblaze)),
+        ("setup-finish-folders", .fixture(step: .folders, purpose: .finishSetup(backup: "Macbook"))),
+        ("setup-edit-folders", .fixture(step: .folders, purpose: .editFolders(backup: "Macbook"),
+                                        folders: ["/Users/me/Documents", "/Users/me/Pictures"])),
+        ("setup-new-key-intro", .fixture(step: .newKeyIntro, purpose: .recoveryKey(backup: "Macbook"))),
+        ("setup-new-key", .fixture(step: .recoveryKey, purpose: .recoveryKey(backup: "Macbook"), recoveryKey: key)),
+        ("setup-done", .fixture(step: .done, folders: ["/Users/me"], recoveryKeySaved: true)),
+        ("setup-done-backblaze", .fixture(step: .done, choice: .backblaze, folders: ["/Users/me"])),
     ]
 }
 
@@ -126,7 +156,8 @@ struct SetupWindowChrome<Content: View>: View {
 @MainActor func renderAll() {
     try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     for (name, rep, err) in fixtures {
-        let store = StatusStore(report: rep, fetchError: err, now: { now })
+        let store = StatusStore(report: rep, fetchError: err,
+                                pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
         for dark in (name == "backed-up" ? [false, true] : [false]) {
             let view = Backdrop(dark: dark) { PanelChrome { MenuView(store: store, actions: .none) } }
             capture(view, name: name + (dark ? "-dark" : ""), dark: dark)
@@ -140,6 +171,20 @@ struct SetupWindowChrome<Content: View>: View {
     }
 }
 
+/// The real NSAlert the setup window shows when closed before the key is confirmed, drawn by AppKit.
+@MainActor func captureCloseAlert(dark: Bool) {
+    let alert = RecoveryKeyPrompt.makeAlert()
+    alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    alert.layout()
+    guard let view = alert.window.contentView,
+          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("failed: alert"); return }
+    view.cacheDisplay(in: view.bounds, to: rep)
+    guard let data = rep.representation(using: .png, properties: [:]) else { return }
+    let url = outDir.appendingPathComponent("setup-close-prompt\(dark ? "-dark" : "").png")
+    try? data.write(to: url)
+    print("wrote \(url.path)")
+}
+
 NSApplication.shared.setActivationPolicy(.accessory)
 NSApplication.shared.finishLaunching()
 // Glass is composited by the window server: ImageRenderer draws it as empty until the process has
@@ -150,4 +195,4 @@ primeWindow.contentView = NSHostingView(rootView: Color.clear)
 primeWindow.backgroundColor = .clear
 primeWindow.orderFront(nil)
 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-MainActor.assumeIsolated { renderAll() }
+MainActor.assumeIsolated { renderAll(); captureCloseAlert(dark: false) }

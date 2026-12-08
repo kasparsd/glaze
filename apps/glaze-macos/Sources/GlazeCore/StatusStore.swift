@@ -2,6 +2,9 @@ import Foundation
 
 /// Polls `bzclient status --all --json` and exposes the derived overall state.
 /// Holds no backup logic: every action is a bzclient command.
+///
+/// Polling: every `pollInterval` (5 s) while the menu or the setup window is on screen, every
+/// `idlePollInterval` (60 s) otherwise, and once immediately when either appears.
 @MainActor
 public final class StatusStore: ObservableObject {
     public struct Message: Equatable {
@@ -14,28 +17,41 @@ public final class StatusStore: ObservableObject {
     @Published public private(set) var overall: OverallState
     @Published public private(set) var isWorking = false
     @Published public var message: Message?
+    /// A recovery key the user hasn't confirmed saving. Memory only; see `PendingRecoveryKey`.
+    @Published public private(set) var pendingRecoveryKey: PendingRecoveryKey?
+    /// What the menu asked the setup window to do; the window clears it when it starts.
+    @Published public private(set) var setupRequest: SetupRequest?
 
     public let runner: CommandRunning?
     public let dataDirectory: URL
+    /// Poll interval while the menu or setup window is visible.
     public let pollInterval: TimeInterval
+    /// Poll interval while neither is visible.
+    public let idlePollInterval: TimeInterval
     public var now: () -> Date
     private var pollTask: Task<Void, Never>?
     private var isFixture = false
+    private var menuVisible = false
+    private var setupVisible = false
 
     public init(runner: CommandRunning?, dataDirectory: URL = BZClientRunner.defaultDataDirectory(),
-                pollInterval: TimeInterval = 5, now: @escaping () -> Date = Date.init) {
+                pollInterval: TimeInterval = 5, idlePollInterval: TimeInterval = 60,
+                now: @escaping () -> Date = Date.init) {
         self.runner = runner
         self.dataDirectory = dataDirectory
         self.pollInterval = pollInterval
+        self.idlePollInterval = idlePollInterval
         self.now = now
         self.overall = .notSetUp
         if runner == nil { setError("Can't find the Glaze engine (bzclient)") }
     }
 
     /// Fixed state for previews and snapshots; never polls.
-    public convenience init(report: StatusReport?, fetchError: String? = nil, now: @escaping () -> Date = Date.init) {
+    public convenience init(report: StatusReport?, fetchError: String? = nil,
+                            pendingRecoveryKey: PendingRecoveryKey? = nil, now: @escaping () -> Date = Date.init) {
         self.init(runner: nil, now: now)
         self.isFixture = true
+        self.pendingRecoveryKey = pendingRecoveryKey
         self.report = report
         self.fetchError = fetchError
         self.overall = OverallState.derive(report: report, fetchError: fetchError)
@@ -48,10 +64,20 @@ public final class StatusStore: ObservableObject {
     }
 
     public var isPaused: Bool { overall == .paused }
+
+    /// Registered backups, in the order bzclient lists them.
+    public var registeredBackups: [BackupStatus] { report?.backups.filter(\.isRegistered) ?? [] }
+    /// Backups that can restore and whose folders and recovery key the app can change.
+    public var glazeBackups: [BackupStatus] { registeredBackups.filter { !$0.isBackblaze } }
+    public var anyBackblaze: Bool { registeredBackups.contains(where: \.isBackblaze) }
+    /// A registered backup with no folders: setup was interrupted. Nothing may start a daemon for it.
+    public var incompleteBackup: BackupStatus? { registeredBackups.first(where: \.hasNoSources) }
+    public var updateNeeded: Bool { report?.isNewerThanSupported == true }
+    public var backupBelongingToAnotherMac: BackupStatus? { registeredBackups.first(where: \.isMoved) }
     /// Back Up Now / Pause only make sense when a backup exists and the daemon is up.
     public var canAct: Bool {
         switch overall {
-        case .notSetUp, .daemonStopped: return false
+        case .notSetUp, .daemonStopped, .needsSetupFinish, .movedToAnotherMac: return false
         default: return (runner != nil || isFixture) && !isWorking
         }
     }
@@ -59,18 +85,43 @@ public final class StatusStore: ObservableObject {
     /// Start Glaze Backups needs only the engine, not a running daemon.
     public var canStartService: Bool { (runner != nil || isFixture) && !isWorking }
 
+    /// How often to poll right now.
+    public var currentPollInterval: TimeInterval { (menuVisible || setupVisible) ? pollInterval : idlePollInterval }
+
     public func start() {
         guard pollTask == nil else { return }
+        startLoop(refreshFirst: true)
+    }
+
+    public func stop() { pollTask?.cancel(); pollTask = nil }
+
+    /// The menu panel opened or closed. Opening refreshes at once and polls fast while it's up.
+    public func setMenuVisible(_ visible: Bool) { visibilityChanged(menu: visible, setup: setupVisible) }
+    public func setSetupVisible(_ visible: Bool) { visibilityChanged(menu: menuVisible, setup: visible) }
+
+    private func visibilityChanged(menu: Bool, setup: Bool) {
+        let wasVisible = menuVisible || setupVisible
+        let menuOpened = menu && !menuVisible
+        menuVisible = menu; setupVisible = setup
+        let isVisible = menu || setup
+        guard pollTask != nil else { return }
+        // Refresh right away when the menu opens or the first surface appears; otherwise just re-time.
+        if menuOpened || (isVisible && !wasVisible) { startLoop(refreshFirst: true) }
+        else if isVisible != wasVisible { startLoop(refreshFirst: false) }
+    }
+
+    private func startLoop(refreshFirst: Bool) {
+        pollTask?.cancel()
         pollTask = Task { [weak self] in
+            var first = refreshFirst
             while !Task.isCancelled {
-                await self?.refresh()
-                let ns = UInt64((self?.pollInterval ?? 5) * 1_000_000_000)
+                if first { await self?.refresh() }
+                first = true
+                let ns = UInt64((self?.currentPollInterval ?? 60) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: ns)
             }
         }
     }
-
-    public func stop() { pollTask?.cancel(); pollTask = nil }
 
     public func refresh() async {
         guard let runner else { return }
@@ -97,20 +148,48 @@ public final class StatusStore: ObservableObject {
     // MARK: Actions
 
     /// `bzclient service install` with the bundled binary: (re)starts the background daemon.
-    public func startService() async { await perform(["service", "install"], success: "Backups started") }
+    /// Never for a backup with no folders: that goes through finishing setup (`needsSetupFinish`).
+    public func startService() async {
+        if incompleteBackup != nil {
+            message = Message(text: "Choose the folders to back up first.", isError: false)
+            return
+        }
+        await perform(["service", "install"], success: "Backups started")
+    }
 
-    public func backUpNow() async { await perform(["backup", "--all"], success: "Backup finished") }
+    public func backUpNow() async {
+        await perform(["backup", "--all"], success: Strings.backUpNowFinished(anyBackblaze: anyBackblaze))
+    }
 
     public func togglePause() async {
         await perform([isPaused ? "resume" : "pause"], success: isPaused ? "Backups resumed" : "Backups paused")
     }
 
-    public func restore(path: String, to destination: String) async {
-        await perform(["restore", path, "--to", destination], success: "Restored to \(destination)")
+    /// `bzclient --backup <name> restore <path> --to <dest>`. Returns the outcome (also in `message`)
+    /// so a caller can show bzclient's own error text.
+    @discardableResult
+    public func restore(path: String, to destination: String, backup: String) async -> Message? {
+        await perform(["--backup", backup, "restore", path, "--to", destination], success: "Restored to \(destination)")
     }
 
-    private func perform(_ args: [String], success: String) async {
-        guard let runner else { return }
+    /// `bzclient --backup <name> takeover`: make this Mac the owner of a backup another Mac registered.
+    public func takeOver(backup: String) async {
+        await perform(["--backup", backup, "takeover"], success: "This Mac now owns \(backup)")
+    }
+
+    // MARK: Recovery key and setup requests
+
+    public func holdRecoveryKey(_ key: PendingRecoveryKey) { pendingRecoveryKey = key }
+
+    /// The user confirmed they saved it: forget it.
+    public func confirmRecoveryKey() { pendingRecoveryKey = nil }
+
+    public func requestSetup(_ request: SetupRequest) { setupRequest = request }
+    public func clearSetupRequest() { setupRequest = nil }
+
+    @discardableResult
+    private func perform(_ args: [String], success: String) async -> Message? {
+        guard let runner else { return nil }
         isWorking = true
         message = nil
         defer { isWorking = false }
@@ -121,6 +200,8 @@ public final class StatusStore: ObservableObject {
         } catch {
             message = Message(text: "Can't run bzclient: \(error.localizedDescription)", isError: true)
         }
+        let outcome = message
         await refresh()
+        return outcome
     }
 }

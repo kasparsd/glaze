@@ -21,7 +21,9 @@ export type RecoveryState = 'ready' | 'not_set_up' | 'unsupported' | 'unregister
 
 /** The conditions `status --check` can report (packages/bzengine HEALTH_CONDITIONS). Empty list = healthy. */
 export type HealthCondition =
-  | 'unregistered' | 'recovery' | 'catalog' | 'unverified' | 'stale' | 'pending' | 'rejected' | 'unreadable' | 'drives';
+  | 'unregistered' | 'recovery' | 'catalog' | 'unverified' | 'stale' | 'pending' | 'rejected' | 'unreadable' | 'drives'
+  /** Not emitted by the engine yet; the app already classifies them. */
+  | 'moved' | 'full_disk_access';
 
 export interface HealthItem {
   condition: HealthCondition | (string & {});
@@ -54,7 +56,8 @@ export interface BackupStatus {
 }
 
 export interface StatusReport {
-  v: 1;
+  /** Contract version. The app understands 1; a larger one shows an “Update Glaze” note. */
+  v: number;
   daemon: DaemonInfo;
   backups: BackupStatus[];
 }
@@ -64,7 +67,14 @@ export interface StatusReport {
 export type Overall =
   | { kind: 'backed-up'; lastBackupAt: number | null }
   | { kind: 'backing-up'; filesLeft: number }
+  /** Nothing has completed yet: “First backup in progress”. */
+  | { kind: 'first-backup'; filesLeft: number }
   | { kind: 'paused' }
+  /** A Glaze server backup plus a Backblaze upload: never green. */
+  | { kind: 'backed-up-and-uploaded'; lastBackupAt: number | null; lastUploadAt: number | null }
+  | { kind: 'moved'; backup: string }
+  /** Registered, but setup stopped before any folder was chosen. */
+  | { kind: 'needs-setup-finish'; backup: string }
   /** Every upload is to Backblaze, where restore is unverified: never shown as "backed up". */
   | { kind: 'uploaded-to-backblaze'; lastUploadAt: number | null }
   | { kind: 'needs-full-disk-access' }
@@ -88,25 +98,39 @@ function conditionKind(h: HealthItem): ConditionKind {
     case 'unverified': return 'informational';
     // The engine reports `catalog` only when publication is overdue.
     case 'unregistered': return 'not-set-up';
-    default: return 'problem'; // stale, rejected, unreadable, drives, recovery, and unknown ones
+    default: return 'problem'; // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, unknown
   }
 }
 const isProblem = (h: HealthItem) => conditionKind(h) === 'problem';
-const problemText = (h: HealthItem) =>
-  h.condition === 'recovery' ? 'Recovery key not set up'
-  : h.condition === 'catalog' && !h.detail ? 'Recovery catalog not published'
-  : h.detail ? h.detail : h.condition.replaceAll('_', ' ');
+const isMoved = (h: HealthItem) => h.condition === 'moved';
+const isNoCompletedBackup = (h: HealthItem) =>
+  h.condition === 'stale' && (h.detail ?? '').toLowerCase().includes('no completed backup recorded');
+/** The dedicated condition, or (until the engine emits it) an `unreadable` whose detail says EPERM. */
+const isFullDiskAccess = (h: HealthItem) =>
+  h.condition === 'full_disk_access'
+  || (h.condition === 'unreadable' && /operation not permitted|eperm/i.test(h.detail ?? ''));
+const leadingCount = (d?: string | null) => {
+  const m = (d ?? '').trim().match(/^[\d,.]+/);
+  return m ? Number(m[0].replace(/[^\d]/g, '')) : null;
+};
+const problemText = (h: HealthItem) => {
+  if (h.condition === 'recovery') return 'Recovery key not set up';
+  if (h.condition === 'catalog' && !h.detail) return 'Recovery catalog not published';
+  if (isMoved(h)) return 'This backup belongs to another Mac';
+  if (h.condition === 'full_disk_access') return 'Glaze needs Full Disk Access';
+  if (h.condition === 'unreadable' && !isFullDiskAccess(h)) {
+    const n = leadingCount(h.detail);
+    return n === null ? 'Some files couldn’t be read' : `${plural(n, 'file', 'files')} couldn’t be read`;
+  }
+  return h.detail ? h.detail : h.condition.replaceAll('_', ' ');
+};
 const isRegistered = (b: BackupStatus) => b.registered && !b.health.some((h) => conditionKind(h) === 'not-set-up');
-const problems = (b: BackupStatus) => b.health.filter(isProblem);
-
-/** Files Glaze can't read: macOS needs Full Disk Access granted. */
-function hasPermissionProblem(b: BackupStatus) {
-  return b.health.some((h) => {
-    if (h.condition === 'unreadable') return true;
-    const d = (h.detail ?? '').toLowerCase();
-    return d.includes('permission') || d.includes('operation not permitted');
-  });
-}
+/** “No completed backup recorded” is progress while files wait or a backup runs. */
+const problems = (b: BackupStatus, working = false) =>
+  b.health.filter((h) => isProblem(h) && !(isNoCompletedBackup(h) && (b.pending > 0 || working) && b.last_backup_at === null));
+const hasPermissionProblem = (b: BackupStatus) => b.health.some(isFullDiskAccess);
+const firstBackupInProgress = (b: BackupStatus, working: boolean) =>
+  b.last_backup_at === null && (b.pending > 0 || (working && b.health.some(isNoCompletedBackup)));
 
 export function deriveOverall(report: StatusReport | null, fetchError: string | null = null): Overall {
   if (fetchError) return { kind: 'needs-attention', reason: fetchError };
@@ -114,36 +138,55 @@ export function deriveOverall(report: StatusReport | null, fetchError: string | 
   const active = report.backups.filter(isRegistered);
   if (!active.length) return { kind: 'not-set-up' };
 
+  const unfinished = active.find((b) => b.sources.length === 0);
+  if (unfinished) return { kind: 'needs-setup-finish', backup: unfinished.name };
+  const moved = active.find((b) => b.health.some(isMoved));
+  if (moved) return { kind: 'moved', backup: moved.name };
+
   const d = report.daemon;
   if (d.running === false || d.state === 'stopped') return { kind: 'daemon-stopped' };
   if (d.paused || d.state === 'paused') return { kind: 'paused' };
   if (active.some(hasPermissionProblem)) return { kind: 'needs-full-disk-access' };
 
-  const all = active.flatMap(problems);
+  const working = d.state === 'scanning' || d.state === 'uploading';
+  const all = active.flatMap((b) => problems(b, working));
   if (all.length) {
     const extra = all.length - 1;
     return { kind: 'needs-attention', reason: extra > 0 ? `${problemText(all[0])} (and ${extra} more)` : problemText(all[0]) };
   }
   if (d.last_error) return { kind: 'needs-attention', reason: d.last_error };
 
-  if (d.state === 'scanning' || d.state === 'uploading') {
-    return { kind: 'backing-up', filesLeft: active.reduce((n, b) => n + b.pending, 0) };
-  }
-  // Green only if a glaze-destination backup has uploaded; Backblaze restore is unverified.
+  const pending = active.reduce((n, b) => n + b.pending, 0);
+  if (active.some((b) => firstBackupInProgress(b, working))) return { kind: 'first-backup', filesLeft: pending };
+  if (working) return { kind: 'backing-up', filesLeft: pending };
+
+  const glaze = active.filter((b) => b.destination !== 'backblaze');
   const bb = active.filter((b) => b.destination === 'backblaze');
-  if (bb.length && !active.some((b) => b.destination !== 'backblaze' && b.last_backup_at !== null)) {
-    const at = Math.max(0, ...bb.map((b) => b.last_backup_at ?? 0));
-    return { kind: 'uploaded-to-backblaze', lastUploadAt: at || null };
-  }
-  const last = Math.max(0, ...active.map((b) => b.last_backup_at ?? 0));
-  return { kind: 'backed-up', lastBackupAt: last || null };
+  const latest = (l: BackupStatus[]) => Math.max(0, ...l.map((b) => b.last_backup_at ?? 0)) || null;
+  // A Glaze backup that never completed isn't "backed up", whatever sits beside it.
+  if (glaze.some((b) => b.last_backup_at === null)) return { kind: 'first-backup', filesLeft: pending };
+  // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
+  if (!bb.length) return { kind: 'backed-up', lastBackupAt: latest(glaze) };
+  if (!glaze.length) return { kind: 'uploaded-to-backblaze', lastUploadAt: latest(bb) };
+  return { kind: 'backed-up-and-uploaded', lastBackupAt: latest(glaze), lastUploadAt: latest(bb) };
 }
 
 // ── Wording (Strings.swift) ─────────────────────────────────────────────────
 
 export const backblazeNote = 'Running alongside Backblaze (verification pending)';
 export const backblazeStillProtects = 'Backblaze app still protects this Mac';
-export const fullDiskAccessHint = 'Add Glaze (and bzclient) in Full Disk Access, then click Back Up Now.';
+export const fullDiskAccessHint =
+  'In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn’t listed, click + and choose Glaze from Applications.';
+export const recoveryKeyNotSavedTitle = 'Your recovery key hasn’t been saved yet';
+export const recoveryKeyNotSavedDetail =
+  'Without it you can’t restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you’ve saved it.';
+export const newRecoveryKeyTitle = 'Create a new recovery key?';
+export const newRecoveryKeyDetail =
+  'Your current recovery key will stop working as soon as the new one is created. The new key is shown once, so have somewhere ready to save it.';
+export const newRecoveryKeyExplanation =
+  'Your previous recovery key no longer works. Keep this one somewhere safe, like a password manager.';
+export const menuBarHint = 'Find Glaze in the menu bar, at the top right of your screen.';
+export const updateGlazeNote = 'This Mac’s backup engine is newer than Glaze. Update Glaze to see everything.';
 
 export function count(n: number): string {
   return n.toLocaleString('en-US');
@@ -181,6 +224,10 @@ export const pendingText = (n: number) => (n > 0 ? `${plural(n, 'file', 'files')
 export const headlines: Record<Health, string> = {
   'backed-up': 'Your files are backed up',
   'backing-up': 'Backing up…',
+  'first-backup': 'First backup in progress',
+  'backed-up-and-uploaded': 'Backed up to your server',
+  moved: 'This backup belongs to another Mac',
+  'needs-setup-finish': 'Setup isn’t finished',
   paused: 'Backups are paused',
   'uploaded-to-backblaze': 'Uploaded to Backblaze',
   'needs-full-disk-access': 'Glaze needs Full Disk Access',
@@ -194,7 +241,15 @@ export const headlines: Record<Health, string> = {
 export function detailOf(o: Overall, nowMs: number): string {
   switch (o.kind) {
     case 'backed-up': return lastBackup(o.lastBackupAt, nowMs);
-    case 'backing-up': return o.filesLeft > 0 ? `Backing up — ${filesLeft(o.filesLeft)}` : 'Backing up — looking for changes';
+    // The headline already says “Backing up…”: the subtitle adds the count, not the same words.
+    case 'backing-up': return o.filesLeft > 0 ? filesLeft(o.filesLeft) : 'Looking for changes…';
+    case 'first-backup': return o.filesLeft > 0 ? filesLeft(o.filesLeft) : 'Getting ready…';
+    case 'backed-up-and-uploaded': {
+      const up = o.lastUploadAt === null ? 'Uploaded to Backblaze' : `Uploaded to Backblaze ${relativeTime(o.lastUploadAt, nowMs)}`;
+      return `${lastBackup(o.lastBackupAt, nowMs)} · ${up}`;
+    }
+    case 'moved': return 'Take over this backup to back up this Mac';
+    case 'needs-setup-finish': return 'Choose the folders to back up to start';
     case 'paused': return 'Resume to keep your files protected';
     case 'uploaded-to-backblaze': {
       const when = o.lastUploadAt === null ? 'Nothing uploaded yet' : `Uploaded ${relativeTime(o.lastUploadAt, nowMs)}`;
@@ -211,6 +266,10 @@ export function detailOf(o: Overall, nowMs: number): string {
 export const symbols: Record<Health, string> = {
   'backed-up': 'check-circle',
   'backing-up': 'upload',
+  'first-backup': 'clock',
+  'backed-up-and-uploaded': 'cloud',
+  moved: 'refresh',
+  'needs-setup-finish': 'list',
   paused: 'pause-circle',
   'uploaded-to-backblaze': 'info',
   'needs-full-disk-access': 'shield',
@@ -226,6 +285,10 @@ export type Tone = 'ok' | 'busy' | 'warn' | 'error' | 'muted';
 export const tones: Record<Health, Tone> = {
   'backed-up': 'ok',
   'backing-up': 'busy',
+  'first-backup': 'busy',
+  'backed-up-and-uploaded': 'busy',
+  moved: 'warn',
+  'needs-setup-finish': 'warn',
   paused: 'muted',
   'uploaded-to-backblaze': 'busy',
   'needs-full-disk-access': 'warn',
@@ -244,7 +307,10 @@ export function backupDetailLine(b: BackupStatus, nowMs: number): string {
     .join(' · ');
 }
 
-export const backupProblems = (b: BackupStatus) => problems(b).map(problemText);
+export const backupProblems = (b: BackupStatus, working = false) => problems(b, working).map(problemText);
+
+/** What Back Up Now says when it finishes: never “Backup” for a Backblaze upload. */
+export const backUpNowFinished = (anyBackblaze: boolean) => (anyBackblaze ? 'Upload finished' : 'Backup finished');
 
 // ── Setup wording ───────────────────────────────────────────────────────────
 
@@ -254,6 +320,7 @@ export const serverPlaceholder = 'https://backup.example.com';
 export const recoveryKeyExplanation =
   'Keep this somewhere safe, like a password manager. With your sign-in, it restores your files on a new Mac.';
 export const setupDoneTitle = 'Glaze is backing up in the background.';
+export const setupDoneTitleBackblaze = 'Glaze is uploading in the background.';
 export const setupDoneDetailGlaze =
   'You can close this window. Glaze lives in your menu bar and tells you if anything needs attention.';
 export const setupDoneDetailBackblaze =
@@ -307,7 +374,7 @@ export function looksLikeEmail(text: string): boolean {
 // renders the same sentences as snapshots/<name>.png.
 
 export type ContractFixture = 'backed-up' | 'backing-up' | 'paused' | 'needs-attention' | 'full-disk-access'
-  | 'daemon-stopped' | 'not-set-up' | 'backblaze';
+  | 'daemon-stopped' | 'not-set-up' | 'backblaze' | 'finish-setup' | 'mixed' | 'first-backup' | 'moved';
 
 const HOME = ['/Users/me'];
 const SERVER = 'https://backup.example.com';
@@ -360,6 +427,23 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
       return wrap({ running: false, pid: null, state: 'stopped' }, [backup({ last_backup_at: ago(5 * 3600) })]);
     case 'not-set-up':
       return wrap({ running: false, pid: null, state: 'stopped' }, []);
+    case 'finish-setup':
+      return wrap({ running: false, pid: null, state: 'stopped' }, [backup({ sources: [], files: 0, uploaded: 0 })]);
+    case 'mixed':
+      return wrap({}, [
+        backup({ last_backup_at: ago(300) }),
+        backup({
+          name: 'Backblaze', destination: 'backblaze', recovery: 'unsupported', server: null, files: 98_000, uploaded: 98_000,
+          last_backup_at: ago(1500), health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified' }],
+        }),
+      ]);
+    case 'first-backup':
+      return wrap({ state: 'uploading' }, [backup({
+        uploaded: 75_000, pending: 45_345, last_backup_at: null,
+        health: [{ condition: 'stale', detail: 'no completed backup recorded' }, { condition: 'pending', detail: '45,345 files waiting' }],
+      })]);
+    case 'moved':
+      return wrap({}, [backup({ last_backup_at: ago(9 * 86_400), health: [{ condition: 'moved', detail: 'registered by host ABC123' }] })]);
     case 'backblaze':
       return wrap({}, [backup({
         destination: 'backblaze', recovery: 'unsupported', server: null, files: 98_000, uploaded: 98_000, last_backup_at: ago(1500),

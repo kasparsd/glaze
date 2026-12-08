@@ -1,6 +1,6 @@
 import * as fx from './fixtures';
 import {
-  deriveOverall, fixtureReport, type ContractFixture, type Health, type Overall, type StatusReport,
+  backUpNowFinished, deriveOverall, fixtureReport, type ContractFixture, type Health, type Overall, type StatusReport,
 } from './contract';
 import type {
   Account, ActivityEvent, BackupSource, Computer, EngineState, ExcludeRule, FileNode, Issue,
@@ -10,7 +10,7 @@ import type {
 const { MIN, HOUR, DAY, GB, MB, ago, ahead } = fx;
 
 /**
- * Scenarios are the states a person actually lands in. The first eight are
+ * Scenarios are the states a person actually lands in. The first twelve are
  * the states the macOS app derives today (contract.ts, OverallState.swift);
  * every surface on every platform must answer "am I protected, and what should
  * I do?" in each of them. The last two are design-only (Future).
@@ -24,7 +24,11 @@ export const scenarios = {
   'daemon-stopped': { label: 'Daemon stopped', future: false, blurb: 'The background daemon isn’t running. “Start Glaze Backups” installs the service.' },
   'not-set-up': { label: 'Not set up', future: false, blurb: 'No registered backup yet. “Set Up Glaze…” opens the setup window.' },
   backblaze: { label: 'Backblaze alongside', future: false, blurb: 'Destination backblaze: “Uploaded to Backblaze”, never “backed up”. The Backblaze app still protects this Mac.' },
-  seeding: { label: 'First backup', future: true, blurb: 'Future: day one with hundreds of GB to upload. The app has no ETA or progress yet; it shows “Backing up”.' },
+  mixed: { label: 'Server + Backblaze', future: false, blurb: 'A Glaze server backup and a Backblaze upload side by side: “Backed up to your server · Uploaded to Backblaze”, with a blue (never green) badge.' },
+  'first-backup': { label: 'First backup', future: false, blurb: 'Nothing has completed yet: “First backup in progress” with the files left. “No completed backup recorded” is progress here, not a problem.' },
+  'finish-setup': { label: 'Finish setup', future: false, blurb: 'Registered, but setup stopped before any folder was chosen. The primary action is “Finish setting up Glaze”, which opens setup at the folders step.' },
+  moved: { label: 'Moved to another Mac', future: false, blurb: 'The backup belongs to another Mac. “Take Over Backup…” runs bzclient takeover (the command and the condition are not in the engine yet).' },
+  seeding: { label: 'First backup (ETA)', future: true, blurb: 'Future: the implemented first-backup state plus bytes, an ETA and a progress bar. The app shows only the files left.' },
   offline: { label: 'Offline', future: true, blurb: 'Future: no network. The app has no offline state yet; a failed status read shows “Needs attention”.' },
 } as const;
 
@@ -35,7 +39,7 @@ const busyCpu = () => Array.from({ length: 40 }, () => +(6 + Math.random() * 9).
 
 /** The contract fixture behind a scenario. Future scenarios reuse a nearby real one. */
 const fixtureOf = (id: ScenarioId): ContractFixture =>
-  id === 'seeding' ? 'backing-up' : id === 'offline' ? 'backed-up' : id;
+  id === 'seeding' ? 'first-backup' : id === 'offline' ? 'backed-up' : id;
 
 function engineFor(id: ScenarioId): EngineState {
   const base: EngineState = {
@@ -59,6 +63,13 @@ function engineFor(id: ScenarioId): EngineState {
           current: ['Documents', 'Writing', 'novel — chapter 11.docx'], deduped: 4_210,
         },
       };
+    case 'first-backup':
+      return {
+        ...base, phase: 'uploading', cpu: busyCpu(), lastCompleted: null, pendingChanges: 45_345,
+        run: { filesDone: 0, filesTotal: 45_345, bytesDone: 0, bytesTotal: 45_345 * 1.7 * MB, rate: 9 * MB, current: ['Documents', 'Writing', 'outline.md'], deduped: 0 },
+      };
+    case 'moved':
+      return { ...base, lastCompleted: ago(9 * DAY) };
     case 'needs-attention':
       return { ...base, lastCompleted: ago(2 * DAY), pendingChanges: 45 };
     case 'full-disk-access':
@@ -89,6 +100,8 @@ class MockStore {
   issues = $state<Issue[]>([]);
   /** The line under the menu's buttons: "Backups paused", or a red error. */
   message = $state<{ text: string; isError: boolean } | null>(null);
+  /** A recovery key the user hasn’t confirmed saving. Memory only: shown again from the menu until confirmed. */
+  pendingKey = $state<string | null>(null);
   /** A bzclient command is running (the app's `isWorking`): buttons read "Working…" and are disabled. */
   working = $state(false);
   sources = $state<BackupSource[]>(fx.sources());
@@ -108,6 +121,7 @@ class MockStore {
     this.issues = issuesFor(id);
     this.message = null;
     this.working = false;
+    this.pendingKey = null;
     this.sources = fx.sources();
     if (id === 'needs-attention') {
       const photos = this.sources.find((s) => s.id === 's-photos')!;
@@ -117,6 +131,7 @@ class MockStore {
     this.rules = fx.rules();
     this.settings = fx.settings();
     this.settings.destination = id === 'backblaze' ? 'backblaze' : 'glaze';
+    if (id === 'finish-setup') this.sources.forEach((s) => (s.included = false));
     this.account = fx.account();
     this.activity = fx.activity();
     this.others = fx.otherComputers();
@@ -159,7 +174,20 @@ class MockStore {
   /** The app's `canAct`: Back Up Now and Pause need a backup and a running daemon. */
   get canAct() {
     const k = deriveOverall(this.report).kind;
-    return k !== 'not-set-up' && k !== 'daemon-stopped' && !this.working;
+    return !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(k) && !this.working;
+  }
+
+  get anyBackblaze() {
+    return this.report.backups.some((b) => b.registered && b.destination === 'backblaze');
+  }
+
+  /** A registered backup with no folders: nothing may start a daemon for it. */
+  get incomplete() {
+    return this.report.backups.some((b) => b.registered && b.sources.length === 0);
+  }
+
+  get updateNeeded() {
+    return this.report.v > 1;
   }
 
   get protectedBytes() {
@@ -207,9 +235,28 @@ class MockStore {
   /** `bzclient service install`: (re)starts the background daemon. */
   startService() {
     if (this.working) return;
+    // Never start a daemon for a backup with no folders: the menu routes to finishing setup instead.
+    if (this.incomplete) { this.message = { text: 'Choose the folders to back up first.', isError: false }; return; }
     const d = this.report.daemon;
     d.running = true; d.pid = 4242; d.state = 'idle'; d.paused = false;
     this.message = { text: 'Backups started', isError: false };
+  }
+
+  /** `bzclient --backup N takeover` */
+  takeOver() {
+    const b = this.report.backups[0];
+    b.health = b.health.filter((h) => h.condition !== 'moved');
+    this.message = { text: `This Mac now owns ${b.name}`, isError: false };
+  }
+
+  /** The user confirmed they saved the key. */
+  confirmKey() { this.pendingKey = null; }
+
+  /** Setup finished (or folders changed): the backup now has folders. */
+  foldersSaved(folders: string[]) {
+    const b = this.report.backups[0];
+    b.sources = folders;
+    if (this.report.daemon.state === 'stopped') { const d = this.report.daemon; d.running = true; d.pid = 4242; d.state = 'idle'; }
   }
 
   /** Restore a File…: two macOS panels, then `bzclient restore <path> --to <dest>`. */
@@ -295,7 +342,7 @@ class MockStore {
     if (this.report.daemon.state === 'uploading') this.report.daemon.state = 'idle';
     if (this.working) {
       this.working = false;
-      this.message = { text: 'Backup finished', isError: false };
+      this.message = { text: backUpNowFinished(this.anyBackblaze), isError: false };
     }
   }
 }

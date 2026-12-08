@@ -24,6 +24,7 @@
    */
   import { providePlatform } from '../model/platform';
   import { status } from '../model/status';
+  import { setup, type Purpose } from '../model/setup.svelte';
   import type { PaneId } from '../screens/settings/panes';
   import StatusMenu from '../screens/StatusMenu.svelte';
   import SettingsContent from '../screens/settings/SettingsContent.svelte';
@@ -60,8 +61,8 @@
   }
 
   /** “Set Up Glaze…”: macOS opens its setup window; the other mocks send you to Settings › Account. */
-  function openSetup() {
-    if (platform === 'macos') onsurface?.('setup');
+  function openSetup(mode: Purpose | null = null) {
+    if (platform === 'macos') { setup.openFor(mode); onsurface?.('setup'); }
     else open('account');
   }
 </script>
@@ -74,11 +75,11 @@
   {:else if Desktop && Win}
     {#if surface === 'menubar'}
       <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-        {#snippet popover()}<StatusMenu onsetup={openSetup} />{/snippet}
+        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} />{/snippet}
       </Desktop>
     {:else if surface === 'setup'}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <MacSetupWindow><SetupFlow onclose={() => onsurface?.('menubar')} /></MacSetupWindow>
+        <MacSetupWindow onclose={() => onsurface?.('menubar')}><SetupFlow onclose={() => onsurface?.('menubar')} /></MacSetupWindow>
       </Desktop>
     {:else}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>

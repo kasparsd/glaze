@@ -2,14 +2,23 @@ import Foundation
 
 /// The one-glance answer to "am I protected?".
 public enum OverallState: Equatable {
+    /// Every registered backup is a Glaze server and healthy. The only green state.
     case backedUp(lastBackupAt: Date?)
     case backingUp(filesLeft: Int)
+    /// Nothing has finished uploading yet; the first pass is under way.
+    case firstBackup(filesLeft: Int)
     case paused
     /// Every upload is to Backblaze, where restore is unverified: never show the green state.
     case uploadedToBackblaze(lastUploadAt: Date?)
+    /// A Glaze server backup is healthy, and a Backblaze upload runs alongside. Never green.
+    case backedUpAndUploaded(lastBackupAt: Date?, lastUploadAt: Date?)
     case needsFullDiskAccess
+    /// The backup was registered by another Mac.
+    case movedToAnotherMac(backup: String)
     case needsAttention(String)
     case notSetUp
+    /// Registered, but setup was interrupted before any folder was chosen.
+    case needsSetupFinish(backup: String)
     case daemonStopped
 
     /// - Parameters:
@@ -21,29 +30,41 @@ public enum OverallState: Equatable {
         let active = report.backups.filter(\.isRegistered)
         if active.isEmpty { return .notSetUp }
 
+        // A registered backup with no folders can't back anything up, and a daemon has nothing to run.
+        if let unfinished = active.first(where: \.hasNoSources) { return .needsSetupFinish(backup: unfinished.name) }
+        if let moved = active.first(where: \.isMoved) { return .movedToAnotherMac(backup: moved.name) }
+
         let daemon = report.daemon
         if daemon?.isStopped == true { return .daemonStopped }
         if daemon?.isPaused == true { return .paused }
 
         if active.contains(where: \.hasPermissionProblem) { return .needsFullDiskAccess }
 
-        let problems = active.flatMap(\.problems)
+        let working = daemon?.isWorking == true
+        let problems = active.flatMap { $0.activeProblems(daemonWorking: working) }
         if let first = problems.first {
             let extra = problems.count - 1
             return .needsAttention(extra > 0 ? "\(first.text) (and \(extra) more)" : first.text)
         }
         if let err = daemon?.lastError, !err.isEmpty { return .needsAttention(err) }
 
-        if daemon?.isWorking == true {
-            return .backingUp(filesLeft: active.reduce(0) { $0 + $1.pending })
+        let pending = active.reduce(0) { $0 + $1.pending }
+        let firstBackup = active.contains {
+            $0.lastBackupAt == nil && ($0.pending > 0 || $0.isFirstBackupInProgress(daemonWorking: working))
         }
-        // Green only if a glaze-destination backup has uploaded; Backblaze restore is unverified.
+        if firstBackup { return .firstBackup(filesLeft: pending) }
+        if working { return .backingUp(filesLeft: pending) }
+
+        let glaze = active.filter { !$0.isBackblaze }
         let backblaze = active.filter(\.isBackblaze)
-        if !backblaze.isEmpty && !active.contains(where: { !$0.isBackblaze && $0.lastBackupAt != nil }) {
-            let at = backblaze.compactMap(\.lastBackupAt).max().map { Date(timeIntervalSince1970: $0) }
-            return .uploadedToBackblaze(lastUploadAt: at)
+        func latest(_ list: [BackupStatus]) -> Date? {
+            list.compactMap(\.lastBackupAt).max().map { Date(timeIntervalSince1970: $0) }
         }
-        let last = active.compactMap(\.lastBackupAt).max().map { Date(timeIntervalSince1970: $0) }
-        return .backedUp(lastBackupAt: last)
+        // A Glaze backup that has never completed isn't "backed up", whatever sits beside it.
+        if glaze.contains(where: { $0.lastBackupAt == nil }) { return .firstBackup(filesLeft: pending) }
+        // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
+        if backblaze.isEmpty { return .backedUp(lastBackupAt: latest(glaze)) }
+        if glaze.isEmpty { return .uploadedToBackblaze(lastUploadAt: latest(backblaze)) }
+        return .backedUpAndUploaded(lastBackupAt: latest(glaze), lastUploadAt: latest(backblaze))
     }
 }

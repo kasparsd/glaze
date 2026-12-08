@@ -20,6 +20,11 @@ public struct StatusReport: Codable, Equatable {
         backups = try c.decodeIfPresent([BackupStatus].self, forKey: .backups) ?? []
     }
 
+    /// The highest `v` this build understands. A larger one still decodes (unknown fields are
+    /// ignored), but the app tells the user to update.
+    public static let supportedVersion = 1
+    public var isNewerThanSupported: Bool { (v ?? 1) > Self.supportedVersion }
+
     public static func decode(_ data: Data) throws -> StatusReport {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
@@ -66,25 +71,56 @@ public struct HealthProblem: Codable, Equatable {
         case problem
     }
 
-    /// Every condition in bzengine's HEALTH_CONDITIONS, classified; unknown future ones are problems.
+    /// Every condition in bzengine's HEALTH_CONDITIONS (plus `moved` and `full_disk_access`,
+    /// which the engine will start to emit), classified; unknown future ones are problems.
     public var kind: Kind {
         switch condition {
         case "pending": return .progress
         case "unverified": return .informational
         // The engine reports `catalog` only when publication is overdue.
         case "unregistered": return .notSetUp
-        // stale, rejected, unreadable (Full Disk Access), drives, recovery, and anything unknown.
+        // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, and anything unknown.
         default: return .problem
         }
     }
 
     public var isProblem: Bool { kind == .problem }
 
+    /// The backup was registered by another Mac (`bzclient takeover` moves it here).
+    public var isMoved: Bool { condition == "moved" }
+
+    /// `stale` because nothing has ever completed: expected during the first backup.
+    public var isNoCompletedBackup: Bool {
+        condition == "stale" && (detail ?? "").lowercased().contains("no completed backup recorded")
+    }
+
+    /// Files macOS refuses to let Glaze read: the dedicated condition, or (until the engine emits
+    /// it) an `unreadable` whose detail says EPERM. Other unreadable errors are just unreadable files.
+    public var isFullDiskAccess: Bool {
+        if condition == "full_disk_access" { return true }
+        guard condition == "unreadable" else { return false }
+        let d = (detail ?? "").lowercased()
+        return d.contains("operation not permitted") || d.contains("eperm")
+    }
+
     public var text: String {
         if condition == "recovery" { return "Recovery key not set up" }
         if condition == "catalog", (detail ?? "").isEmpty { return "Recovery catalog not published" }
+        if isMoved { return "This backup belongs to another Mac" }
+        if condition == "full_disk_access" { return "Glaze needs Full Disk Access" }
+        if condition == "unreadable", !isFullDiskAccess {
+            if let n = Self.leadingCount(detail) { return "\(Strings.plural(n, "file", "files")) couldn't be read" }
+            return "Some files couldn't be read"
+        }
         if let d = detail, !d.isEmpty { return d }
         return condition.replacingOccurrences(of: "_", with: " ")
+    }
+
+    /// "1,204 files can't be read" -> 1204.
+    static func leadingCount(_ detail: String?) -> Int? {
+        guard let d = detail?.trimmingCharacters(in: .whitespaces) else { return nil }
+        let digits = d.prefix { $0.isNumber || $0 == "," || $0 == "." }
+        return Int(digits.filter(\.isNumber))
     }
 }
 
@@ -135,13 +171,22 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
     public var isRegistered: Bool { registered != false && !health.contains { $0.kind == .notSetUp } }
     public var isBackblaze: Bool { destination == "backblaze" }
     public var lastBackupDate: Date? { lastBackupAt.map { Date(timeIntervalSince1970: $0) } }
+    /// Registered but never told which folders to back up (setup was interrupted).
+    public var hasNoSources: Bool { sources.isEmpty }
     /// Files Glaze can't read: macOS needs Full Disk Access granted.
-    public var hasPermissionProblem: Bool {
-        health.contains { h in
-            if h.condition == "unreadable" { return true }
-            let d = (h.detail ?? "").lowercased()
-            return d.contains("permission") || d.contains("operation not permitted")
-        }
+    public var hasPermissionProblem: Bool { health.contains(where: \.isFullDiskAccess) }
+    public var isMoved: Bool { health.contains(where: \.isMoved) }
+
+    /// "No completed backup recorded" is progress, not a fault, while files are waiting or a
+    /// backup is running (the engine will stop emitting it; this keeps working either way).
+    public func isFirstBackupInProgress(daemonWorking: Bool) -> Bool {
+        lastBackupAt == nil && (pending > 0 || daemonWorking) && health.contains(where: \.isNoCompletedBackup)
     }
-    public var problems: [HealthProblem] { health.filter(\.isProblem) }
+
+    /// Problems to show. `daemonWorking`: whether the daemon is scanning or uploading right now.
+    public func activeProblems(daemonWorking: Bool) -> [HealthProblem] {
+        let firstBackup = pending > 0 || daemonWorking
+        return health.filter { $0.isProblem && !($0.isNoCompletedBackup && firstBackup && lastBackupAt == nil) }
+    }
+    public var problems: [HealthProblem] { activeProblems(daemonWorking: false) }
 }

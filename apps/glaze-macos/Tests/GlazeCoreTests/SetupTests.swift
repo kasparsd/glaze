@@ -206,28 +206,41 @@ final class SetupFlowTests: XCTestCase {
         c.answer = "secret"; c.submitAnswer()
         XCTAssertNil(c.errorMessage)
         try await waitUntil("totp challenge") { c.step == .challenge("totp") }
+        var held: [PendingRecoveryKey] = []
+        var confirmed = 0
+        c.onRecoveryKeyHeld = { held.append($0) }
+        c.onRecoveryKeyConfirmed = { confirmed += 1 }
         c.answer = "123456"; c.submitAnswer()
-        try await waitUntil("folders") { c.step == .folders }
+        // B2: the key is shown right after registration, before the folders.
+        try await waitUntil("recovery key") { c.step == .recoveryKey }
         XCTAssertEqual(c.recoveryKey, "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
-        XCTAssertEqual(c.folders, ["/tmp/h"])
-
-        c.addFolders(["/tmp/My Docs", "/tmp/h"])
-        XCTAssertEqual(c.folders, ["/tmp/h", "/tmp/My Docs"])
-        c.continueFromFolders()
-        XCTAssertEqual(c.step, .recoveryKey)
+        XCTAssertEqual(held, [PendingRecoveryKey(key: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567", backup: "Test-Mac", origin: .setup)])
+        XCTAssertTrue(c.hasUnsavedRecoveryKey)
 
         // Gate: no progress until the user confirms.
         XCTAssertFalse(c.continueFromRecoveryKey())
         XCTAssertEqual(c.step, .recoveryKey)
-        XCTAssertNil(c.finishTask)
+        XCTAssertEqual(confirmed, 0)
         c.recoveryConfirmed = true
         XCTAssertTrue(c.continueFromRecoveryKey())
+        XCTAssertEqual(confirmed, 1)
+        XCTAssertEqual(c.step, .folders)
+        XCTAssertNil(c.recoveryKey, "the key is dropped once confirmed")
+        XCTAssertTrue(c.recoveryKeySaved)
+        XCTAssertEqual(c.folders, ["/tmp/h"])
+        XCTAssertNil(c.finishTask)
+
+        c.addFolders(["/tmp/My Docs", "/tmp/h"])
+        XCTAssertEqual(c.folders, ["/tmp/h", "/tmp/My Docs"])
+        c.continueFromFolders()
         XCTAssertEqual(c.step, .finishing)
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
         XCTAssertNil(c.errorMessage)
-        XCTAssertNil(c.recoveryKey, "the key is dropped once setup is done")
+        XCTAssertNil(c.recoveryKey)
         XCTAssertFalse(c.isBackblaze)
+        XCTAssertEqual(c.savedFolders, ["/tmp/h", "/tmp/My Docs"])
+        XCTAssertEqual(c.serverDisplayName, "backup.example.com")
 
         let lines = try logLines()
         XCTAssertEqual(lines.first, "--backup Test-Mac signin --server https://backup.example.com --email me@example.com --json")
@@ -250,8 +263,8 @@ final class SetupFlowTests: XCTestCase {
         try await waitUntil("challenge") { c.step == .challenge("password") }
         c.answer = "secret"; c.submitAnswer()
         try await waitUntil("folders") { c.step == .folders }
-        XCTAssertNil(c.recoveryKey)
-        c.continueFromFolders() // no recovery key to show: straight to finishing
+        XCTAssertNil(c.recoveryKey, "Backblaze has no recovery key: registration goes straight to folders")
+        c.continueFromFolders()
         XCTAssertEqual(c.step, .finishing)
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
@@ -312,7 +325,7 @@ final class StartServiceTests: XCTestCase {
         #!/bin/sh
         echo "$*" >> "$FAKE_LOG"
         case "$1" in
-          status) echo '{"v":1,"daemon":{"running":false,"state":"stopped"},"backups":[{"name":"a","registered":true}]}' ;;
+          status) echo '{"v":1,"daemon":{"running":false,"state":"stopped"},"backups":[{"name":"a","registered":true,"sources":["/h"]}]}' ;;
           service) if [ -n "$FAKE_FAIL" ]; then echo "launchctl said no" >&2; exit 1; fi ;;
         esac
         """.write(to: bin, atomically: true, encoding: .utf8)
@@ -333,5 +346,172 @@ final class StartServiceTests: XCTestCase {
         let bad = StatusStore(runner: BZClientRunner(binary: bin, environment: ["FAKE_LOG": log.path, "PATH": path, "FAKE_FAIL": "1"]))
         await bad.startService()
         XCTAssertEqual(bad.message, StatusStore.Message(text: "launchctl said no", isError: true))
+    }
+}
+
+
+@MainActor
+final class SetupSafetyTests: XCTestCase {
+    var dir: URL!
+    var log: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("glaze-safety-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        log = dir.appendingPathComponent("argv.log")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    func runner(_ body: String) throws -> BZClientRunner {
+        let bin = dir.appendingPathComponent("bzclient")
+        try "#!/bin/sh\necho \"$*\" >> \"$FAKE_LOG\"\n\(body)\n".write(to: bin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        return BZClientRunner(binary: bin, environment: ["FAKE_LOG": log.path, "PATH": "/usr/bin:/bin"])
+    }
+    func lines() throws -> [String] { try String(contentsOf: log).split(separator: "\n").map(String.init) }
+
+    func report(sources: [String], running: Bool = false, backup: String = "Mac", destination: String = "glaze") -> StatusReport {
+        StatusReport(daemon: DaemonInfo(running: running, state: running ? "idle" : "stopped"),
+                     backups: [BackupStatus(name: backup, server: "https://backup.example.com", destination: destination, sources: sources)])
+    }
+    let pending = PendingRecoveryKey(key: "AAAA-BBBB-CCCC-DDDD", backup: "Mac", origin: .setup)
+
+    func testCloseKeepsTheKeyInTheStoreAndResumeShowsItAgain() {
+        let store = StatusStore(report: report(sources: []))
+        let c = SetupCoordinator.fixture(step: .recoveryKey, recoveryKey: pending.key)
+        c.onRecoveryKeyHeld = { store.holdRecoveryKey($0) }
+        store.holdRecoveryKey(pending) // what registration did
+        XCTAssertTrue(c.hasUnsavedRecoveryKey)
+        c.reset() // "Close Anyway"
+        XCTAssertNil(c.recoveryKey, "the window forgets it...")
+        XCTAssertEqual(store.pendingRecoveryKey, pending, "...the app doesn't")
+
+        // Reopening (menu: Finish setting up / Show Recovery Key…) shows it before anything else.
+        XCTAssertTrue(c.resume(report: store.report, request: .finishSetup(backup: "Mac"), pending: store.pendingRecoveryKey))
+        XCTAssertEqual(c.step, .recoveryKey)
+        XCTAssertEqual(c.recoveryKey, "AAAA-BBBB-CCCC-DDDD")
+        XCTAssertEqual(c.purpose, .finishSetup(backup: "Mac"))
+        c.onRecoveryKeyConfirmed = { store.confirmRecoveryKey() }
+        c.recoveryConfirmed = true
+        XCTAssertTrue(c.continueFromRecoveryKey())
+        XCTAssertNil(store.pendingRecoveryKey, "confirmed: gone for good")
+        XCTAssertEqual(c.step, .folders, "then on to the folders")
+    }
+
+    func testShowKeyAgainFromTheClosePrompt() {
+        let c = SetupCoordinator.fixture(step: .folders, recoveryKey: "AAAA-BBBB")
+        c.showRecoveryKey()
+        XCTAssertEqual(c.step, .recoveryKey)
+        let none = SetupCoordinator.fixture(step: .folders)
+        none.showRecoveryKey()
+        XCTAssertEqual(none.step, .folders, "no key waiting: nothing to show")
+    }
+
+    func testResumeHalfFinishedSetupOpensFolders() {
+        let c = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h")
+        XCTAssertTrue(c.resume(report: report(sources: []), request: nil, pending: nil))
+        XCTAssertEqual(c.step, .folders)
+        XCTAssertEqual(c.purpose, .finishSetup(backup: "Mac"))
+        XCTAssertEqual(c.folders, [NSHomeDirectory()])
+        XCTAssertEqual(c.serverDisplayName, "backup.example.com")
+        // nothing to resume when set up
+        let ok = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h")
+        XCTAssertFalse(ok.resume(report: report(sources: ["/h"], running: true), request: nil, pending: nil))
+        XCTAssertEqual(ok.step, .destination)
+        // never interrupts a sign-in in progress
+        let mid = SetupCoordinator.fixture(step: .challenge("password"))
+        XCTAssertTrue(mid.resume(report: report(sources: []), request: nil, pending: nil))
+        XCTAssertEqual(mid.step, .challenge("password"))
+    }
+
+    func testFinishSetupRecordsFoldersThenStartsTheService() async throws {
+        let c = SetupCoordinator(runner: try runner(""), backupName: "x", homeFolder: "/h")
+        c.resume(report: report(sources: []), request: .finishSetup(backup: "Mac"), pending: nil)
+        XCTAssertEqual(c.step, .folders)
+        c.addFolders(["/tmp/Photos"])
+        c.continueFromFolders()
+        await c.finishTask?.value
+        XCTAssertEqual(c.step, .done)
+        XCTAssertEqual(try lines(), ["--backup Mac backup --dry-run \(NSHomeDirectory()) /tmp/Photos", "service install"])
+    }
+
+    func testEditFoldersUsesTheExistingCommandAndLeavesTheRunningDaemonAlone() async throws {
+        let c = SetupCoordinator(runner: try runner(""), backupName: "x", homeFolder: "/h")
+        c.resume(report: report(sources: ["/a", "/b"], running: true), request: .editFolders(backup: "Mac"), pending: nil)
+        XCTAssertEqual(c.step, .folders)
+        XCTAssertEqual(c.purpose, .editFolders(backup: "Mac"))
+        XCTAssertEqual(c.folders, ["/a", "/b"])
+        c.removeFolder("/a"); c.addFolders(["/c"])
+        c.continueFromFolders()
+        await c.finishTask?.value
+        XCTAssertEqual(c.step, .done)
+        // The daemon notices recorded-source changes itself: no `service install`.
+        XCTAssertEqual(try lines(), ["--backup Mac backup --dry-run /b /c"])
+    }
+
+    func testNewRecoveryKeyWarnsThenRunsRecoverySetupAndHoldsTheKey() async throws {
+        let output = """
+        echo ''
+        echo 'recovery key (shown once — store it in your password manager or on paper):'
+        echo ''
+        echo '    ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567'
+        echo ''
+        echo 'data key rotated: new versions use the new key; 1 earlier key(s) kept for older versions'
+        """
+        let c = SetupCoordinator(runner: try runner(output), backupName: "x", homeFolder: "/h")
+        var held: [PendingRecoveryKey] = []
+        c.onRecoveryKeyHeld = { held.append($0) }
+        c.resume(report: report(sources: ["/h"], running: true), request: .newRecoveryKey(backup: "Mac"), pending: nil)
+        XCTAssertEqual(c.step, .newKeyIntro, "warn first: the old key stops working")
+        XCTAssertTrue(Strings.newRecoveryKeyDetail.contains("will stop working"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path), "nothing ran yet")
+        c.createNewRecoveryKey()
+        XCTAssertTrue(c.isBusy)
+        await c.keyTask?.value
+        XCTAssertEqual(try lines(), ["--backup Mac recovery setup"])
+        XCTAssertEqual(c.step, .recoveryKey)
+        XCTAssertEqual(c.recoveryKey, "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
+        XCTAssertEqual(held.first?.origin, .rotation)
+        // same confirm flow, then done (not folders)
+        XCTAssertFalse(c.continueFromRecoveryKey())
+        c.recoveryConfirmed = true
+        XCTAssertTrue(c.continueFromRecoveryKey())
+        XCTAssertEqual(c.step, .done)
+    }
+
+    func testNewRecoveryKeyFailureShowsBzclientsError() async throws {
+        let c = SetupCoordinator(runner: try runner("echo 'server said no' >&2; exit 1"), backupName: "x", homeFolder: "/h")
+        c.resume(report: report(sources: ["/h"], running: true), request: .newRecoveryKey(backup: "Mac"), pending: nil)
+        c.createNewRecoveryKey()
+        await c.keyTask?.value
+        XCTAssertEqual(c.step, .newKeyIntro)
+        XCTAssertEqual(c.errorMessage, "server said no")
+        XCTAssertFalse(c.isBusy)
+    }
+
+    func testNewRecoveryKeyUnparsableOutputIsAnErrorThatLeaksNothing() async throws {
+        let c = SetupCoordinator(runner: try runner("echo 'something unexpected'"), backupName: "x", homeFolder: "/h")
+        c.resume(report: report(sources: ["/h"], running: true), request: .newRecoveryKey(backup: "Mac"), pending: nil)
+        c.createNewRecoveryKey()
+        await c.keyTask?.value
+        XCTAssertNil(c.recoveryKey)
+        XCTAssertTrue(c.errorMessage?.contains("couldn't read the new recovery key") == true)
+        XCTAssertFalse(c.errorMessage?.contains("unexpected") == true)
+    }
+
+    func testRecoveryKeyParserIsRobust() {
+        let real = "\nrecovery key (shown once — store it in your password manager or on paper):\n\n    ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567\n\nWith your sign-in, it restores this backup on a new machine (`bzclient recover`).\ndata key rotated: new versions use the new key; 1 earlier key(s) kept for older versions\n"
+        XCTAssertEqual(RecoveryKeyParser.parse(real), "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
+        XCTAssertEqual(RecoveryKeyParser.parse("key:\r\n\tabcd-efgh-ijkl-mnop\r\n"), "abcd-efgh-ijkl-mnop")
+        XCTAssertNil(RecoveryKeyParser.parse("2025-12-08\ndata key rotated: 1 earlier key(s)\n"))
+        XCTAssertNil(RecoveryKeyParser.parse(""))
+        XCTAssertNil(RecoveryKeyParser.parse("error: not signed in"))
+    }
+
+    func testBackblazeDoneSummary() {
+        let c = SetupCoordinator.fixture(step: .done, choice: .backblaze, folders: ["/Users/me"])
+        XCTAssertTrue(c.isBackblaze)
+        XCTAssertEqual(c.serverDisplayName, "Backblaze")
+        XCTAssertFalse(c.recoveryKeySaved)
     }
 }

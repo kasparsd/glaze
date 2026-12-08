@@ -1,17 +1,26 @@
 import SwiftUI
+import AppKit
 import GlazeCore
 
 public struct MenuView: View {
     @ObservedObject var store: StatusStore
     let actions: MenuActions
+    @Environment(\.glazeSnapshotMode) private var snapshot
 
     public init(store: StatusStore, actions: MenuActions) {
         self.store = store
         self.actions = actions
     }
 
-    private var backups: [BackupStatus] { store.report?.backups.filter(\.isRegistered) ?? [] }
+    private var backups: [BackupStatus] { store.registeredBackups }
     private var now: Date { store.now() }
+    private var working: Bool { store.report?.daemon?.isWorking == true }
+    /// Folders and recovery key can be changed once a backup is fully set up.
+    private var canEditBackup: Bool {
+        guard !store.glazeBackups.isEmpty else { return false }
+        if case .needsSetupFinish = store.overall { return false }
+        return true
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -21,12 +30,20 @@ public struct MenuView: View {
             if !backups.isEmpty {
                 Divider().padding(.horizontal, 16)
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(backups) { BackupRow(backup: $0, now: now) }
+                    ForEach(backups) { BackupRow(backup: $0, now: now, daemonWorking: working) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
 
             if let hint = firstRunHint { hint.padding(.horizontal, 16).padding(.bottom, 12) }
+            if store.pendingRecoveryKey != nil {
+                InfoNote(symbol: "key.fill", tint: .orange, text: Strings.recoveryKeyNotSavedTitle)
+                    .padding(.horizontal, 16).padding(.bottom, 12)
+            }
+            if store.updateNeeded {
+                InfoNote(symbol: "arrow.down.circle", tint: .secondary, text: Strings.updateGlazeNote)
+                    .padding(.horizontal, 16).padding(.bottom, 12)
+            }
 
             if let m = store.message {
                 MessageLine(message: m).padding(.horizontal, 16).padding(.bottom, 10)
@@ -41,22 +58,64 @@ public struct MenuView: View {
                 if !store.isPaused {
                     MenuRow(title: "Pause Backups", symbol: "pause.circle", enabled: store.canAct, action: actions.togglePause)
                 }
-                MenuRow(title: "Restore a File…", symbol: "arrow.counterclockwise", action: actions.restoreFile)
+                MenuRow(title: "Restore a File…", symbol: "arrow.counterclockwise",
+                        enabled: !store.glazeBackups.isEmpty, action: actions.restoreFile)
                 MenuRow(title: "Open Logs…", symbol: "doc.text.magnifyingglass", action: actions.openLogs)
+                if store.pendingRecoveryKey != nil || canEditBackup {
+                    Divider().padding(.vertical, 4).padding(.horizontal, 4)
+                    if store.pendingRecoveryKey != nil {
+                        MenuRow(title: "Show Recovery Key…", symbol: "key.fill") { open(.showRecoveryKey) }
+                    }
+                    if canEditBackup {
+                        MenuRow(title: "Choose Folders…", symbol: "folder.badge.gearshape") { chooseFolders() }
+                        MenuRow(title: "New Recovery Key…", symbol: "key") { newRecoveryKey() }
+                    }
+                }
                 Divider().padding(.vertical, 4).padding(.horizontal, 4)
                 MenuRow(title: "Quit Glaze", symbol: "power", shortcut: "⌘Q", key: "q", action: actions.quit)
             }
             .padding(.horizontal, 8).padding(.bottom, 8)
         }
         .frame(width: 330)
+        // ImageRenderer can't draw AppKit-backed views, so snapshots leave the probe out.
+        .background { if !snapshot { WindowVisibility { store.setMenuVisible($0) } } }
+    }
+
+    // MARK: Actions that open the setup window with a purpose
+
+    private func open(_ request: SetupRequest) {
+        store.requestSetup(request)
+        actions.openSetup()
+    }
+
+    private func chooseFolders() {
+        guard let name = BackupChooser.choose(names: store.glazeBackups.map(\.name), title: "Which backup?",
+                                              message: "Choose the backup whose folders you want to change.") else { return }
+        open(.editFolders(backup: name))
+    }
+
+    private func newRecoveryKey() {
+        guard let name = BackupChooser.choose(names: store.glazeBackups.map(\.name), title: "Which backup?",
+                                              message: "Choose the backup to create a new recovery key for.") else { return }
+        open(.newRecoveryKey(backup: name))
+    }
+
+    /// Never start a daemon for a backup with no folders: finish setting it up instead.
+    private func startOrFinish() {
+        if let unfinished = store.incompleteBackup { open(.finishSetup(backup: unfinished.name)) }
+        else { actions.startService() }
     }
 
     @ViewBuilder private var primaryButton: some View {
         if store.overall == .notSetUp {
             PrimaryButton(title: "Set Up Glaze…", symbol: "person.crop.circle.badge.plus", enabled: true, action: actions.openSetup)
+        } else if case .needsSetupFinish(let name) = store.overall {
+            PrimaryButton(title: "Finish setting up Glaze", symbol: "checklist", enabled: true) { open(.finishSetup(backup: name)) }
+        } else if case .movedToAnotherMac(let name) = store.overall {
+            PrimaryButton(title: "Take Over Backup…", symbol: "arrow.left.arrow.right", enabled: store.canAct) { actions.takeOver(name) }
         } else if store.overall == .daemonStopped {
             PrimaryButton(title: store.isWorking ? "Starting…" : "Start Glaze Backups", symbol: "play.fill",
-                          enabled: store.canStartService, action: actions.startService)
+                          enabled: store.canStartService, action: startOrFinish)
         } else if store.overall == .needsFullDiskAccess {
             PrimaryButton(title: "Open Privacy Settings…", symbol: "lock.shield.fill", enabled: true, action: actions.openPrivacySettings)
         } else if store.isPaused {
@@ -119,15 +178,17 @@ struct StatusHeader: View {
             .glazeActivityPulse(isWorking, reduceMotion: reduceMotion)
     }
 
-    private var isWorking: Bool { if case .backingUp = state { return true } else { return false } }
+    private var isWorking: Bool {
+        switch state { case .backingUp, .firstBackup: return true; default: return false }
+    }
 
     /// nil means a neutral (untinted) badge.
     private var tone: Color? {
         switch state {
         case .backedUp: return .green
-        case .uploadedToBackblaze: return .blue
-        case .needsFullDiskAccess, .needsAttention: return .orange
-        case .backingUp: return .accentColor
+        case .uploadedToBackblaze, .backedUpAndUploaded: return .blue
+        case .needsFullDiskAccess, .needsAttention, .movedToAnotherMac, .needsSetupFinish: return .orange
+        case .backingUp, .firstBackup: return .accentColor
         case .paused, .notSetUp, .daemonStopped: return nil
         }
     }
@@ -136,6 +197,7 @@ struct StatusHeader: View {
 struct BackupRow: View {
     let backup: BackupStatus
     let now: Date
+    var daemonWorking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -150,7 +212,7 @@ struct BackupRow: View {
                 Spacer(minLength: 0)
             }
             Text(detailLine).font(.callout).foregroundStyle(.secondary)
-            ForEach(backup.problemTexts, id: \.self) { p in
+            ForEach(backup.problemTexts(daemonWorking: daemonWorking), id: \.self) { p in
                 Label { Text(p).font(.callout) } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
                 }
@@ -182,11 +244,84 @@ struct TightLabel: LabelStyle {
     }
 }
 
+/// A line of status text with a leading symbol (recovery key not saved, update note).
+struct InfoNote: View {
+    let symbol: String
+    let tint: Color
+    let text: String
+    var body: some View {
+        Label { Text(text).font(.callout).foregroundStyle(.secondary) } icon: {
+            Image(systemName: symbol).foregroundStyle(tint).font(.caption)
+        }
+        .labelStyle(TightLabel())
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Reports whether the hosting window is on screen. `MenuBarExtra` keeps its content alive while the
+/// panel is closed, so `onAppear` isn't enough: watch the window itself.
+struct WindowVisibility: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+    func makeNSView(context: Context) -> NSView {
+        let v = Probe()
+        v.coordinator = context.coordinator
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) { context.coordinator.onChange = onChange }
+
+    final class Probe: NSView {
+        weak var coordinator: Coordinator?
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); coordinator?.attach(to: window) }
+    }
+
+    @MainActor final class Coordinator {
+        var onChange: (Bool) -> Void
+        private weak var window: NSWindow?
+        private var tokens: [NSObjectProtocol] = []
+        private var last: Bool?
+        init(onChange: @escaping (Bool) -> Void) { self.onChange = onChange }
+
+        func attach(to window: NSWindow?) {
+            tokens.forEach(NotificationCenter.default.removeObserver)
+            tokens = []
+            self.window = window
+            guard let window else { report(false); return }
+            let nc = NotificationCenter.default
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                         NSWindow.didResignKeyNotification, NSWindow.didMiniaturizeNotification,
+                         NSWindow.didDeminiaturizeNotification] {
+                tokens.append(nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                })
+            }
+            tokens.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report(false) }
+            })
+            evaluate()
+        }
+
+        private func evaluate() {
+            guard let w = window else { return report(false) }
+            report(w.isVisible && w.occlusionState.contains(.visible) && !w.isMiniaturized)
+        }
+
+        private func report(_ visible: Bool) {
+            guard visible != last else { return }
+            last = visible
+            onChange(visible)
+        }
+    }
+}
+
 struct MessageLine: View {
     let message: StatusStore.Message
     var body: some View {
         Label {
-            Text(message.text).font(.callout).lineLimit(3)
+            // A bzclient error can be several lines; show what it says rather than a generic failure.
+            Text(message.text).font(.callout).lineLimit(message.isError ? 8 : 3)
+                .textSelection(.enabled)
         } icon: {
             Image(systemName: message.isError ? "xmark.octagon.fill" : "checkmark.circle")
                 .foregroundStyle(message.isError ? Color.red : Color.green)

@@ -43,7 +43,9 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
   `unregistered`.
 - `last_backup_at`: epoch seconds of the last completed upload, or `null`.
 - `health`: the same conditions as `status --check` (empty = healthy).
-- Unknown fields must be ignored by readers. `v` bumps only on a breaking change.
+- Unknown fields must be ignored by readers. `v` bumps only on a breaking change. The app decodes `v`; if `v > 1` it shows a gentle "Update Glaze" note and keeps working with the fields it knows.
+- Conditions the app classifies today: `pending` (progress), `unverified` (info), `unregistered` (not set up), and everything else a problem, including unknown future ones. `moved` ("This backup belongs to another Mac", action Take Over Backup… = `bzclient --backup N takeover`) and `full_disk_access` are classified ahead of the engine emitting them. `stale` with "no completed backup recorded" is progress ("First backup in progress") while files are pending or a backup is running.
+- Full Disk Access is inferred only from `full_disk_access`, or (until it exists) an `unreadable` whose detail says "Operation not permitted"/EPERM. Other `unreadable` errors show as "N files couldn't be read".
 
 **Daemon state file** `D/daemon.json`: the daemon's half of the above (`pid`, `state`,
 `paused`, `started_at`, `last_error`, `updated_at`), rewritten atomically on change.
@@ -55,7 +57,10 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 |---|---|
 | `bzclient pause` / `bzclient resume` | create/remove `D/paused`; the daemon finishes the batch in flight and then idles |
 | `bzclient backup --all` | run a pass now (the daemon serializes it via the per-backup lock) |
-| `bzclient restore <path> --to <dest>` | restore one file |
+| `bzclient --backup <name> restore <path> --to <dest>` | restore one file. The app names the backup: the one whose `sources` contain the path (longest canonical-prefix match; asks if none or tied). Without `--backup`, bzclient uses `default` |
+| `bzclient --backup <name> recovery setup` | New Recovery Key…: the key is parsed from stdout (the line of dash-separated groups), shown with the same confirm flow; the old key stops working |
+| `bzclient --backup <name> backup --dry-run <folders…>` | records the folders (replacing the old list) without uploading; used by setup and Choose Folders…. A running daemon restarts that backup's watch |
+| `bzclient --backup <name> takeover` | Take Over Backup… (not in bzclient yet) |
 | `bzclient service install` / `uninstall` | LaunchAgent `~/Library/LaunchAgents/net.glaze.bzclient.plist` running `bzclient daemon` |
 
 ## Setup from the app: `signin --json`
@@ -80,13 +85,25 @@ and human text goes to stderr only.
   written to disk by the app.
 - `recovery` is `ready`, `failed` (with `recovery_error`) or `unsupported` (Backblaze).
 
-The app then runs `bzclient --backup <name> backup --dry-run <folders…>` to record the folders
-without uploading, and `bzclient service install` (from the bundled binary) to start the daemon.
+**Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: destination, email, challenges, **recovery key**, folders, finishing, done. The app then runs `bzclient --backup <name> backup --dry-run <folders…>` to record the folders without uploading, and `bzclient service install` (from the bundled binary) to start the daemon.
+
+- The key is held in memory only (never written to disk or logged by the app; "Save as Text…" writes only where the user chooses). "I've saved my recovery key" is required to continue.
+- Closing the window before confirming asks "Your recovery key hasn't been saved yet": Show Key Again, or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu shows "Show Recovery Key…" until it is confirmed.
+- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The window also opens for Choose Folders… (no service restart if the daemon runs) and New Recovery Key… (warns first).
+- The setup window sizes to each step's content; the final screen summarises folders, server, "Recovery key saved ✓" and where to find Glaze in the menu bar.
 
 Paths: the CLI records sources and indexes files under their **canonical** path
 (`realpath`), so the initial scan and the FSEvents-driven daemon agree, for example on
 `/var` vs `/private/var`. `restore <path>` canonicalizes its argument the same way, and
 falls back to the absolute path when the file no longer exists.
+
+## Honesty rule for mixed setups
+
+Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and the Backblaze setup finish says "Glaze is uploading in the background" with an info glyph. A Glaze backup that has never completed is "First backup in progress", never green.
+
+## Polling
+
+`status --all --json` runs every 5 s while the menu panel or the setup window is on screen, every 60 s otherwise, and once immediately when the menu opens (the panel's window visibility is observed; `MenuBarExtra` keeps its content alive while closed).
 
 ## Backblaze as the destination: the safety rule
 
@@ -124,7 +141,7 @@ The app follows the current macOS design language (Liquid Glass, macOS 26) using
 
 **How snapshots are rendered**
 
-`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png` (light, plus `-dark` for `backed-up` and `setup-destination`) with `ImageRenderer`. SwiftUI glass does render there, with two caveats:
+`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png` (light, plus `-dark` for `backed-up` and `setup-destination`; `setup-close-prompt` is the real `NSAlert` drawn by AppKit) with `ImageRenderer`. SwiftUI glass does render there, with two caveats:
 
 - Glass is composited by the window server. `ImageRenderer` draws it as empty until the process has shown a window, so the tool keeps a tiny transparent window up for the run, and it must run outside a sandbox.
 - AppKit-backed controls (buttons, text fields, checkboxes) don't render, so `glazeSnapshotMode` swaps in drawn look-alikes. The menu panel and setup window chrome are drawn around the views over a wallpaper-like backdrop, to show translucency.

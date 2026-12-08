@@ -16,20 +16,24 @@
    * are not in the app: they are Future and live in the Settings mock only.
    */
   import { Icon } from '../ui';
+  import type { Purpose } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
   import { status } from '../model/status';
   import { menuLabels, thisComputer, usePlatform } from '../model/platform';
   import {
-    backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint,
+    backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
   } from '../model/contract';
 
-  let { onsetup, onprivacy }: { onsetup?: () => void; onprivacy?: () => void } = $props();
+  let { onsetup, onprivacy }: { onsetup?: (mode?: Purpose) => void; onprivacy?: () => void } = $props();
 
   const p = usePlatform();
   const L = menuLabels(p);
   const s = $derived(status(p));
   const kind = $derived(s.health);
   const backups = $derived(store.report.backups.filter((b) => b.registered));
+  const working = $derived(store.report.daemon.state === 'scanning' || store.report.daemon.state === 'uploading');
+  /** Folders and the recovery key can be changed once a backup is fully set up (Glaze destination only). */
+  const canEdit = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze') && kind !== 'needs-setup-finish' && kind !== 'not-set-up');
   const nowMs = $derived(store.now.getTime());
   const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
   const quitKey = p === 'macos' ? '⌘Q' : p === 'linux' ? 'Ctrl+Q' : '';
@@ -60,7 +64,7 @@
             {#if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
           </div>
           <span class="line">{backupDetailLine(b, nowMs)}</span>
-          {#each backupProblems(b) as t (t)}
+          {#each backupProblems(b, working) as t (t)}
             <span class="note"><Icon name="alert-triangle" size={11} class="warn" />{t}</span>
           {/each}
           {#if b.destination === 'backblaze'}
@@ -73,6 +77,9 @@
 
   {#if kind === 'needs-full-disk-access'}<p class="hint">{fullDiskAccessHint}</p>{/if}
 
+  {#if store.pendingKey}<p class="hint warnline"><Icon name="key" size={11} class="warn" />{recoveryKeyNotSavedTitle}</p>{/if}
+  {#if store.updateNeeded}<p class="hint"><Icon name="download" size={11} />{updateGlazeNote}</p>{/if}
+
   {#if store.message}
     <p class="msg" class:err={store.message.isError}>
       <Icon name={store.message.isError ? 'x-circle' : 'check-circle'} size={13} />{store.message.text}
@@ -83,8 +90,12 @@
   <div class="actions">
     {#if kind === 'not-set-up'}
       <button class="primary" onclick={() => onsetup?.()}><Icon name="user-plus" size={15} />{L.setUp}</button>
+    {:else if kind === 'needs-setup-finish'}
+      <button class="primary" onclick={() => onsetup?.('finish')}><Icon name="list" size={15} />{L.finishSetup}</button>
+    {:else if kind === 'moved'}
+      <button class="primary" onclick={() => store.takeOver()}><Icon name="refresh" size={15} />{L.takeOver}</button>
     {:else if kind === 'daemon-stopped'}
-      <button class="primary" disabled={store.working} onclick={() => store.startService()}><Icon name="play" size={13} fill />{L.start}</button>
+      <button class="primary" disabled={store.working} onclick={() => (store.incomplete ? onsetup?.('finish') : store.startService())}><Icon name="play" size={13} fill />{L.start}</button>
     {:else if kind === 'needs-full-disk-access'}
       <button class="primary" onclick={privacy}><Icon name="shield" size={15} />{L.openPrivacy}</button>
     {:else if store.isPaused}
@@ -99,8 +110,16 @@
     {#if !store.isPaused}
       <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
     {/if}
-    <button class="row" onclick={() => store.restoreFile()}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
+    <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => store.restoreFile()}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
     <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
+    {#if store.pendingKey || canEdit}
+      <hr />
+      {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
+      {#if canEdit}
+        <button class="row" onclick={() => onsetup?.('edit-folders')}><Icon name="folder" size={15} />{L.chooseFolders}</button>
+        <button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.newKey}</button>
+      {/if}
+    {/if}
     <hr />
     <button class="row"><Icon name="power" size={15} />{L.quit}{#if quitKey}<kbd>{quitKey}</kbd>{/if}</button>
   </div>
@@ -127,6 +146,8 @@
   .note.quiet { color: var(--text-2); }
 
   .hint { margin: 0; padding: 0 16px 12px; font-size: 11.5px; color: var(--text-2); }
+  .warnline { display: flex; gap: 5px; align-items: baseline; }
+  .warnline :global(.warn) { color: var(--warn); }
   .msg { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 0 16px 10px; font-size: 11.5px; }
   .msg :global(.g-icon) { color: var(--ok); margin-top: 1px; }
   .msg.err :global(.g-icon) { color: var(--error); }

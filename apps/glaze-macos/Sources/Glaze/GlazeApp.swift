@@ -63,7 +63,10 @@ struct MenuBarLabel: View {
             .accessibilityLabel(store.overall.accessibilityLabel)
             .task {
                 await store.refresh()
-                if store.overall == .notSetUp {
+                // Nothing set up, or setup was interrupted: open the setup window.
+                var open = store.overall == .notSetUp
+                if case .needsSetupFinish = store.overall { open = true }
+                if open {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "setup")
                 }
@@ -76,6 +79,7 @@ struct SetupWindow: View {
     @StateObject private var setup: SetupCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var show = false
+    @State private var closeGuard = CloseGuard()
 
     init(store: StatusStore) {
         self.store = store
@@ -84,14 +88,100 @@ struct SetupWindow: View {
 
     var body: some View {
         SetupView(setup: setup, onClose: { dismiss() })
-            .onDisappear { setup.reset() }
-            .background(WindowReveal(show: $show))
-            .task {
-                // SwiftUI opens this window at launch. It stays invisible until we know whether
-                // there is anything to set up; if not, it closes without ever showing.
-                await store.refresh()
-                if store.overall == .notSetUp || setup.step != .destination { show = true } else { dismiss() }
+            .onDisappear {
+                setup.reset()
+                store.setSetupVisible(false)
             }
+            .background(WindowReveal(show: $show))
+            .background(WindowCloseGuard(guard: closeGuard))
+            .task {
+                closeGuard.configure(store: store, setup: setup)
+                // SwiftUI opens this window at launch. It stays invisible until we know whether
+                // there is anything to do; if not, it closes without ever showing.
+                await store.refresh()
+                let hadRequest = store.setupRequest != nil
+                let resumed = applyResume()
+                if store.overall == .notSetUp || resumed || hadRequest || setup.step != .destination {
+                    show = true
+                } else {
+                    dismiss()
+                }
+            }
+            // The menu asked for something while this window is already open.
+            .onChange(of: store.setupRequest) { request in
+                guard request != nil else { return }
+                applyResume()
+                show = true
+            }
+            .onChange(of: show) { visible in store.setSetupVisible(visible) }
+    }
+
+    /// Resume an unconfirmed key, a half-finished setup, or what the menu asked for.
+    @discardableResult
+    private func applyResume() -> Bool {
+        let request = store.setupRequest
+        store.clearSetupRequest()
+        return setup.resume(report: store.report, request: request, pending: store.pendingRecoveryKey)
+    }
+}
+
+/// Decides whether the setup window may close. A recovery key nobody confirmed saving is the one
+/// thing that can't be recovered later, so closing then asks first.
+@MainActor final class CloseGuard {
+    private weak var store: StatusStore?
+    private weak var setup: SetupCoordinator?
+    func configure(store: StatusStore, setup: SetupCoordinator) { self.store = store; self.setup = setup }
+
+    func mayClose() -> Bool {
+        guard let store, store.pendingRecoveryKey != nil else { return true }
+        if RecoveryKeyPrompt.userWantsToSeeKeyAgain() {
+            setup?.showRecoveryKey()
+            return false
+        }
+        return true // the key stays in memory: Show Recovery Key… in the menu
+    }
+}
+
+/// Intercepts the window's close (red button, ⌘W) without taking over its delegate: the original
+/// delegate keeps receiving everything.
+struct WindowCloseGuard: NSViewRepresentable {
+    let `guard`: CloseGuard
+
+    func makeNSView(context: Context) -> NSView {
+        let v = Probe()
+        v.guardObject = self.guard
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {}
+
+    final class Probe: NSView {
+        var guardObject: CloseGuard?
+        private var proxy: Proxy?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, proxy == nil, let guardObject else { return }
+            let p = Proxy(original: window.delegate, guard: guardObject)
+            proxy = p
+            window.delegate = p
+        }
+    }
+
+    final class Proxy: NSObject, NSWindowDelegate {
+        weak var original: NSWindowDelegate?
+        let closeGuard: CloseGuard
+        init(original: NSWindowDelegate?, guard g: CloseGuard) { self.original = original; closeGuard = g }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            let allowed = MainActor.assumeIsolated { closeGuard.mayClose() }
+            return allowed && (original?.windowShouldClose?(sender) ?? true)
+        }
+        override func responds(to aSelector: Selector!) -> Bool {
+            super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false)
+        }
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if let original, original.responds(to: aSelector) { return original }
+            return super.forwardingTarget(for: aSelector)
+        }
     }
 }
 

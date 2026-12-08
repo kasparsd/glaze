@@ -64,12 +64,13 @@ struct DrawnButtonLook<Label: View>: View {
     var enabled = true
     @ViewBuilder var label: Label
     var body: some View {
+        // A disabled look-alike drops its tint: glass ignores `opacity`, so dimming alone wouldn't show.
+        let tinted = prominent && enabled
         label
             .font(.body.weight(prominent ? .medium : .regular))
-            .foregroundStyle(prominent && Self.glass ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .foregroundStyle(tinted && Self.glass ? AnyShapeStyle(.white) : AnyShapeStyle(.primary.opacity(enabled ? 1 : 0.4)))
             .padding(.horizontal, 18).padding(.vertical, 8)
-            .glazeSurface(in: Capsule(), tint: prominent ? .accentColor : nil)
-            .opacity(enabled ? 1 : 0.4)
+            .glazeSurface(in: Capsule(), tint: tinted ? .accentColor : nil)
     }
     private static var glass: Bool { if #available(macOS 26, *) { return true } else { return false } }
 }

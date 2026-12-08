@@ -2,7 +2,7 @@
   /**
    * First-run setup, one step per screen. Mirrors the implemented flow
    * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift): destination, email, password,
-   * code, folders, recovery key, finishing, done. Wording is Strings.swift via contract.ts.
+   * code, recovery key (right after sign-in), folders, finishing, done; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
    * macOS shows it in its own window (shells/macos/MacSetupWindow). Windows, Linux and the
    * iOS companion embed the same flow (design only: no native app yet).
@@ -12,8 +12,9 @@
   import { store } from '../model/store.svelte';
   import { folderLabel, terms, usePlatform } from '../model/platform';
   import {
-    backblazeChoiceTitle, challengePrompt, glazeChoiceTitle, recoveryKeyExplanation, recoveryKeyRows,
-    serverPlaceholder, setupDoneDetailBackblaze, setupDoneDetailGlaze, setupDoneTitle,
+    backblazeChoiceTitle, challengePrompt, glazeChoiceTitle, menuBarHint, newRecoveryKeyDetail, newRecoveryKeyExplanation,
+    newRecoveryKeyTitle, recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
+    setupDoneDetailGlaze, setupDoneTitle, setupDoneTitleBackblaze,
   } from '../model/contract';
 
   let { viewer = false, onclose }: { viewer?: boolean; onclose?: () => void } = $props();
@@ -24,6 +25,7 @@
 
   // The iOS viewer has no folders, recovery key or finishing: it ends after sign-in.
   const step = $derived<SetupStepId>(viewer && ['folders', 'recovery-key', 'finishing'].includes(setup.step) ? 'done' : setup.step);
+  const rotating = $derived(setup.purpose === 'new-key');
 
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
@@ -31,12 +33,22 @@
       case 'email': return { icon: 'user', title: 'Sign in', sub: 'Enter the email address of your account.' };
       case 'password': return { icon: 'lock', title: 'Your password', sub: 'Enter the password for your account.' };
       case 'code': return { icon: 'shield-check', title: 'Verification code', sub: challengePrompt(setup.codeType) };
-      case 'folders': return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Choose the folders to protect. Your whole home folder is a good start.' };
-      case 'recovery-key': return { icon: 'key', title: 'Your recovery key', sub: os(recoveryKeyExplanation) };
+      case 'folders':
+        if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: 'Glaze backs up these folders. Changes apply to your next backup.' };
+        if (setup.purpose === 'finish') return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
+        return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Choose the folders to protect. Your whole home folder is a good start.' };
+      case 'recovery-key': return rotating
+        ? { icon: 'key', title: 'Your new recovery key', sub: os(newRecoveryKeyExplanation) }
+        : { icon: 'key', title: 'Your recovery key', sub: os(recoveryKeyExplanation) };
+      case 'new-key-intro': return { icon: 'key', title: newRecoveryKeyTitle, sub: newRecoveryKeyDetail };
       case 'finishing': return { icon: 'refresh', title: 'Almost there', sub: 'Getting everything ready.' };
-      case 'done': return viewer
-        ? { icon: 'check-circle', title: "You're signed in.", sub: 'Your computers appear in the Computers tab.' }
-        : { icon: 'check-circle', title: setupDoneTitle, sub: os(setup.isBackblaze ? setupDoneDetailBackblaze : setupDoneDetailGlaze) };
+      case 'done':
+        if (viewer) return { icon: 'check-circle', title: "You're signed in.", sub: 'Your computers appear in the Computers tab.' };
+        if (setup.purpose === 'edit-folders') return { icon: 'check-circle', title: 'Folders updated', sub: 'Glaze will back up the new folders in the background.' };
+        if (setup.purpose === 'new-key') return { icon: 'check-circle', title: 'Recovery key saved', sub: 'Your previous recovery key no longer works. Keep this one somewhere safe.' };
+        return setup.isBackblaze
+          ? { icon: 'info', title: setupDoneTitleBackblaze, sub: os(setupDoneDetailBackblaze) }
+          : { icon: 'check-circle', title: setupDoneTitle, sub: os(setupDoneDetailGlaze) };
     }
   });
 
@@ -46,8 +58,11 @@
     copied = true;
   }
 
+  let saved = $state(false);
+  function saveText() { saved = true; /* the app opens a save panel; the mock can only say so */ }
+
   function done() {
-    store.completeSetup(setup.isBackblaze ? 'backblaze' : 'glaze');
+    if (setup.purpose === 'setup') store.completeSetup(setup.isBackblaze ? 'backblaze' : 'glaze');
     setup.reset();
     onclose?.();
   }
@@ -57,7 +72,7 @@
 
 <div class="setup">
   <header>
-    <Icon name={info.icon} size={34} class={step === 'done' ? 'done' : ''} />
+    <Icon name={info.icon} size={34} class={step === 'done' ? (setup.isBackblaze ? 'info' : 'done') : ''} />
     <div>
       <h2>{info.title}</h2>
       <p>{info.sub}</p>
@@ -103,11 +118,27 @@
           <div>{#each row as g (g)}<span>{g}</span>{/each}</div>
         {/each}
       </div>
-      <button class="btn center" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+      <div class="center row2">
+        <button class="btn" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+        <button class="btn" onclick={saveText}>{saved ? 'Saved' : 'Save as Text…'}</button>
+      </div>
       <label class="confirm">
         <Checkbox checked={setup.recoveryConfirmed} onchange={(v) => (setup.recoveryConfirmed = v)} label="I've saved my recovery key" />
         I've saved my recovery key
       </label>
+    {:else if step === 'new-key-intro'}
+      {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />Creating your new recovery key…</p>{/if}
+    {:else if step === 'done' && !viewer}
+      <ul class="summary">
+        {#if setup.purpose !== 'new-key'}
+          <li><Icon name="folder" size={16} /><div><strong>{setup.isBackblaze ? 'Uploading' : 'Backing up'}</strong><span>{setup.folders.map((f) => folderLabel(p, f)).join(' · ')}</span></div></li>
+          <li><Icon name="hard-drive" size={16} /><div><strong>{setup.isBackblaze ? 'Destination' : 'Server'}</strong><span>{setup.isBackblaze ? 'Backblaze' : 'backup.example.com'}</span></div></li>
+        {/if}
+        {#if !setup.isBackblaze && setup.purpose !== 'edit-folders'}
+          <li><Icon name="check-circle" size={16} class="ok" /><div><strong>Recovery key saved ✓</strong></div></li>
+        {/if}
+        <li><Icon name="monitor" size={16} /><div><strong>In the menu bar</strong><span>{os(menuBarHint)}</span></div></li>
+      </ul>
     {:else if step === 'finishing'}
       {#if !setup.error}<p class="busy"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>{/if}
     {/if}
@@ -128,8 +159,11 @@
       <button class="btn" onclick={() => setup.back()}>Back</button>
       <button class="btn primary" disabled={!setup.canSubmitAnswer} onclick={() => setup.submitAnswer(viewer)}>Continue</button>
     {:else if step === 'folders'}
-      <span></span>
-      <button class="btn primary" disabled={!setup.folders.length} onclick={() => setup.continueFromFolders()}>Continue</button>
+      {#if setup.purpose === 'edit-folders'}<button class="btn" onclick={done}>Cancel</button>{:else}<span></span>{/if}
+      <button class="btn primary" disabled={!setup.folders.length} onclick={() => setup.continueFromFolders()}>{setup.purpose === 'edit-folders' ? 'Save' : 'Continue'}</button>
+    {:else if step === 'new-key-intro'}
+      <button class="btn" disabled={setup.busy} onclick={done}>Cancel</button>
+      <button class="btn primary" disabled={setup.busy} onclick={() => setup.createNewKey()}>Create New Key</button>
     {:else if step === 'recovery-key'}
       <span></span>
       <button class="btn primary" disabled={!setup.canContinueRecovery} onclick={() => setup.continueFromRecoveryKey()}>Continue</button>
@@ -143,7 +177,7 @@
 </div>
 
 <style>
-  .setup { display: flex; flex-direction: column; height: 100%; padding: 28px; background: var(--bg-window); }
+  .setup { display: flex; flex-direction: column; min-height: 100%; padding: 28px; background: var(--bg-window); }
   header { display: flex; align-items: flex-start; gap: 14px; }
   header > :global(.g-icon) { width: 40px; color: var(--accent); }
   header > :global(.g-icon.done) { color: var(--ok); }
@@ -176,6 +210,14 @@
   .key div { display: flex; gap: 14px; }
   .key span { font: 600 22px ui-monospace, "SF Mono", Menlo, monospace; }
   .center { align-self: center; }
+  .row2 { display: flex; gap: 10px; }
+  .summary { list-style: none; margin: 0; padding: 0; border-radius: 12px; background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }
+  .summary li { display: flex; gap: 12px; align-items: baseline; padding: 9px 12px; font-size: 13px; }
+  .summary li + li { border-top: 1px solid var(--separator); }
+  .summary li > :global(.g-icon) { color: var(--text-2); flex: none; transform: translateY(2px); }
+  .summary li > :global(.g-icon.ok) { color: var(--ok); }
+  .summary div { display: flex; flex-direction: column; gap: 2px; }
+  .summary span { color: var(--text-2); font-size: 12px; }
   .confirm { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 6px; }
 
   .err { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px; font-size: 12px; }
@@ -188,7 +230,7 @@
   .btn.primary { background: var(--accent); color: var(--accent-text); font-weight: 500; }
   .btn:disabled { opacity: .4; pointer-events: none; }
   .content > .btn { align-self: flex-start; }
-  .content > .btn.center { align-self: center; }
+  .content > .center { align-self: center; }
 
   /* macOS 26: glass disc behind the step symbol, glass choice cards, capsule buttons, concentric corners.
      SetupView.swift: stepBadge, ChoiceRow, SetupButton. */
@@ -197,6 +239,7 @@
     background: color-mix(in srgb, var(--accent) 90%, transparent); box-shadow: var(--glass-edge), 0 2px 8px rgba(0,0,0,.15);
   }
   :global(.p-macos) header > :global(.g-icon.done) { background: color-mix(in srgb, var(--ok) 90%, transparent); }
+  header > :global(.g-icon.info) { color: var(--accent); }
   :global(.p-macos) h2 { font-size: 22px; }
   :global(.p-macos) header p { font-size: 13px; }
   :global(.p-macos) .choices { gap: 10px; }

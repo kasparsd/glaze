@@ -9,10 +9,10 @@
   // The other platforms keep the mono logo with a small badge (design only).
   let { status, size = 16, symbol = false }: { status: Status; size?: number; symbol?: boolean } = $props();
   const badge = $derived(
-    status.health === 'needs-attention' || status.health === 'needs-full-disk-access' ? 'alert'
+    status.health === 'needs-attention' || status.health === 'needs-full-disk-access' || status.health === 'moved' || status.health === 'needs-setup-finish' ? 'alert'
       : status.health === 'paused' ? 'pause'
       : status.health === 'offline' || status.health === 'not-set-up' || status.health === 'daemon-stopped' ? 'off'
-      : status.health === 'backing-up' || status.health === 'seeding' ? 'busy' : null,
+      : status.health === 'backing-up' || status.health === 'first-backup' || status.health === 'seeding' ? 'busy' : null,
   );
 </script>
 

@@ -1,3 +1,4 @@
+import { store } from './store.svelte';
 import {
   badPasswordMessage, badServerMessage, exampleRecoveryKey, looksLikeEmail, validateServerURL,
 } from './contract';
@@ -5,14 +6,16 @@ import {
 /**
  * The implemented setup flow (apps/glaze-macos/Sources/GlazeCore/SetupCoordinator.swift):
  *
- *   destination → email → password → code → folders → recovery key → finishing → done
+ *   destination → email → password → code → recovery key → folders → finishing → done
  *
  * Sign-in is `bzclient signin --json`: the password and the code are two `challenge`
  * events, and `registered` arrives after the last one. The recovery key step exists only
  * for a Glaze server (Backblaze reports `recovery: unsupported`). Nothing here is a real
  * network call; timers stand in for the CLI.
  */
-export type SetupStepId = 'destination' | 'email' | 'password' | 'code' | 'folders' | 'recovery-key' | 'finishing' | 'done';
+export type SetupStepId = 'destination' | 'email' | 'password' | 'code' | 'recovery-key' | 'folders' | 'finishing' | 'done' | 'new-key-intro';
+/** Why the window is open: the full setup, resuming a half-finished one, changing folders, or a new recovery key. */
+export type Purpose = 'setup' | 'finish' | 'edit-folders' | 'new-key';
 export type Choice = 'glaze' | 'backblaze';
 
 /** The steps in order, with their gallery labels. */
@@ -21,8 +24,8 @@ export const setupSteps: { id: SetupStepId; label: string }[] = [
   { id: 'email', label: 'Email' },
   { id: 'password', label: 'Password' },
   { id: 'code', label: 'Verification code' },
+  { id: 'recovery-key', label: 'Recovery key (right after sign-in)' },
   { id: 'folders', label: 'Folders' },
-  { id: 'recovery-key', label: 'Recovery key' },
   { id: 'finishing', label: 'Finishing' },
   { id: 'done', label: 'Done' },
 ];
@@ -34,12 +37,19 @@ export const setupJumps = [
   ...setupSteps.slice(3, 7),
   { id: 'done', label: 'Done' },
   { id: 'done-backblaze', label: 'Done (Backblaze)' },
+  { id: 'finish-folders', label: 'Finish setup (resume at folders)' },
+  { id: 'edit-folders', label: 'Choose Folders…' },
+  { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
+  { id: 'new-key', label: 'New Recovery Key (shown)' },
 ];
 
 export const FOLDER_SUGGESTIONS = ['~/Documents', '/Volumes/Photos SSD', '~/Pictures', '/Volumes/Scratch'];
 
 class SetupStore {
   step = $state<SetupStepId>('destination');
+  purpose = $state<Purpose>('setup');
+  /** The close-without-saving prompt is up (the app shows an alert). */
+  closePrompt = $state(false);
   choice = $state<Choice>('glaze');
   serverURL = $state('');
   email = $state('');
@@ -68,6 +78,7 @@ class SetupStore {
   get canSubmitEmail() { return looksLikeEmail(this.email) && !this.busy; }
   get canSubmitAnswer() { return this.answer.length > 0 && !this.busy; }
   get canContinueRecovery() { return this.recoveryConfirmed; }
+  get unsavedKey() { return store.pendingKey !== null; }
 
   continueFromDestination() {
     if (!this.canContinueDestination) { this.error = badServerMessage; return; }
@@ -110,7 +121,10 @@ class SetupStore {
   private registered(viewer: boolean) {
     this.recoveryConfirmed = false;
     if (viewer) { this.step = 'done'; return; }
-    this.step = 'folders';
+    // The key exists now: show it now, before anything else can lose it (Glaze server only).
+    if (this.isBackblaze) { this.step = 'folders'; return; }
+    store.pendingKey = this.recoveryKey;
+    this.step = 'recovery-key';
   }
 
   addFolder() {
@@ -125,13 +139,52 @@ class SetupStore {
   continueFromFolders() {
     if (!this.folders.length) { this.error = 'Choose at least one folder to back up.'; return; }
     this.error = null;
-    if (this.isBackblaze) this.beginFinishing();
-    else this.step = 'recovery-key';
+    this.beginFinishing();
   }
 
   continueFromRecoveryKey() {
     if (!this.canContinueRecovery) return;
-    this.beginFinishing();
+    store.confirmKey();
+    this.step = this.purpose === 'new-key' ? 'done' : 'folders';
+  }
+
+  /** “Create New Key”: the old key stops working, the new one is shown once. */
+  createNewKey() {
+    this.busy = true;
+    this.later(900, () => {
+      this.busy = false;
+      this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789';
+      this.recoveryConfirmed = false;
+      store.pendingKey = this.recoveryKey;
+      this.step = 'recovery-key';
+    });
+  }
+
+  /** The window's close button: asks first while a key is unconfirmed. Returns true if it may close. */
+  requestClose(): boolean {
+    if (this.unsavedKey) { this.closePrompt = true; return false; }
+    return true;
+  }
+  showKeyAgain() { this.closePrompt = false; if (store.pendingKey) this.step = 'recovery-key'; }
+  closeAnyway() { this.closePrompt = false; this.step = 'destination'; this.purpose = 'setup'; }
+
+  /** The menu asked for something: resume an unconfirmed key first, then the request. */
+  openFor(mode: Purpose | null) {
+    this.clear(); this.busy = false; this.error = null; this.closePrompt = false; this.recoveryConfirmed = false;
+    this.choice = store.report.backups[0]?.destination === 'backblaze' ? 'backblaze' : 'glaze';
+    if (store.pendingKey) {
+      this.recoveryKey = store.pendingKey;
+      this.purpose = mode === 'new-key' ? 'new-key' : 'finish';
+      this.step = 'recovery-key';
+      return;
+    }
+    const known = store.report.backups[0]?.sources ?? [];
+    this.folders = known.length ? known : ['~'];
+    this.purpose = mode ?? 'setup';
+    if (mode === 'finish') this.step = 'folders';
+    else if (mode === 'edit-folders') this.step = 'folders';
+    else if (mode === 'new-key') this.step = 'new-key-intro';
+    else this.step = 'destination';
   }
 
   /** `backup --dry-run <folders>` records the folders; then `service install` starts the daemon. */
@@ -140,12 +193,13 @@ class SetupStore {
     this.error = null;
     this.finishStatus = 'Looking through your folders…';
     this.later(1100, () => { this.finishStatus = 'Starting background backups…'; });
-    this.later(2200, () => { this.finishStatus = ''; this.step = 'done'; });
+    this.later(2200, () => { this.finishStatus = ''; store.foldersSaved(this.folders); this.step = 'done'; });
   }
 
   reset() {
     this.clear();
     this.step = 'destination';
+    this.purpose = 'setup'; this.closePrompt = false;
     this.choice = 'glaze';
     this.serverURL = ''; this.email = ''; this.answer = '';
     this.folders = ['~'];
@@ -165,7 +219,12 @@ class SetupStore {
     this.serverURL = 'https://backup.example.com';
     this.email = this.email || 'mum@example.com';
     this.folders = ['~', '/Volumes/Photos SSD/Family'];
+    this.purpose = 'setup';
     switch (id) {
+      case 'finish-folders': this.purpose = 'finish'; this.step = 'folders'; this.folders = ['~']; break;
+      case 'edit-folders': this.purpose = 'edit-folders'; this.step = 'folders'; this.folders = ['~/Documents', '~/Pictures']; break;
+      case 'new-key-intro': this.purpose = 'new-key'; this.step = 'new-key-intro'; break;
+      case 'new-key': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; break;
       case 'password-error':
         this.step = 'password'; this.answer = 'hunter22'; this.error = badPasswordMessage; break;
       case 'password': this.step = 'password'; break;
@@ -176,12 +235,17 @@ class SetupStore {
       case 'done-backblaze': this.step = 'done'; break;
       default: this.step = id as SetupStepId;
     }
+    if (this.step === 'recovery-key') store.pendingKey = this.recoveryKey;
   }
 
   /** The id the gallery selector shows for the current step. */
   get jumpId() {
     if (this.step === 'password' && this.error) return 'password-error';
     if (this.step === 'done' && this.isBackblaze) return 'done-backblaze';
+    if (this.step === 'folders' && this.purpose === 'finish') return 'finish-folders';
+    if (this.step === 'folders' && this.purpose === 'edit-folders') return 'edit-folders';
+    if (this.step === 'new-key-intro') return 'new-key-intro';
+    if (this.step === 'recovery-key' && this.purpose === 'new-key') return 'new-key';
     return this.step;
   }
 }

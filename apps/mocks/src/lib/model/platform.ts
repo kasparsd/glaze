@@ -111,18 +111,23 @@ export function rulePattern(p: Platform, pattern: string): string {
 export interface MenuLabels {
   setUp: string; start: string; starting: string; openPrivacy: string; resume: string;
   backUpNow: string; working: string; pause: string; restore: string; logs: string; quit: string;
+  finishSetup: string; takeOver: string; chooseFolders: string; newKey: string; showKey: string;
 }
 
 const titleCase: MenuLabels = {
   setUp: 'Set Up Glaze…', start: 'Start Glaze Backups', starting: 'Starting…', openPrivacy: 'Open Privacy Settings…',
   resume: 'Resume Backups', backUpNow: 'Back Up Now', working: 'Working…', pause: 'Pause Backups',
   restore: 'Restore a File…', logs: 'Open Logs…', quit: 'Quit Glaze',
+  finishSetup: 'Finish setting up Glaze', takeOver: 'Take Over Backup…', chooseFolders: 'Choose Folders…',
+  newKey: 'New Recovery Key…', showKey: 'Show Recovery Key…',
 };
 
 const sentenceCase: MenuLabels = {
   setUp: 'Set up Glaze…', start: 'Start Glaze backups', starting: 'Starting…', openPrivacy: 'Open privacy settings…',
   resume: 'Resume backups', backUpNow: 'Back up now', working: 'Working…', pause: 'Pause backups',
   restore: 'Restore a file…', logs: 'Open logs…', quit: 'Quit Glaze',
+  finishSetup: 'Finish setting up Glaze', takeOver: 'Take over backup…', chooseFolders: 'Choose folders…',
+  newKey: 'New recovery key…', showKey: 'Show recovery key…',
 };
 
 export function menuLabels(p: Platform): MenuLabels {

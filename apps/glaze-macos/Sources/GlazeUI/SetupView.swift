@@ -54,7 +54,9 @@ public struct SetupView: View {
             footer
         }
         .padding(28)
-        .frame(width: 500, height: 440, alignment: .topLeading)
+        // Width is fixed; height follows the step's content (the window is `.contentSize`).
+        .frame(width: 500, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
         .animation(reduceMotion ? nil : .default, value: setup.step)
     }
 
@@ -67,10 +69,29 @@ public struct SetupView: View {
         case .challenge(let t):
             return t == "password" ? ("lock.fill", "Your password", "Enter the password for your account.")
                                    : ("number.circle.fill", "Verification code", Strings.challengePrompt(t))
-        case .folders: return ("folder.fill", "What should Glaze back up?", "Choose the folders to protect. Your whole home folder is a good start.")
-        case .recoveryKey: return ("key.fill", "Your recovery key", Strings.recoveryKeyExplanation)
+        case .recoveryKey:
+            if case .recoveryKey = setup.purpose { return ("key.fill", "Your new recovery key", Strings.newRecoveryKeyExplanation) }
+            return ("key.fill", "Your recovery key", Strings.recoveryKeyExplanation)
+        case .newKeyIntro:
+            return ("key.fill", Strings.newRecoveryKeyTitle,
+                    setup.registration?.recovery == "not_set_up" ? Strings.newRecoveryKeyDetailFirst : Strings.newRecoveryKeyDetail)
+        case .folders:
+            if case .editFolders = setup.purpose {
+                return ("folder.fill", "Choose folders", "Glaze backs up these folders. Changes apply to your next backup.")
+            }
+            if case .finishSetup = setup.purpose {
+                return ("folder.fill", "What should Glaze back up?", "Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.")
+            }
+            return ("folder.fill", "What should Glaze back up?", "Choose the folders to protect. Your whole home folder is a good start.")
         case .finishing: return ("arrow.triangle.2.circlepath", "Almost there", "Getting everything ready.")
-        case .done: return ("checkmark.circle.fill", Strings.setupDoneTitle, Strings.setupDoneDetail(backblaze: setup.isBackblaze))
+        case .done:
+            switch setup.purpose {
+            case .editFolders: return ("checkmark.circle.fill", "Folders updated", "Glaze will back up the new folders in the background.")
+            case .recoveryKey: return ("checkmark.circle.fill", "Recovery key saved", "Your previous recovery key no longer works. Keep this one somewhere safe.")
+            case .setup, .finishSetup:
+                return (setup.isBackblaze ? "info.circle.fill" : "checkmark.circle.fill",
+                        Strings.setupDoneTitle(backblaze: setup.isBackblaze), Strings.setupDoneDetail(backblaze: setup.isBackblaze))
+            }
         }
     }
 
@@ -90,16 +111,19 @@ public struct SetupView: View {
     /// Step glyph on a glass disc (macOS 26+); green on completion.
     private func stepBadge(_ symbol: String) -> some View {
         let done = setup.step == .done
+        // Done is green, except for a Backblaze upload, which is info-blue: "uploading" isn't "protected".
+        let doneTint: Color = setup.isBackblaze ? .blue : .green
+        let tint: Color = done ? doneTint : .accentColor
         return Group {
             if #available(macOS 26, *) {
                 Image(systemName: symbol).foregroundStyle(.white)
             } else {
-                Image(systemName: symbol).foregroundStyle(done ? Color.green : Color.accentColor)
+                Image(systemName: symbol).foregroundStyle(tint)
             }
         }
         .font(.system(size: 22, weight: .semibold))
         .frame(width: 48, height: 48)
-        .glazeSurface(in: Circle(), tint: done ? .green : .accentColor)
+        .glazeSurface(in: Circle(), tint: tint)
         .glazeSymbolReplace(reduceMotion: reduceMotion)
         .accessibilityHidden(true)
     }
@@ -122,9 +146,11 @@ public struct SetupView: View {
             }
         case .folders: foldersContent
         case .recoveryKey: recoveryContent
+        case .newKeyIntro:
+            if setup.isBusy { BusyLine(text: "Creating your new recovery key…") }
         case .finishing:
             if setup.errorMessage == nil { BusyLine(text: setup.finishStatus.isEmpty ? "Working…" : setup.finishStatus) }
-        case .done: EmptyView()
+        case .done: DoneSummary(setup: setup)
         }
     }
 
@@ -168,7 +194,7 @@ public struct SetupView: View {
 
     private var recoveryContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            RecoveryKeyBox(key: setup.recoveryKey ?? "")
+            RecoveryKeyBox(key: setup.recoveryKey ?? "", backup: setup.backupInUse, server: setup.serverDisplayName)
             SetupCheckbox(title: "I've saved my recovery key", isOn: $setup.recoveryConfirmed)
         }
     }
@@ -190,11 +216,17 @@ public struct SetupView: View {
                 Spacer()
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canSubmitAnswer, action: setup.submitAnswer)
             case .folders:
+                if case .editFolders = setup.purpose { SetupButton(title: "Cancel", kind: .secondary, action: onClose) }
                 Spacer()
-                SetupButton(title: "Continue", kind: .primary, enabled: !setup.folders.isEmpty, action: setup.continueFromFolders)
+                SetupButton(title: { if case .editFolders = setup.purpose { return "Save" } else { return "Continue" } }(),
+                            kind: .primary, enabled: !setup.folders.isEmpty, action: setup.continueFromFolders)
             case .recoveryKey:
                 Spacer()
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canContinueRecovery) { setup.continueFromRecoveryKey() }
+            case .newKeyIntro:
+                SetupButton(title: "Cancel", kind: .secondary, enabled: !setup.isBusy, action: onClose)
+                Spacer()
+                SetupButton(title: "Create New Key", kind: .primary, enabled: !setup.isBusy, action: setup.createNewRecoveryKey)
             case .finishing:
                 Spacer()
                 if setup.errorMessage != nil {
@@ -256,7 +288,7 @@ struct SetupField: View {
     var body: some View {
         if snapshot {
             Text(text.isEmpty ? title : (secure ? String(repeating: "•", count: text.count) : text))
-                .font(.body).foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)
+                .font(.body).foregroundStyle(text.isEmpty ? Color.gray : Color.black) // on a white drawn field, in both appearances
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.white))
@@ -310,7 +342,10 @@ struct SetupButton: View {
 
 struct RecoveryKeyBox: View {
     let key: String
+    var backup: String? = nil
+    var server: String? = nil
     @State private var copied = false
+    @State private var saved = false
     @Environment(\.glazeSnapshotMode) private var snapshot
 
     var body: some View {
@@ -329,11 +364,88 @@ struct RecoveryKeyBox: View {
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quinary))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.separator))
             .accessibilityLabel("Recovery key: \(key.replacingOccurrences(of: "-", with: " "))")
-            SetupButton(title: copied ? "Copied" : "Copy", kind: .secondary) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(key, forType: .string)
-                copied = true
+            HStack(spacing: 10) {
+                SetupButton(title: copied ? "Copied" : "Copy", kind: .secondary) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(key, forType: .string)
+                    copied = true
+                }
+                // Writes a file only where the user chooses to put it.
+                SetupButton(title: saved ? "Saved" : "Save as Text…", kind: .secondary) {
+                    saved = RecoveryKeyExport.saveAsText(key: key, backup: backup, server: server) || saved
+                }
             }
         }
+    }
+}
+
+enum RecoveryKeyExport {
+    /// A save panel, then the key as a small text file at the chosen path. Never writes anywhere unasked.
+    @MainActor static func saveAsText(key: String, backup: String?, server: String?) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.title = "Save Recovery Key"
+        panel.message = "Keep this file somewhere safe, away from this Mac's backups, like a password manager."
+        panel.nameFieldStringValue = "Glaze recovery key.txt"
+        panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        let text = Strings.recoveryKeyFileContents(key: key, backup: backup, server: server)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            let a = NSAlert(error: error)
+            a.runModal()
+            return false
+        }
+    }
+}
+
+/// What was set up, on the last screen.
+struct DoneSummary: View {
+    @ObservedObject var setup: SetupCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let rows = summaryRows
+            ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: row.symbol).foregroundStyle(row.tint).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title).font(.body.weight(.medium))
+                        if let d = row.detail { Text(d).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                if idx < rows.count - 1 { Divider() }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quinary))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator))
+        .accessibilityElement(children: .combine)
+    }
+
+    struct Row { var symbol: String; var tint: Color; var title: String; var detail: String? }
+
+    var summaryRows: [Row] {
+        var rows: [Row] = []
+        if !setup.savedFolders.isEmpty {
+            let shown = setup.savedFolders.prefix(3).map { Strings.folderDisplay($0) }
+            let more = setup.savedFolders.count - shown.count
+            rows.append(Row(symbol: "folder.fill", tint: .accentColor,
+                            title: setup.isBackblaze ? "Uploading" : "Backing up",
+                            detail: shown.joined(separator: "\n") + (more > 0 ? "\n+ \(more) more" : "")))
+        }
+        if let server = setup.serverDisplayName {
+            rows.append(Row(symbol: "externaldrive.fill", tint: .secondary, title: setup.isBackblaze ? "Destination" : "Server", detail: server))
+        }
+        if setup.recoveryKeySaved {
+            rows.append(Row(symbol: "checkmark.circle.fill", tint: .green, title: "Recovery key saved ✓", detail: nil))
+        }
+        rows.append(Row(symbol: "menubar.rectangle", tint: .secondary, title: "In the menu bar", detail: Strings.menuBarHint))
+        return rows
     }
 }
