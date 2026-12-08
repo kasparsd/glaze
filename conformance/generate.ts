@@ -9,6 +9,10 @@ import {
 } from '../packages/protocol-ts/src/bzmany2.ts';
 import { BZFTP_PRELUDE, encodeBzftp } from '../packages/protocol-ts/src/bzftp.ts';
 import { makeProdFguid } from '../packages/protocol-ts/src/bzformat.ts';
+import {
+  encodeBzdoneLine, bzdoneFileName, FGUID_NONE, BZDONE_FLAGS_DEFAULT, BZDONE_THREAD_UPLOAD, BZDONE_THREAD_NONE,
+  type BzdoneLine,
+} from '../packages/protocol-ts/src/bzdone.ts';
 
 const hguid = 'b'.repeat(24);
 const unix = 1796684316; // 2026-12-07 22:58:36 UTC
@@ -79,3 +83,50 @@ const vector = {
 };
 writeFileSync(new URL('./vectors/bzmany2-basic.json', import.meta.url), JSON.stringify(vector, null, 2) + '\n');
 console.log(`wrote vectors/bzmany2-basic.json (${batch.length}-byte batch, sha256 ${vector.expected.batch_sha256.slice(0, 16)}…)`);
+
+// ---- bz_done v5 line vectors -------------------------------------------------------------
+// One line per record kind. The layout is from public parsers; the filler values for columns
+// no source shows are ASSUMED (protocol-ts/src/bzdone.ts).
+const doneFguid = makeProdFguid({ hguid, fileId: 0, when: new Date(unix * 1000), ...cvt });
+const doneBase = {
+  flags: BZDONE_FLAGS_DEFAULT, timestamp, fguid: doneFguid, thread: BZDONE_THREAD_UPLOAD,
+  createMs: 1796680000123n, modMs: 1796683000456n,
+} as const;
+const sha = (s: string) => createHash('sha1').update(s).digest('hex');
+const doneCases: { label: string; line: BzdoneLine }[] = [
+  { label: 'whole file (+, k0_n00000)', line: { ...doneBase, action: '+', fileId: 0x1234n, chunk: { kind: 'whole' }, sha1: sha('whole'), chunkFileId: null, size: 5n, path: '/Users/a/notes.txt' } },
+  { label: 'first part of a large file (+, k5_n00000, cf id)', line: { ...doneBase, action: '+', fileId: 0x1235n, chunk: { kind: 'part', index: 0 }, sha1: sha('part0'), chunkFileId: 0x1236n, size: 10485760n, path: '/Users/a/big.mov' } },
+  { label: 'later part (+, k5_n0001f)', line: { ...doneBase, action: '+', fileId: 0x1235n, chunk: { kind: 'part', index: 31 }, sha1: sha('part31'), chunkFileId: 0x1255n, size: 4096n, path: '/Users/a/big.mov' } },
+  { label: 'reassembly (!, k1_n, no sha1)', line: { ...doneBase, action: '!', fileId: 0x1235n, chunk: { kind: 'reassembly', count: 32 }, sha1: null, chunkFileId: null, size: 325058560n, path: '/Users/a/big.mov' } },
+  { label: 'deleted (-, no fguid, u--)', line: { ...doneBase, action: '-', fguid: FGUID_NONE, thread: BZDONE_THREAD_NONE, fileId: 0x1234n, chunk: { kind: 'none' }, sha1: null, createMs: null, modMs: null, chunkFileId: null, size: 0n, path: '/Users/a/notes.txt' } },
+  { label: 'path with spaces and non-ASCII', line: { ...doneBase, action: '+', fileId: 0x1240n, chunk: { kind: 'whole' }, sha1: sha('uni'), chunkFileId: null, size: 3n, path: '/Users/a/Dokumenti/Čau pasaule 1.txt' } },
+];
+const doneVector = {
+  name: 'bzdone-v5',
+  description: 'bz_done_YYYYMMDD_0.dat version 5 lines: one per record kind. Column order from public parsers; ' +
+    'flags, thread and the filler for unused columns are ASSUMED (see protocol-ts/src/bzdone.ts).',
+  generator: 'conformance/generate.ts (canonical: packages/protocol-ts/src/bzdone.ts)',
+  lines: doneCases.map(({ label, line }) => ({
+    label,
+    fields: {
+      action: line.action, flags: line.flags, timestamp: line.timestamp, fguid: line.fguid, thread: line.thread,
+      file_id_hex: line.fileId.toString(16),
+      chunk: line.chunk.kind === 'part' ? { kind: 'part', n: line.chunk.index }
+        : line.chunk.kind === 'reassembly' ? { kind: 'reassembly', n: line.chunk.count } : { kind: line.chunk.kind },
+      sha1_hex: line.sha1, create_ms: line.createMs?.toString() ?? null, mod_ms: line.modMs?.toString() ?? null,
+      chunk_file_id_hex: line.chunkFileId?.toString(16) ?? null, size: line.size.toString(), path: line.path,
+    },
+    line: encodeBzdoneLine(line),
+    file_name: bzdoneFileName(line.timestamp),
+  })),
+  invalid: [
+    { label: 'wrong version', line: encodeBzdoneLine(doneCases[0]!.line).replace(/^5/, '4') },
+    { label: 'too few columns', line: encodeBzdoneLine(doneCases[0]!.line).split('\t').slice(0, 13).join('\t') },
+    { label: 'unknown action', line: encodeBzdoneLine(doneCases[0]!.line).replace('\t+\t', '\t?\t') },
+    { label: 'uppercase hex fileId', line: encodeBzdoneLine(doneCases[0]!.line).replace('0000000000001234', '000000000000123A') },
+    { label: 'bad chunkInfo', line: encodeBzdoneLine(doneCases[0]!.line).replace('k0_n00000', 'k9_n00000') },
+    { label: 'non-numeric size', line: encodeBzdoneLine(doneCases[0]!.line).replace('\t5\t/Users', '\tfive\t/Users') },
+  ],
+};
+writeFileSync(new URL('./vectors/bzdone-v5.json', import.meta.url), JSON.stringify(doneVector, null, 2) + '\n');
+console.log(`wrote vectors/bzdone-v5.json (${doneCases.length} lines)`);

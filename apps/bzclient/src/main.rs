@@ -1546,6 +1546,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
     }
     let public_key = ctx.profile.public_key()?;
     let catalog_key = ctx.profile.catalog_key();
+    let bz_done_dir = bzengine::bzdone::log_dir(&ctx.profile.root);
     let r = ctx.rt.block_on(upload_pass(
         ix,
         id,
@@ -1558,6 +1559,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
                 name: &ctx.profile.name,
                 min_interval: catalog_interval,
             }),
+            done_log: Some(&bz_done_dir),
         },
         |_| {},
     ))?;
@@ -1579,6 +1581,12 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
     }
     if let Some(n) = r.catalog_files {
         say!(ctx, "  catalog: {n} file(s) recoverable");
+    }
+    if let Some(e) = &r.done_log_error {
+        say!(
+            ctx,
+            "  warning: the bz_done log files are behind the index ({e}); the next pass writes them"
+        );
     }
     if let Some(e) = &r.catalog_error {
         say!(

@@ -24,6 +24,20 @@ import { crc32, inflateSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
+
+// The client runs through spawnSync, which blocks this event loop. A pooled keep-alive socket can
+// sit idle past the server's timeout meanwhile, and the next request then lands on a socket the
+// server already closed ("other side closed", ECONNRESET, EPIPE). Retry such a request once, on a
+// fresh connection. Every request this test repeats is safe to send twice.
+const fetch: typeof globalThis.fetch = async (input, init) => {
+  try {
+    return await globalThis.fetch(input, init);
+  } catch (e) {
+    const code = (e as { cause?: { code?: string } }).cause?.code;
+    if (code !== 'ECONNRESET' && code !== 'EPIPE' && code !== 'UND_ERR_SOCKET') throw e;
+    return globalThis.fetch(input, init);
+  }
+};
 const BIN = process.env.BZCLIENT_BIN
   || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'bzclient.exe' : 'bzclient');
 // The probe asks the OS, which depends on the terminal that launched this run; pin it.
@@ -499,6 +513,18 @@ async function checkSizes(): Promise<void> {
   // One batch for the small file, one for the medium file, one per large-file part.
   check(r.ok && /13 batch\(es\) accepted .* 0 refused/.test(r.out), 'sizes: small, medium and 11 large parts go up as 13 batches', r.out);
   const hguid = identity('sizes').hguid;
+  // The official-format backup log: a line per whole file, per large-file part, and the reassembly
+  // record, in bzdata/bzbackup/bzdatacenter inside the profile.
+  const logDir = path.join(state, 'prefixes', 'sizes', 'bzdata', 'bzbackup', 'bzdatacenter');
+  const doneLines = (): string[][] => fs.readdirSync(logDir).filter((n) => /^bz_done_\d{8}_0\.dat$/.test(n)).sort()
+    .flatMap((n) => fs.readFileSync(path.join(logDir, n), 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')));
+  let done = doneLines();
+  check(done.length === 14 && done.every((c) => c.length === 14 && c[0] === '5' && c[1] !== undefined && '+!'.includes(c[1])),
+    'sizes: bz_done holds 14 v5 lines (small, medium, 11 parts, reassembly)', JSON.stringify(done.map((c) => c.slice(0, 8))));
+  const parts = done.filter((c) => c[7]!.startsWith('k5_n'));
+  check(parts.length === 11 && new Set(parts.map((c) => c[6])).size === 1 && new Set(parts.map((c) => c[11])).size === 11
+    && done.at(-1)![1] === '!' && done.at(-1)![7] === 'k1_n0000b' && done.at(-1)![6] === parts[0]![6],
+  'sizes: bz_done parts share the file’s fileId, carry their own cf ids, and end with the ! record', JSON.stringify(parts.map((c) => c[11])));
   let rows = chunkRows(hguid);
   check(rows.length === 13 && new Set(rows.map((c) => c.file_id)).size === 13, 'sizes: the server holds 13 chunks under 13 fileIds', JSON.stringify(rows.map((c) => c.size)));
   check(rows.filter((c) => c.size > 3 * 1024 * 1024).length === 1, 'sizes: the medium file is one chunk, whole');
@@ -519,6 +545,10 @@ async function checkSizes(): Promise<void> {
   check(rows.length === 14 && ids.size === 13 && reused.length === 1
     && new Set(rows.filter((c) => c.file_id === reused[0]).map((c) => c.stamp)).size === 2,
   'sizes: the new version reuses the file’s fileId under a new timestamp', JSON.stringify(rows));
+  done = doneLines();
+  const mediumLines = done.filter((c) => c[13]!.endsWith('/medium.bin'));
+  check(done.length === 15 && mediumLines.length === 2 && mediumLines[0]![6] === mediumLines[1]![6] && mediumLines[0]![8] !== mediumLines[1]![8],
+    'sizes: bz_done adds a second + line for the changed file, with the same fileId and a new SHA-1');
   const out2 = path.join(tmp, 'sizes-restored-medium-v2');
   r = bz(['--prefix', 'sizes', 'restore', medium, '--to', out2]);
   check(r.ok && sameBytes(out2, medium), 'sizes: the new version restores', r.out);

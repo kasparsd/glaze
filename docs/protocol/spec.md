@@ -51,7 +51,7 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   carries the file's id or its own `cf` id). The Glaze server stores a chunk by fileId plus
   the header's 14-digit timestamp, so a new version reuses the id. Whether Backblaze actually
   links and ages out Glaze versions is unverified: its pruning reads the uploaded `bz_done`,
-  which Glaze doesn't publish
+  which Glaze writes locally (§4) but does not yet publish
   ([destinations open questions](../apps/destinations.md#open-questions)). Glaze now splits
   files as the stock client does (below); versions uploaded earlier used 62,096-byte chunks
   and stay readable.
@@ -205,6 +205,75 @@ record layout:
   datacenter cleanup/GC, and the compressed + `bzff`-encrypted `bz_done` log
   carrying the private file paths. Exact `bzx` and `bzy` boundaries and inner
   record semantics remain unverified.
+
+#### What Glaze writes locally (step 3)
+
+Glaze keeps the `bz_done` log for every upload, to both destinations. The code is
+`bzkit::bzdone` (the line codec, checked by `conformance/vectors/bzdone-v5.json` in TypeScript,
+Rust and Swift) and `bzengine::bzdone` (the log).
+
+**Where.** `bzdata/bzbackup/bzdatacenter/bz_done_YYYYMMDD_0.dat` inside the profile's directory,
+the official layout (CONFIRMED on a real client, capture-log §7). The date is the day the lines
+were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `\n` at the end.
+
+**Which lines.**
+
+| Event | Line | chunkInfo | fileId | chunkFileRef | SHA-1 |
+|---|---|---|---|---|---|
+| a file uploaded whole | `+` | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
+| each part of a large file | `+` | `k5_n<part, 5 hex>` | the path's fileId | `cf<the part's id>` | plaintext of the part |
+| all parts accepted | `!` | `k1_n<part count, 5 hex>` | the path's fileId | `-` | none (dashes) |
+| a file deleted locally | `-` | `k-_n-----` | the path's fileId | `-` | none (dashes) |
+
+- Every line carries the plaintext size (a part line carries the whole file's size), the file's
+  create and modification time in ms (16 hex), the path, and the fguid that locates the uploaded
+  file or part: the batch's hguid and cvt with the chunk's own fileId and the chunk header's date
+  and time. The author describes each line as a map from "the fguid ... that locates your file in
+  the Backblaze datacenter" to its path (REPORTED,
+  [source](../plan/brianwski/archive/2020.md)). The timestamp is that fguid's date and time.
+- A large file's lines are written together, in part order, when its last part is accepted. A file
+  abandoned half-way leaves none. ASSUMED: the spec says chunks of an abandoned file are "never
+  recorded", which Glaze reads as "have no line".
+- A second version of a path is a second `+` line with the same fileId.
+- Glaze never writes `=` (a deduplicated chunk: Glaze doesn't dedup across paths) or `x` (an
+  expired version: no source says when the client writes one).
+- `-` is written by `Index::log_deleted`, once per upload of a path. **Nothing calls it yet**:
+  scans don't notice deleted files (issue #1). `ls` shows "deleted locally" only by looking at
+  the disk.
+- A path holding a tab or newline can't be written without breaking the line. It is skipped and
+  counted, and the count is the `bzdone` health condition. How the official client escapes such
+  paths is unknown.
+
+**ASSUMED values** (no source shows them; all are in `bzkit::bzdone` and the TypeScript codec,
+nowhere else):
+- flags: `---` on every line (the spec lists `m--/d--/---/dp-/b--` without saying which is which)
+- thread: `u01` on lines an upload wrote, `u--` on a `-` line
+- the filler of a column that doesn't apply: dashes to the column's width (83 for the fguid, 40
+  for a SHA-1, 16 for a time), as `k-_n-----` and the `-` chunkFileRef suggest
+- timestamp: `YYYYMMDDHHMMSS` in UTC; chunk numbers: lowercase hex, counted from 0
+- a `-` line: no fguid, the last uploaded size and modification time, no create time
+- create time: the file's birth time, or its modification time where the platform has none
+- the fguid of a part line carries the part's own id, following the ASSUMED part header (§1)
+
+**Source of truth, and crashes.** The index holds every line (`done_log`), appended in the same
+transaction that marks the file uploaded. The daily file is written from those rows. A crash
+before the append loses nothing: the next sync appends the missing rows. A crash during the
+append leaves a half line, which the sync completes from its row. A crash after the append but
+before the sync recorded it adds nothing twice, because the sync compares the file with the rows
+instead of trusting a counter. A file that is not a prefix of the rows is left untouched and
+raises the `bzdone` health condition. Lines a file holds beyond the index (an older index
+snapshot restored) are adopted into the index.
+
+**Never shrinking.** The files only grow and the sync never truncates. Before any publication,
+the log for each published day must be at least as long as what was published and must start with
+the same bytes (SHA-1 compared). What was published is kept in the index and in
+`bz_published.json` next to the logs, so a client whose index was restored from an older snapshot
+still refuses. A failure is the `bzdone` health condition.
+
+**Upload.** Not done: see [protocol-parity.md](../approach/protocol-parity.md#gap-4-the-bz_done-catalog).
+`bzengine::bzdone::upload_bz_comb` checks the never-shrink rule and returns an "unverified
+format" error. The self-hosted server accepts `upload_bzcomb` and stores the bytes (a modelled
+route, not verified).
 
 ### Server-side consumers of the catalog (REPORTED)
 

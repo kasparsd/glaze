@@ -51,6 +51,7 @@ src/proxy.ts        installs an undici proxy dispatcher so fetch honors HTTPS_PR
 src/cli.ts          CLI (signin/backup/watch/status/restore)
 src/validate.ts     the protocol validation suite (npm run validate[:prod])
 src/production.ts    REAL captured production flow (see ../../docs/protocol/capture-log.md)
+src/bzdone.ts        bz_done v5 backup-log line codec (conformance vectors)
 src/bzmany2.ts       byte-exact bz_many_files_2 batch + bzff32x chunk codec
 src/prod-flow.ts     demo/driver for the production flow (npm run prod-flow)
 src/bzmany2-verify.ts round-trips the codec (npm run bzmany2:verify)

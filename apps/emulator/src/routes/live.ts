@@ -7,6 +7,7 @@
 //   POST /api/sync_host_info                  multipart → <content><response bz_auth_token …/>
 //   POST /api2/get_b1_upload_urls             JSON   → uploadTargets [{cvt,url}]
 //   POST /api/upload_batch_of_files           raw bz_many_files_2, validated like the real pod
+//   POST /api/upload_bzcomb                   multipart bzdata + dstfilename: stored opaque (MODELLED)
 //   POST /glaze/v1/get_chunk                  glaze extension (not Backblaze): raw chunk bytes
 //
 // Uploads are decoded with the canonical codec (packages/protocol-ts), never a stand-in.
@@ -180,6 +181,49 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
     return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
   }
+  xmlResponse(res, 200, { result: 'true', reason: 'none' });
+});
+
+// MODELLED, not verified. The official client posts the combined log (`bz_comb_YYYYMMDD_1.bzcf`)
+// as multipart/form-data with the file in `bzdata` and its name in `dstfilename` (capture-log §6).
+// The container's byte layout (`bzx`/`bzy`, the stripped metadata section) is not documented well
+// enough to validate, so the server stores the bytes as sent and checks only the name and that
+// the body is not empty. The reply is the same `<content><response result="true"/>` envelope the
+// pod uses; the real reply is not captured. Stored as the blob `bzcomb/<dstfilename>` of the host.
+interface Part { name: string; data: Buffer }
+function multipartParts(body: Buffer, contentType: string): Part[] | null {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+  const boundary = m?.[1] ?? m?.[2];
+  if (!boundary) return null;
+  const delim = Buffer.from(`--${boundary}`, 'latin1');
+  const parts: Part[] = [];
+  let at = body.indexOf(delim);
+  while (at >= 0) {
+    const next = body.indexOf(delim, at + delim.length);
+    if (next < 0) break;
+    const raw = body.subarray(at + delim.length + 2, next - 2); // skip CRLF after the delimiter and before the next
+    const sep = raw.indexOf('\r\n\r\n');
+    if (sep >= 0) {
+      const name = /name="([^"]*)"/.exec(raw.subarray(0, sep).toString('latin1'))?.[1];
+      if (name !== undefined) parts.push({ name, data: Buffer.from(raw.subarray(sep + 4)) });
+    }
+    at = next;
+  }
+  return parts;
+}
+
+r.post('/api/upload_bzcomb', (req: Request, res: Response, next: NextFunction) => {
+  if (!req.get('authorization') && req.get('x-bz-auth')) return next(); // legacy stand-in surface
+  const t = live.writeToken(req.get('authorization'));
+  if (!t) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+  const ct = req.get('content-type') ?? '';
+  const parts = Buffer.isBuffer(req.body) && ct.startsWith('multipart/form-data') ? multipartParts(req.body, ct) : null;
+  const name = parts?.find((p) => p.name === 'dstfilename')?.data.toString('utf8');
+  const data = parts?.find((p) => p.name === 'bzdata')?.data;
+  if (!name || !/^bz_comb_[0-9]{8}_[0-9]+\.bzcf$/.test(name) || !data || data.length === 0) {
+    return xmlResponse(res, 400, { result: 'false', reason: 'bad_request' });
+  }
+  live.putBlob(t.hguid, `bzcomb/${name}`, data);
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
 });
 

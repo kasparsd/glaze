@@ -18,6 +18,13 @@
 - A fresh machine signs in, picks a backup, enters the recovery key, and gets back an index
   it can restore from and keep backing up into.
 
+**The `bz_done` log is separate.** Glaze also keeps the official backup log locally
+([engine-design.md](engine-design.md#the-bz_done-log)). Recovery doesn't read it: the encrypted
+catalog below is still what rebuilds an index. The log is not uploaded yet, so a lost machine
+loses it. It holds paths in the clear, so it will only ever leave the machine in the official
+encrypted `bz_comb` form. Step 4 of [protocol-parity.md](protocol-parity.md) moves recovery onto
+it.
+
 ## 1. Key hierarchy (per backup)
 
 | Key | What it is | Where it lives | Who can use it |

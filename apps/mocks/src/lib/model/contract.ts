@@ -22,7 +22,7 @@ export type RecoveryState = 'ready' | 'not_set_up' | 'unsupported' | 'unregister
 /** The conditions `status --check` can report (packages/bzengine HEALTH_CONDITIONS). Empty list = healthy. */
 export type HealthCondition =
   | 'unregistered' | 'recovery' | 'catalog' | 'unverified' | 'stale' | 'pending' | 'rejected' | 'unreadable' | 'drives'
-  | 'moved' | 'full_disk_access' | 'drive_absent';
+  | 'moved' | 'full_disk_access' | 'drive_absent' | 'bzdone';
 
 /** The engine's own verdict on an entry. Older engines don't send it: the app then classifies by name. */
 export type HealthKind = 'problem' | 'progress' | 'info';

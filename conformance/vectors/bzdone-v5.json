@@ -1,0 +1,168 @@
+{
+  "name": "bzdone-v5",
+  "description": "bz_done_YYYYMMDD_0.dat version 5 lines: one per record kind. Column order from public parsers; flags, thread and the filler for unused columns are ASSUMED (see protocol-ts/src/bzdone.ts).",
+  "generator": "conformance/generate.ts (canonical: packages/protocol-ts/src/bzdone.ts)",
+  "lines": [
+    {
+      "label": "whole file (+, k0_n00000)",
+      "fields": {
+        "action": "+",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012",
+        "thread": "u01",
+        "file_id_hex": "1234",
+        "chunk": {
+          "kind": "whole"
+        },
+        "sha1_hex": "af81132610ec21451a6b9d3a0acfb847ea155c9f",
+        "create_ms": "1796680000123",
+        "mod_ms": "1796683000456",
+        "chunk_file_id_hex": null,
+        "size": "5",
+        "path": "/Users/a/notes.txt"
+      },
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5\t/Users/a/notes.txt",
+      "file_name": "bz_done_20261207_0.dat"
+    },
+    {
+      "label": "first part of a large file (+, k5_n00000, cf id)",
+      "fields": {
+        "action": "+",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012",
+        "thread": "u01",
+        "file_id_hex": "1235",
+        "chunk": {
+          "kind": "part",
+          "n": 0
+        },
+        "sha1_hex": "4054721ff3e28c99ff040a7c8d2711c651ec2009",
+        "create_ms": "1796680000123",
+        "mod_ms": "1796683000456",
+        "chunk_file_id_hex": "1236",
+        "size": "10485760",
+        "path": "/Users/a/big.mov"
+      },
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001235\tk5_n00000\t4054721ff3e28c99ff040a7c8d2711c651ec2009\t000001a25279227b\t000001a252a6ea88\tcf0000000000001236\t10485760\t/Users/a/big.mov",
+      "file_name": "bz_done_20261207_0.dat"
+    },
+    {
+      "label": "later part (+, k5_n0001f)",
+      "fields": {
+        "action": "+",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012",
+        "thread": "u01",
+        "file_id_hex": "1235",
+        "chunk": {
+          "kind": "part",
+          "n": 31
+        },
+        "sha1_hex": "3b2f01919a13dcd062649a2d7872426db8772ce0",
+        "create_ms": "1796680000123",
+        "mod_ms": "1796683000456",
+        "chunk_file_id_hex": "1255",
+        "size": "4096",
+        "path": "/Users/a/big.mov"
+      },
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001235\tk5_n0001f\t3b2f01919a13dcd062649a2d7872426db8772ce0\t000001a25279227b\t000001a252a6ea88\tcf0000000000001255\t4096\t/Users/a/big.mov",
+      "file_name": "bz_done_20261207_0.dat"
+    },
+    {
+      "label": "reassembly (!, k1_n, no sha1)",
+      "fields": {
+        "action": "!",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012",
+        "thread": "u01",
+        "file_id_hex": "1235",
+        "chunk": {
+          "kind": "reassembly",
+          "n": 32
+        },
+        "sha1_hex": null,
+        "create_ms": "1796680000123",
+        "mod_ms": "1796683000456",
+        "chunk_file_id_hex": null,
+        "size": "325058560",
+        "path": "/Users/a/big.mov"
+      },
+      "line": "5\t!\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001235\tk1_n00020\t----------------------------------------\t000001a25279227b\t000001a252a6ea88\t-\t325058560\t/Users/a/big.mov",
+      "file_name": "bz_done_20261207_0.dat"
+    },
+    {
+      "label": "deleted (-, no fguid, u--)",
+      "fields": {
+        "action": "-",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "-----------------------------------------------------------------------------------",
+        "thread": "u--",
+        "file_id_hex": "1234",
+        "chunk": {
+          "kind": "none"
+        },
+        "sha1_hex": null,
+        "create_ms": null,
+        "mod_ms": null,
+        "chunk_file_id_hex": null,
+        "size": "0",
+        "path": "/Users/a/notes.txt"
+      },
+      "line": "5\t-\t---\t20261207225836\t-----------------------------------------------------------------------------------\tu--\t0000000000001234\tk-_n-----\t----------------------------------------\t----------------\t----------------\t-\t0\t/Users/a/notes.txt",
+      "file_name": "bz_done_20261207_0.dat"
+    },
+    {
+      "label": "path with spaces and non-ASCII",
+      "fields": {
+        "action": "+",
+        "flags": "---",
+        "timestamp": "20261207225836",
+        "fguid": "4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012",
+        "thread": "u01",
+        "file_id_hex": "1240",
+        "chunk": {
+          "kind": "whole"
+        },
+        "sha1_hex": "f73373ed1a26a50ab84500f661b715ececc261b5",
+        "create_ms": "1796680000123",
+        "mod_ms": "1796683000456",
+        "chunk_file_id_hex": null,
+        "size": "3",
+        "path": "/Users/a/Dokumenti/Čau pasaule 1.txt"
+      },
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001240\tk0_n00000\tf73373ed1a26a50ab84500f661b715ececc261b5\t000001a25279227b\t000001a252a6ea88\t-\t3\t/Users/a/Dokumenti/Čau pasaule 1.txt",
+      "file_name": "bz_done_20261207_0.dat"
+    }
+  ],
+  "invalid": [
+    {
+      "label": "wrong version",
+      "line": "4\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5\t/Users/a/notes.txt"
+    },
+    {
+      "label": "too few columns",
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5"
+    },
+    {
+      "label": "unknown action",
+      "line": "5\t?\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5\t/Users/a/notes.txt"
+    },
+    {
+      "label": "uppercase hex fileId",
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t000000000000123A\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5\t/Users/a/notes.txt"
+    },
+    {
+      "label": "bad chunkInfo",
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk9_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\t5\t/Users/a/notes.txt"
+    },
+    {
+      "label": "non-numeric size",
+      "line": "5\t+\t---\t20261207225836\t4_hbbbbbbbbbbbbbbbbbbbbbbbb_f0000000000000000_d20261207_m225836_c000_v0001418_t0012\tu01\t0000000000001234\tk0_n00000\taf81132610ec21451a6b9d3a0acfb847ea155c9f\t000001a25279227b\t000001a252a6ea88\t-\tfive\t/Users/a/notes.txt"
+    }
+  ]
+}

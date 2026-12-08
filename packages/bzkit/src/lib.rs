@@ -9,9 +9,11 @@
 //! * [`crypto`] — AES-128-CBC, self-hosted RSA-OAEP(SHA-1) key wrapping, PKCS#1 PEM.
 //! * [`live_client`] — the async production flow (auth → register → session → upload),
 //!   over `reqwest`. Behind the `net` feature (on by default).
+//! * [`bzdone`] — the `bz_done` v5 backup-log line codec (conformance-checked).
 //! * [`bzftp`] — the restore (download) side: `bzftp` framing decoder and the Zip-restore
 //!   URL parser (ported from `packages/protocol-ts/src/bzftp.ts`).
 
+pub mod bzdone;
 pub mod bzftp;
 pub mod crypto;
 pub mod error;

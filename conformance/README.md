@@ -24,3 +24,8 @@ CI runs all three, so protocol drift between apps fails the build instead of shi
 - `vectors/bzmany2-basic.json`: a two-chunk `bz_many_files_2` batch with upload-shaped payloads
   (flag + body + `0x71`). It covers the fguid layout, the `bzff32x` header, the lead-entry type digit,
   the JAMCRC trailer, the whole-chunk and index SHA-1, plus JAMCRC primitive values.
+- `vectors/bzdone-v5.json`: `bz_done_YYYYMMDD_0.dat` version 5 lines, one per record kind (whole
+  file, first and later part of a large file, reassembly, deletion, a non-ASCII path), each with
+  its structured fields and encoded text, plus malformed lines every parser must refuse. The
+  column order is from public parsers; the filler for columns no source shows is ASSUMED
+  (`packages/protocol-ts/src/bzdone.ts`). The `bzmany2-*` checks skip it by name.

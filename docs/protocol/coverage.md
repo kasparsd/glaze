@@ -30,7 +30,8 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `bzff32x` outer framing, `qbzend`, and JAMCRC trailer | **CAPTURED** and round-tripped | `bzmany2.ts` |
 | Pod acceptance of opaque payloads with `qbzend` | **LIVE** for the test uploads | spec §4 |
 | Default-account RSA envelope and AES-CBC payload | **CAPTURED**, decrypted offline with the escrowed key | [Capture evidence](capture-log.md#backblaze-chunk-encryption) |
-| `bzcomb` / `.bzcf` catalog | **CAPTURED** outer container, inner record and commit semantics open | capture-log §6 |
+| `bzcomb` / `.bzcf` catalog | **CAPTURED** outer container, inner record and commit semantics open; Glaze doesn't upload it yet | capture-log §6 |
+| `bz_done` v5 lines | Written locally by Glaze (**ASSUMED** flags, thread and filler columns); not yet checked against a real client's file | spec §4, `bzdone.ts`, `conformance/vectors/bzdone-v5.json` |
 | `bzftp` restore-download framing (prelude/postlude) | **RE**, decoder shipped | `bzftp.ts` |
 
 ## Control plane / auth

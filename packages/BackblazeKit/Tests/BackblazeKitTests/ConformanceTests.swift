@@ -19,7 +19,7 @@ final class ConformanceTests: XCTestCase {
 
     func testVectorsReproduce() throws {
         let files = try FileManager.default.contentsOfDirectory(at: Self.vectorsDir, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }
+            .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("bzmany2-") }.sorted { $0.path < $1.path }
         XCTAssertFalse(files.isEmpty, "no vectors in \(Self.vectorsDir.path)")
         for url in files {
             let name = url.lastPathComponent
@@ -65,6 +65,41 @@ final class ConformanceTests: XCTestCase {
             let prim = try XCTUnwrap(v["primitives"] as? [String: Any])
             XCTAssertEqual(String(LiveWire.jamcrc32(Data("123456789".utf8)), radix: 16), prim["jamcrc32_123456789"] as? String)
             XCTAssertEqual(String(LiveWire.jamcrc32(Data()), radix: 16), prim["jamcrc32_empty"] as? String)
+        }
+    }
+
+    func testBzDoneLinesReproduce() throws {
+        let url = Self.vectorsDir.appendingPathComponent("bzdone-v5.json")
+        let v = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for c in try XCTUnwrap(v["lines"] as? [[String: Any]]) {
+            let label = try XCTUnwrap(c["label"] as? String)
+            let x = try XCTUnwrap(c["fields"] as? [String: Any])
+            let chunkObj = try XCTUnwrap(x["chunk"] as? [String: Any])
+            let n = chunkObj["n"] as? Int ?? 0
+            let chunk: BzDone.Chunk
+            switch chunkObj["kind"] as? String {
+            case "whole": chunk = .whole
+            case "part": chunk = .part(n)
+            case "reassembly": chunk = .reassembly(n)
+            default: chunk = .none
+            }
+            func hexU64(_ k: String) -> UInt64? { (x[k] as? String).flatMap { UInt64($0, radix: 16) } }
+            func decU64(_ k: String) -> UInt64? { (x[k] as? String).flatMap { UInt64($0) } }
+            let line = BzDone.Line(
+                action: try XCTUnwrap(BzDone.Action(rawValue: try XCTUnwrap(x["action"] as? String))),
+                flags: try XCTUnwrap(x["flags"] as? String), timestamp: try XCTUnwrap(x["timestamp"] as? String),
+                fguid: try XCTUnwrap(x["fguid"] as? String), thread: try XCTUnwrap(x["thread"] as? String),
+                fileId: try XCTUnwrap(hexU64("file_id_hex")), chunk: chunk, sha1: x["sha1_hex"] as? String,
+                createMs: decU64("create_ms"), modMs: decU64("mod_ms"), chunkFileId: hexU64("chunk_file_id_hex"),
+                size: try XCTUnwrap(decU64("size")), path: try XCTUnwrap(x["path"] as? String))
+            let text = try XCTUnwrap(c["line"] as? String)
+            XCTAssertEqual(try line.encode(), text, "\(label): encode")
+            XCTAssertEqual(try BzDone.Line.parse(text), line, "\(label): parse")
+            XCTAssertEqual(BzDone.fileName(timestamp: line.timestamp), c["file_name"] as? String, "\(label): file name")
+        }
+        for c in try XCTUnwrap(v["invalid"] as? [[String: Any]]) {
+            let text = try XCTUnwrap(c["line"] as? String)
+            XCTAssertThrowsError(try BzDone.Line.parse(text), "accepted invalid line: \(c["label"] ?? "")")
         }
     }
 

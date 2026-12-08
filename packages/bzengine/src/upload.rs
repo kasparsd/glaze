@@ -34,12 +34,13 @@
 //!
 //! The engine never talks to the network: the caller (bzclient) uploads each sealed batch.
 //!
-//! Step 3 of docs/approach/protocol-parity.md hooks in here: [`commit_batch`] is where a `bz_done`
-//! `+` line is written for each completed file, and where a `!` reassembly record (`k1_n<count>`)
-//! is written when the last `k5` part of a large file is accepted. The file's own fileId for
-//! that line is slot 0 of `Index::path_file_ids`, and the part's `cf<16hex>` is the chunk's
-//! `file_id`.
+//! [`commit_batch`] also writes the `bz_done` log (docs/protocol/spec.md §4, [`crate::bzdone`]):
+//! a `+` line per whole file, a staged `+` line per part of a large file, released with the `!`
+//! reassembly record when the last part is accepted. The lines are index rows written in the
+//! same transaction as the file's completion. The file's own fileId is slot 0 of
+//! `Index::path_file_ids`, and a part's `cf<16hex>` is the chunk's `file_id`.
 
+use crate::bzdone;
 use crate::drives::DriveCache;
 use crate::error::{Error, Result};
 use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
@@ -74,6 +75,27 @@ pub struct CompletedFile {
     pub sha1: [u8; 20],
     /// The version's opaque tag (see [`NATIVE_VERSION_TAG_SIZE`]).
     pub sealed_key: Vec<u8>,
+    /// The path's own fileId (slot 0), which the `bz_done` lines carry.
+    pub file_id: u64,
+    /// Chunks the file was uploaded in, and whether they are 10 MiB parts of a large file.
+    pub chunks: u64,
+    pub large: bool,
+    /// Birth time in ms, where the platform has one.
+    pub created_ms: Option<u64>,
+}
+
+/// What a `bz_done` line needs to know about one sealed chunk, beyond its index record.
+#[derive(Clone, Copy, Debug)]
+pub struct PartFacts {
+    /// SHA-1 of the chunk's plaintext (the part's, for a large file).
+    pub plain_sha1: [u8; 20],
+    /// The path's own fileId (slot 0); the chunk's own `file_id` is its `cf` id for a part.
+    pub path_file_id: u64,
+    pub large: bool,
+    pub created_ms: Option<u64>,
+    /// The whole file's size and modification time (ms) when planned.
+    pub size: u64,
+    pub mod_ms: u64,
 }
 
 /// One sealed batch, ready to encode (`bz_many_files_2`) and upload.
@@ -88,6 +110,8 @@ pub struct SealedBatch {
     pub sources: Vec<usize>,
     /// Parallel to `entries`: index records (fguid/cvt filled in by [`commit_batch`]).
     pub records: Vec<ChunkRecord>,
+    /// Parallel to `entries`: what the `bz_done` lines need.
+    pub parts: Vec<PartFacts>,
     pub completed: Vec<CompletedFile>,
     /// Paths dropped because they changed on disk since planning; they remain queued.
     pub changed: Vec<String>,
@@ -190,6 +214,10 @@ pub struct UploadJob {
     files: Vec<PendingFile>,
     plan: Vec<BatchPlan>,
     n_chunks: Vec<u64>,
+    /// Each file's own fileId (slot 0), for the `bz_done` lines.
+    path_ids: Vec<u64>,
+    /// Birth time of each file, read with its first chunk.
+    created_ms: HashMap<usize, Option<u64>>,
     public_key: RsaPublicKey,
     /// Whether this job feeds the encrypted catalog (self-hosted destination) rather than
     /// Backblaze. An index belongs to one destination, so the profile's destination decides.
@@ -215,7 +243,28 @@ impl UploadJob {
         public_key: &RsaPublicKey,
         opts: &UploadOptions,
     ) -> Result<Option<Self>> {
-        Self::plan_format(index, hguid, public_key, opts, false)
+        Self::plan_at(
+            index,
+            hguid,
+            public_key,
+            opts,
+            chrono::Utc::now().timestamp(),
+        )
+    }
+
+    /// [`UploadJob::plan`] with the clock given: chunk headers are stamped `now` (Unix seconds),
+    /// or one second past the last stamp issued if that is later.
+    ///
+    /// # Errors
+    /// As [`UploadJob::plan`].
+    pub fn plan_at(
+        index: &Index,
+        hguid: &str,
+        public_key: &RsaPublicKey,
+        opts: &UploadOptions,
+        now: i64,
+    ) -> Result<Option<Self>> {
+        Self::plan_format(index, hguid, public_key, opts, false, now)
     }
 
     /// Plan Backblaze uploads. Same chunking, fileIds and envelope as [`UploadJob::plan`]; the
@@ -227,7 +276,14 @@ impl UploadJob {
         public_key: &RsaPublicKey,
         opts: &UploadOptions,
     ) -> Result<Option<Self>> {
-        Self::plan_format(index, hguid, public_key, opts, true)
+        Self::plan_format(
+            index,
+            hguid,
+            public_key,
+            opts,
+            true,
+            chrono::Utc::now().timestamp(),
+        )
     }
 
     fn plan_format(
@@ -236,6 +292,7 @@ impl UploadJob {
         public_key: &RsaPublicKey,
         opts: &UploadOptions,
         backblaze: bool,
+        now: i64,
     ) -> Result<Option<Self>> {
         let files: Vec<PendingFile> = pending_files(index, backblaze)?
             .into_iter()
@@ -260,7 +317,10 @@ impl UploadJob {
             chunk.file_id =
                 ids[chunk.source][usize::try_from(chunk.id_slot()).unwrap_or(usize::MAX)];
         }
-        let timestamp = index.next_upload_stamp(chrono::Utc::now().timestamp())?;
+        let path_ids = ids.iter().map(|slots| slots[0]).collect();
+        // No upload resumes, so part lines held for an earlier attempt are dead.
+        index.discard_done_parts(None)?;
+        let timestamp = index.next_upload_stamp(now)?;
         let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
         let version_keys = files
             .iter()
@@ -270,6 +330,8 @@ impl UploadJob {
             files,
             plan,
             n_chunks,
+            path_ids,
+            created_ms: HashMap::new(),
             public_key: public_key.clone(),
             catalog: !backblaze,
             keys,
@@ -304,10 +366,17 @@ impl UploadJob {
 
     fn read_chunk(&mut self, spec: &ChunkSpec) -> std::io::Result<Vec<u8>> {
         let file = &self.files[spec.source];
-        let now = Stat::of(&std::fs::metadata(&file.path)?);
-        if now != file.stat {
+        let meta = std::fs::metadata(&file.path)?;
+        if Stat::of(&meta) != file.stat {
             return Err(std::io::Error::other("changed since planning"));
         }
+        self.created_ms.entry(spec.source).or_insert_with(|| {
+            meta.created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| u64::try_from(d.as_millis()).ok())
+        });
+        let file = &self.files[spec.source];
         if self.reader.as_ref().map(|(s, _)| *s) != Some(spec.source) {
             self.reader = Some((spec.source, std::fs::File::open(&file.path)?));
         }
@@ -364,11 +433,25 @@ impl UploadJob {
             })
             .collect::<bzkit::Result<_>>()?;
 
+        let plain_sha1s: Vec<[u8; 20]> = kept
+            .par_iter()
+            .map(|(_, buf)| Sha1::digest(buf).into())
+            .collect();
         let mut records = Vec::with_capacity(kept.len());
+        let mut parts = Vec::with_capacity(kept.len());
         let mut sources = Vec::with_capacity(kept.len());
         let mut completed = Vec::new();
-        for ((spec, _), e) in kept.iter().zip(&entries) {
+        for (((spec, _), e), plain_sha1) in kept.iter().zip(&entries).zip(plain_sha1s) {
             let file = &self.files[spec.source];
+            let created_ms = self.created_ms.get(&spec.source).copied().flatten();
+            parts.push(PartFacts {
+                plain_sha1,
+                path_file_id: self.path_ids[spec.source],
+                large: spec.large,
+                created_ms,
+                size: file.stat.size,
+                mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
+            });
             records.push(ChunkRecord {
                 file_id: spec.file_id,
                 path: file.path.clone(),
@@ -396,6 +479,10 @@ impl UploadJob {
                     stat: file.stat,
                     sha1,
                     sealed_key: self.version_keys[spec.source].clone(),
+                    file_id: self.path_ids[spec.source],
+                    chunks: self.n_chunks[spec.source],
+                    large: spec.large,
+                    created_ms,
                 });
             }
         }
@@ -405,6 +492,7 @@ impl UploadJob {
             entries,
             sources,
             records,
+            parts,
             completed,
             changed,
         };
@@ -433,13 +521,40 @@ pub fn commit_batch(
 ) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let tx = index.begin()?;
-    for r in &b.records {
+    // The bz_done log (src/bzdone.rs) is written in this transaction, so a crash can't leave a
+    // file uploaded without its lines or the lines without the file.
+    let stamp = b
+        .records
+        .first()
+        .map(|r| r.stamp.as_str())
+        .unwrap_or_default();
+    let day = bzdone::day_of(&bzdone::file_fguid(fguid, 0, stamp));
+    for (i, r) in b.records.iter().enumerate() {
         index.record_chunk(&ChunkRecord {
             batch_fguid: fguid.to_string(),
             cvt: cvt.to_string(),
             uploaded_at: now,
             ..r.clone()
         })?;
+        let part = &b.parts[i];
+        if part.large && !failed.contains(&b.sources[i]) {
+            let facts = bzdone::FileFacts {
+                path: &r.path,
+                file_id: part.path_file_id,
+                size: part.size,
+                create_ms: part.created_ms,
+                mod_ms: part.mod_ms,
+            };
+            let part_fguid = bzdone::file_fguid(fguid, r.file_id, &r.stamp);
+            let line = bzdone::added_part(
+                &facts,
+                r.chunk_index,
+                r.file_id,
+                part.plain_sha1,
+                &part_fguid,
+            );
+            index.stage_done_part(&r.sealed_key, r.chunk_index, &line)?;
+        }
     }
     // Drives that gained a catalogued version; `unknown` when one's drive can't be told, which
     // falls back to republishing every drive.
@@ -448,6 +563,22 @@ pub fn commit_batch(
     let mut unknown = false;
     for c in b.completed.iter().filter(|c| !failed.contains(&c.source)) {
         index.mark_uploaded(&c.path, &c.stat, &c.sha1, &c.sealed_key)?;
+        let facts = bzdone::FileFacts {
+            path: &c.path,
+            file_id: c.file_id,
+            size: c.stat.size,
+            create_ms: c.created_ms,
+            mod_ms: u64::try_from(c.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
+        };
+        let file_fguid = bzdone::file_fguid(fguid, c.file_id, stamp);
+        if c.large {
+            // All parts are in: release them in order, then the reassembly record.
+            index.release_done_parts(&day, &c.path, &c.sealed_key)?;
+            let parts = u32::try_from(c.chunks).unwrap_or(u32::MAX);
+            index.log_done(&day, &[bzdone::reassembled(&facts, parts, &file_fguid)])?;
+        } else {
+            index.log_done(&day, &[bzdone::added_whole(&facts, c.sha1, &file_fguid)])?;
+        }
         if b.catalog {
             match crate::catalog::drive_for(&mut cache, std::path::Path::new(&c.path)) {
                 Ok(d) => {
@@ -478,6 +609,8 @@ pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<Hash
     for (s, r) in b.sources.iter().zip(&b.records) {
         if seen.insert(*s) {
             index.mark_rejected(&r.path, reason)?;
+            // Parts held for the refused file are never logged.
+            index.discard_done_parts(Some(&r.path))?;
         }
     }
     tx.commit()?;

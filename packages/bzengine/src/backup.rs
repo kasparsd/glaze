@@ -33,6 +33,9 @@ pub struct BackupOptions<'a> {
     pub max_failures: usize,
     pub public_key: &'a RsaPublicKey,
     pub catalog: Option<CatalogOptions<'a>>,
+    /// Where to write the `bz_done` daily files (see [`crate::bzdone`]); `None` keeps the log in
+    /// the index only.
+    pub done_log: Option<&'a std::path::Path>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +57,9 @@ pub struct PassReport {
     pub last_error: Option<String>,
     pub catalog_files: Option<usize>,
     pub catalog_error: Option<String>,
+    /// The `bz_done` files could not be brought up to date. The index holds every line, so the
+    /// next pass writes them.
+    pub done_log_error: Option<String>,
 }
 
 /// Where catalog blobs go. The live server in production, a fake in tests.
@@ -197,8 +203,19 @@ pub async fn upload_pass(
         max_failures,
         public_key,
         catalog,
+        done_log,
     } = options;
     let mut report = PassReport::default();
+    // Bring the log files up to date first: this repairs a crash between a commit and its append.
+    // A failure doesn't stop the backup; the index keeps the lines and health reports it.
+    let sync_log = |full: bool, report: &mut PassReport| {
+        if let Some(dir) = done_log {
+            if let Err(e) = crate::bzdone::sync_files(ix, dir, full) {
+                report.done_log_error = Some(e.to_string());
+            }
+        }
+    };
+    sync_log(true, &mut report);
     let backblaze = id.endpoints.cluster_hosts;
     let plan = if backblaze {
         UploadJob::plan_backblaze
@@ -256,6 +273,7 @@ pub async fn upload_pass(
                         let fguid = livewire::fguid(&hguid, 0, &t.cvt, when)?;
                         let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
                         upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
+                        sync_log(false, &mut report);
                         report.batches_ok += 1;
                         let bytes = sealed.wire_len() as u64;
                         report.bytes += bytes;

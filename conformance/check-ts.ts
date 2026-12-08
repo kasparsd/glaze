@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { buildBzffChunk, encodeBzmany2, decodeBzmany2, decodeBzffChunk, hasBzffPayloadTerminator, jamcrc32, verifyBzffTrailer } from '../packages/protocol-ts/src/bzmany2.ts';
 import { decodeBzftp, encodeBzftp } from '../packages/protocol-ts/src/bzftp.ts';
 import { makeProdFguid } from '../packages/protocol-ts/src/bzformat.ts';
+import { encodeBzdoneLine, parseBzdoneLine, bzdoneFileName, type BzdoneLine } from '../packages/protocol-ts/src/bzdone.ts';
 
 function rejected(decode: () => boolean): boolean {
   try { return !decode(); } catch { return true; }
@@ -11,7 +12,7 @@ function rejected(decode: () => boolean): boolean {
 
 const dir = new URL('./vectors/', import.meta.url);
 let failures = 0;
-for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+for (const f of readdirSync(dir).filter((n) => n.endsWith('.json') && n.startsWith('bzmany2-'))) {
   const v = JSON.parse(readFileSync(new URL(f, dir), 'utf8'));
   const [c, vlt, t] = v.inputs.cvt.split('_').map((s: string) => s.slice(1));
   const fguid = makeProdFguid({ hguid: v.inputs.hguid, fileId: 0, when: new Date(v.inputs.fguid_unix_seconds * 1000), cluster: c, vault: vlt, target: t });
@@ -43,6 +44,38 @@ for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
   }
   for (const [name, ok] of checks) {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${v.name}: ${name}`);
+    if (!ok) failures++;
+  }
+}
+
+// bz_done v5 line vectors
+{
+  const v = JSON.parse(readFileSync(new URL('bzdone-v5.json', dir), 'utf8'));
+  const big = (s: string | null) => (s === null ? null : BigInt(s));
+  const bigHex = (s: string | null) => (s === null ? null : BigInt('0x' + s));
+  for (const c of v.lines) {
+    const x = c.fields;
+    const line: BzdoneLine = {
+      action: x.action, flags: x.flags, timestamp: x.timestamp, fguid: x.fguid, thread: x.thread,
+      fileId: BigInt('0x' + x.file_id_hex),
+      chunk: x.chunk.kind === 'part' ? { kind: 'part', index: x.chunk.n }
+        : x.chunk.kind === 'reassembly' ? { kind: 'reassembly', count: x.chunk.n } : { kind: x.chunk.kind },
+      sha1: x.sha1_hex, createMs: big(x.create_ms), modMs: big(x.mod_ms), chunkFileId: bigHex(x.chunk_file_id_hex),
+      size: BigInt(x.size), path: x.path,
+    };
+    const parsed = parseBzdoneLine(c.line);
+    for (const [name, ok] of [
+      ['encode', encodeBzdoneLine(line) === c.line],
+      ['parse round-trip', encodeBzdoneLine(parsed) === c.line && parsed.path === x.path],
+      ['file name', bzdoneFileName(x.timestamp) === c.file_name],
+    ] as [string, boolean][]) {
+      console.log(`${ok ? 'ok  ' : 'FAIL'} ${v.name}: ${c.label}: ${name}`);
+      if (!ok) failures++;
+    }
+  }
+  for (const c of v.invalid) {
+    const ok = rejected(() => { parseBzdoneLine(c.line); return true; });
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${v.name}: rejects ${c.label}`);
     if (!ok) failures++;
   }
 }

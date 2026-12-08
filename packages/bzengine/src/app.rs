@@ -23,6 +23,7 @@ pub const HEALTH_CONDITIONS: &[&str] = &[
     "pending",
     "rejected",
     "unreadable",
+    "bzdone",
     "full_disk_access",
     "drives",
     "drive_absent",
@@ -54,7 +55,8 @@ impl ConditionKind {
 /// The kind of a condition name. Unknown names are problems.
 ///
 /// * problem: `unregistered`, `moved`, `recovery`, `catalog` (overdue), `unverified`, `stale`,
-///   `rejected`, `unreadable`, `full_disk_access`, `drives` (absent past the grace period)
+///   `rejected`, `unreadable`, `bzdone` (the backup log disagrees with its files, would shrink, or
+///   skipped a path), `full_disk_access`, `drives` (absent past the grace period)
 /// * progress: `pending`
 /// * info: `drive_absent` (a source volume is not connected, still within the grace period)
 #[must_use]
@@ -342,6 +344,9 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
             "unreadable",
             format!("{unreadable} {noun} can't be read{first}"),
         ));
+    }
+    if let Some(detail) = index.done_alert()? {
+        conditions.push(("bzdone", detail));
     }
     if inputs.registered && !inputs.sources.is_empty() && inputs.full_disk_access == Some(false) {
         conditions.push((
@@ -802,6 +807,24 @@ mod tests {
         )
         .unwrap();
         assert!(!kinds(&evaluate_health(&ix, inputs(now, 900)).unwrap()).contains(&"drives"));
+    }
+
+    #[test]
+    fn a_log_that_would_shrink_is_a_bzdone_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open_in_memory().unwrap();
+        let now = 1_000_000;
+        assert!(!kinds(&evaluate_health(&ix, inputs(now, 900)).unwrap()).contains(&"bzdone"));
+        // Something longer than the log was published, as after restoring an older index.
+        crate::bzdone::record_published(&ix, dir.path(), "20261207", b"a\nb\n").unwrap();
+        assert!(crate::bzdone::check_not_shrunk(&ix, dir.path()).is_err());
+        let r = evaluate_health(&ix, inputs(now, 900)).unwrap();
+        assert!(
+            detail(&r, "bzdone").contains("shorter log"),
+            "{:?}",
+            r.conditions
+        );
+        assert_eq!(condition_kind("bzdone"), ConditionKind::Problem);
     }
 
     #[test]

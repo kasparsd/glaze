@@ -11,14 +11,15 @@ wire), REPORTED (the client's author said so), ASSUMED.
 
 ## Gaps today (2026-12-08)
 
-Gaps 1, 2 and 3 are closed (steps 1 and 2 below). They stay in the table with their evidence.
+Gaps 1, 2 and 3 are closed (steps 1 and 2 below). Gap 4 is half closed: Glaze writes the `bz_done`
+log locally and doesn't publish it (step 3 below). They stay in the table with their evidence.
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
 | 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed.** Both destinations plan as the client does (`pack::plan_official`): files under 2.5 MiB whole and batched (up to 999 files or 2.5 MiB), medium files whole and one per POST, files over 100 MiB in 10 MiB parts, one part per POST. Cutoffs are named constants in `bzkit/src/pack.rs` | REPORTED, version-specific ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
-| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | Glaze's own catalog: deflated JSON segments sealed with AES-256-GCM, stored through `/glaze/v1/blobs` (self-hosted only); nothing on Backblaze | v5 line layout from public parsers; `bz_comb` byte layout unverified |
+| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | **Half closed.** The log is written locally, append-only, for both destinations ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)). It is not uploaded: `bz_comb`'s byte layout is unverified, so `upload_bz_comb` stops at an "unverified format" error. Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery; nothing on Backblaze | v5 line layout from public parsers; `bz_comb` container start captured, inner layout unverified |
 | 5 | Server endpoints | the datacenter API only | self-hosted adds `/glaze/v1/get_chunk` (fetch by fileId and timestamp), `blobs`, `hosts`, `max-file-id` ([recovery.md §3](recovery.md#3-server-api-glaze-extension-under-glazev1)) | the restore direction (`download_b1_files_from_vault`) is unverified |
 | 6 | Key custody | public key on the client; private key on Backblaze's servers (escrow, or PEK-protected) | self-hosted: the private key never leaves the client (recovery key) | REPORTED |
 
@@ -69,10 +70,55 @@ Each step lands on its own and keeps both destinations restorable.
      when a batch could pass 16 MiB.
    - **Order unchanged.** The queue still leads with the smallest file per drive, then size
      ascending, and there is no resume. Resume of the 10 MiB parts is a later step.
-3. **`bz_done` catalog (gap 4).** Write v5 lines as the official client does and upload them the
-   way it does. Start with what the public parsers confirm. Capture `upload_bzcomb` before relying
-   on the `bz_comb` layout. Without this, Backblaze can't show, restore, or age out Glaze uploads,
-   and the author says the server cleans up chunks no `bz_done` records.
+3. **`bz_done` catalog (gap 4). Local log done, upload gated.**
+   - **Done.** Every completed upload appends v5 lines to `bz_done_YYYYMMDD_0.dat` under
+     `bzdata/bzbackup/bzdatacenter/` in the profile: `+` per whole file, `+` per large-file part
+     with its `cf<16hex>` id, and `!` when all parts are in. The index is the source of truth and
+     the files are written from it, so a crash never loses or repeats a line. The log never
+     shrinks, and a shorter one is refused before any publication (`bzdone` health condition).
+     Codec in `bzkit::bzdone`, with a TypeScript original and a Swift port, checked by
+     `conformance/vectors/bzdone-v5.json`. Details and every ASSUMED value: [spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3).
+   - **Not done: the `-` line is not wired.** `Index::log_deleted` writes it, but a scan doesn't
+     notice a file that vanished (issue #1), so nothing calls it. `=` and `x` lines are never
+     written: Glaze doesn't dedup across paths, and no source says when the client writes `x`.
+   - **Not done: upload.** `bzengine::bzdone::upload_bz_comb` checks the never-shrink rule and
+     returns `Error::BzCombUnverified`. Nothing calls it. Backblaze therefore still can't show,
+     restore or age out Glaze uploads, and the author says the server cleans up chunks no
+     `bz_done` records. The self-hosted server has a modelled `upload_bzcomb` route that stores
+     the bytes as sent, ready for when the client can produce them.
+   - **What is known of `bz_comb`.** The request is `POST upload_bzcomb` (control cluster),
+     multipart, the file in field `bzdata` (`bzdataz.zip`) and `dstfilename=bz_comb_YYYYMMDD_1.bzcf`.
+     The container starts `bzcf_vr1`, the 24-hex hguid, the 8-digit date, `bzx<7 digits>`,
+     `bzy<7 digits>`, `sbsbsbsb`, then a `bzff32` chunk with `-`-filled fileId and timestamp slots
+     ([capture-log §6](../protocol/capture-log.md)). The 10.0.2 client prepares, transmits and
+     verifies combs, and keeps `CurrentBzCombs(BzDoneFilename, BzIndexSha1, BzffSha1,
+     BzIndexSize, BzffCrc32, BzDoneSize, BzCombData)` ([client-revisions §4.5](../protocol/client-revisions.md)).
+   - **Capture still needed.** The container's inside is not documented, and a wrong guess could
+     make Backblaze's readers refuse or misread the whole backup. Capture it from the stock client
+     ([capture-plan E1](../protocol/capture-plan.md)), with `bz_done` copied at the same moment:
+     1. Install 10.0.4 in a throwaway account, back up three files, and wait for the first comb:
+        a small text file, a second file whose name is long and non-ASCII, and the same small
+        file edited and backed up again.
+     2. Capture the `upload_bzcomb` request body in full (the `bzdata` part, unzipped) and the
+        response, and copy `bz_done_YYYYMMDD_0.dat` and `bzfileids.dat` from the same minute.
+     3. Look for, in the unzipped `bzdata`: what `bzx` and `bzy` count (bytes, lines, chunks),
+        what sits between `sbsbsbsb` and the first `bzff32`, whether the stripped section has its
+        own marker and how it drops the path (hash, id, or nothing), the inner `bzff32` payload
+        (zlib of the whole day's `bz_done`, or per line), and what `BzIndexSha1`, `BzffSha1`,
+        `BzIndexSize` and `BzffCrc32` hash.
+     4. Capture a second comb after one more backup the same day: does the comb carry the whole
+        day's log again, or only the new lines? The file name ends `_1`, so find what `_0`/`_1`
+        mean.
+     5. Decrypt the inner `bzff32` with the escrowed key (as capture-log §7 does) and diff the
+        plaintext against the copied `bz_done`. That settles whether the official log's flags,
+        thread and filler columns match Glaze's ASSUMED ones.
+     6. Run `bz_comb_inventory` before and after, to see what the server stores per day.
+
+     With that, `upload_bz_comb` can build the container and `record_published` can store what
+     it sent. Until then it must not be called.
+   - **Next check.** Compare a real client's `bz_done` with Glaze's for the same files (from the
+     capture above, or by installing the stock client on the same tree). Differences in flags,
+     thread, timestamps or the `-`/`!` shapes are fixed in one place, `bzkit::bzdone`.
 4. **Retire the Glaze extensions (gaps 4, 5).** Once restore works from the official catalog and
    the official restore path, recovery reads `bz_done` instead of Glaze segments, and
    `/glaze/v1/*` goes away. Until restore is verified the extensions stay, marked transitional.
@@ -86,9 +132,9 @@ conditions, the watcher, and the app. They must not change what goes on the wire
 ## Effect on open work
 
 - **Issue #1, index retention.** Pruning on Backblaze is the server's job and reads `bz_done`, so it
-  waits for step 3. Local pruning never drops rows the server may still need. The `file_ids` table
-  is never pruned, so a re-created file gets its old fileId back. Step 3 hooks in at the point the
-  engine records a finished batch (`upload.rs`, `record_chunk`): each recorded chunk already
-  carries its fileId, stamp and part number, which is what a `bz_done` v5 line needs.
+  waits for step 3's upload. Local pruning never drops rows the server may still need, and never
+  touches `done_log`, which is append-only. The `file_ids` table is never pruned, so a re-created
+  file gets its old fileId back. Tombstoning is where the `-` line gets wired: detect a deleted
+  file, then call `Index::log_deleted`.
 - **Issue #2, resumable uploads.** With step 2, resume applies only to 10 MiB large-file parts, as
   in the official client, and each part keeps its fileId. Not built yet.

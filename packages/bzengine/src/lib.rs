@@ -14,6 +14,7 @@
 
 pub mod app;
 pub mod backup;
+pub mod bzdone;
 pub mod catalog;
 pub mod daemon;
 pub mod drives;

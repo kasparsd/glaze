@@ -1,17 +1,23 @@
 //! Shared conformance vectors (`conformance/vectors/*.json`, generated from the canonical
 //! TypeScript codec): the Rust implementation must reproduce every vector byte-for-byte.
 
+use bzkit::bzdone::{self, Action, ChunkInfo, Line};
 use bzkit::{bzftp, livewire};
 use chrono::{TimeZone, Utc};
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// The `bzmany2-*` vectors (the batch codec). Other families have their own test below.
 fn vectors() -> Vec<(String, Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors");
     let mut out: Vec<(String, Value)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "json")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("bzmany2-"))
+        })
         .map(|p| {
             (
                 p.display().to_string(),
@@ -116,6 +122,69 @@ fn rust_reproduces_every_conformance_vector() {
         assert_eq!(
             format!("{:x}", livewire::jamcrc32(b"")),
             s(p, "jamcrc32_empty")
+        );
+    }
+}
+
+fn opt_u64(v: &Value, radix: u32) -> Option<u64> {
+    v.as_str().map(|s| u64::from_str_radix(s, radix).unwrap())
+}
+
+#[test]
+fn rust_reproduces_the_bz_done_line_vectors() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors/bzdone-v5.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for case in v["lines"].as_array().unwrap() {
+        let label = s(case, "label");
+        let x = &case["fields"];
+        let chunk = &x["chunk"];
+        let n = || u32::try_from(chunk["n"].as_u64().unwrap()).unwrap();
+        let line = Line {
+            action: match s(x, "action") {
+                "+" => Action::Added,
+                "=" => Action::Deduplicated,
+                "-" => Action::Deleted,
+                "x" => Action::Expired,
+                _ => Action::Reassembled,
+            },
+            flags: s(x, "flags").into(),
+            timestamp: s(x, "timestamp").into(),
+            fguid: s(x, "fguid").into(),
+            thread: s(x, "thread").into(),
+            file_id: u64::from_str_radix(s(x, "file_id_hex"), 16).unwrap(),
+            chunk: match s(chunk, "kind") {
+                "whole" => ChunkInfo::Whole,
+                "part" => ChunkInfo::Part(n()),
+                "reassembly" => ChunkInfo::Reassembly(n()),
+                _ => ChunkInfo::None,
+            },
+            sha1: x["sha1_hex"]
+                .as_str()
+                .map(|h| hex::decode(h).unwrap().try_into().unwrap()),
+            create_ms: opt_u64(&x["create_ms"], 10),
+            mod_ms: opt_u64(&x["mod_ms"], 10),
+            chunk_file_id: opt_u64(&x["chunk_file_id_hex"], 16),
+            size: s(x, "size").parse().unwrap(),
+            path: s(x, "path").into(),
+        };
+        assert_eq!(line.encode().unwrap(), s(case, "line"), "{label}: encode");
+        assert_eq!(
+            Line::parse(s(case, "line")).unwrap(),
+            line,
+            "{label}: parse"
+        );
+        assert_eq!(
+            bzdone::file_name(&line.timestamp),
+            s(case, "file_name"),
+            "{label}: file name"
+        );
+    }
+    for case in v["invalid"].as_array().unwrap() {
+        assert!(
+            Line::parse(s(case, "line")).is_err(),
+            "accepted invalid line: {}",
+            s(case, "label")
         );
     }
 }

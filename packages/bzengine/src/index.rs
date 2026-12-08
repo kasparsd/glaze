@@ -182,7 +182,7 @@ pub fn interval_elapsed(last: Option<i64>, min_secs: u64, now: i64) -> bool {
 }
 
 pub struct Index {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// Versions written in the official envelope (both destinations) are named by a short opaque
@@ -286,7 +286,29 @@ impl Index {
                part    INTEGER NOT NULL,
                file_id INTEGER NOT NULL UNIQUE,
                PRIMARY KEY(path, part)
-             );",
+             );
+             -- The bz_done log (src/bzdone.rs): the index is its source of truth, the daily
+             -- files are written from these rows. Append-only: rows are never updated or deleted.
+             CREATE TABLE IF NOT EXISTS done_log(
+               seq  INTEGER PRIMARY KEY AUTOINCREMENT,
+               day  TEXT NOT NULL,
+               line TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS done_log_day ON done_log(day, seq);
+             CREATE TABLE IF NOT EXISTS done_parts(
+               path TEXT NOT NULL, version_key BLOB NOT NULL, chunk_index INTEGER NOT NULL,
+               line TEXT NOT NULL,
+               PRIMARY KEY(path, version_key, chunk_index)
+             );
+             CREATE TABLE IF NOT EXISTS done_files(
+               day TEXT PRIMARY KEY, bytes INTEGER NOT NULL, lines INTEGER NOT NULL,
+               last_seq INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS done_published(
+               day TEXT PRIMARY KEY, bytes INTEGER NOT NULL, sha1 TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS done_deleted(path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS done_meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )?;
         Self::init_chunks(&conn)?;
         // The drive a completed file belongs to, so the catalog can be built per drive without
@@ -886,6 +908,19 @@ impl Index {
         let first = reserve_file_ids(&tx, n)?;
         tx.commit()?;
         Ok(first)
+    }
+
+    /// Record that `path`'s id slot `part` is `file_id` (read back from an uploaded `bz_done`
+    /// log), unless the slot or the id is already taken, and keep the counter above it.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn claim_file_id(&self, path: &str, part: u64, file_id: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO file_ids(path, part, file_id) VALUES (?1, ?2, ?3)",
+            params![path, to_db(part), to_db(file_id)],
+        )?;
+        self.raise_next_file_id(file_id.saturating_add(1))
     }
 
     /// The lifetime ids of each `(path, slots)`: slot 0 is the path's fileId, the way the stock

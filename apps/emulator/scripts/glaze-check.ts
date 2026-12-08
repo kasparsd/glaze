@@ -182,6 +182,31 @@ try {
   const clash2 = await upload([sameStamp]);
   check(clash2.status === 409 && /chunk 0000000000000002 at 20261208090000/.test(await clash2.text()), 'the same fileId and timestamp with other content is still a conflict');
   check((await upload([v2])).status === 200, 'repeating the new version is idempotent');
+
+  // upload_bzcomb (MODELLED: stored opaque, the name checked; docs/approach/protocol-parity.md).
+  const combBody = Buffer.concat([Buffer.from('bzcf_vr1'), crypto.randomBytes(40)]);
+  const multipart = (fields: Array<[string, Buffer | string]>): { body: Buffer; type: string } => {
+    const boundary = '----glazecheck' + crypto.randomBytes(6).toString('hex');
+    const chunks: Buffer[] = [];
+    for (const [name, value] of fields) {
+      chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"${name === 'bzdata' ? '; filename="bzdataz.zip"' : ''}\r\n\r\n`), Buffer.isBuffer(value) ? value : Buffer.from(value), Buffer.from('\r\n'));
+    }
+    chunks.push(Buffer.from(`--${boundary}--\r\n`));
+    return { body: Buffer.concat(chunks), type: `multipart/form-data; boundary=${boundary}` };
+  };
+  const comb = (tok: string | undefined, fields: Array<[string, Buffer | string]>) => {
+    const m = multipart(fields);
+    return fetch(`${url}/api/upload_bzcomb`, { method: 'POST', headers: { ...(tok ? { authorization: tok } : {}), 'content-type': m.type }, body: m.body });
+  };
+  let r2 = await comb(tA, [['dstfilename', 'bz_comb_20261207_1.bzcf'], ['bzdata', combBody]]);
+  check(r2.status === 200 && /result="true"/.test(await r2.text()), 'upload_bzcomb stores a combined log');
+  r2 = await fetch(`${url}/glaze/v1/blobs/bzcomb/bz_comb_20261207_1.bzcf`, { headers: { authorization: tA } });
+  check(r2.status === 200 && (await bytesOf(r2)).equals(combBody), 'the stored combined log is the exact bytes sent');
+  // The blob listing below is asserted exactly, so remove it (the combined log is not a Glaze blob).
+  await del('bzcomb/bz_comb_20261207_1.bzcf', tA);
+  check((await comb(undefined, [['dstfilename', 'bz_comb_20261207_1.bzcf'], ['bzdata', combBody]])).status === 401, 'upload_bzcomb without a token is refused');
+  check((await comb(tA, [['dstfilename', '../etc/passwd'], ['bzdata', combBody]])).status === 400, 'upload_bzcomb refuses a name that is not bz_comb_YYYYMMDD_N.bzcf');
+  check((await comb(tA, [['dstfilename', 'bz_comb_20261207_1.bzcf']])).status === 400, 'upload_bzcomb refuses a request with no bzdata');
   check((await getChunk(glaze, null)).status === 404, 'a request without a timestamp finds no chunk stored under one');
   check((await getChunk(glaze, '20250101000000')).status === 404, 'an unknown timestamp finds nothing');
   check((await getChunk(glaze, 'yesterday')).status === 400, 'a malformed timestamp is a bad request');

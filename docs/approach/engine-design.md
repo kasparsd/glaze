@@ -27,7 +27,7 @@ RSA public key inside each chunk, so the index keeps no key for a version and na
 a random 16-byte tag. Restore unseals the first 256 bytes of each chunk with the private key.
 Versions uploaded before this keep a sealed file key in the index and the old
 `flag + IV + ciphertext` payload. Restore still reads them. Backblaze's native inner
-records, catalog publication, and restore of a Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
+records, `bz_comb` publication, and restore of a Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Uploading
 
@@ -63,6 +63,28 @@ Restore re-downloads, unseals the file key (from each chunk, or from the index f
 old version), decrypts, inflates and verifies against the stored SHA-1 before writing. Decryption happens on the user's machine. That is the
 privacy gain over Backblaze's web, ZIP and USB restores, which by design need the
 private key on Backblaze's servers ([author](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzp27m7/)).
+
+## The `bz_done` log
+
+Every completed upload also appends to the official backup log, `bz_done_YYYYMMDD_0.dat`,
+under `bzdata/bzbackup/bzdatacenter/` in the profile's directory. The format and the values that
+are still assumed are in [spec.md §4](../protocol/spec.md#what-glaze-writes-locally-step-3).
+
+- **The index is the source of truth.** Lines are rows of `done_log`, written in the transaction
+  that marks a file uploaded (`upload::commit_batch`). The daily file is written from those
+  rows (`bzdone::sync_files`), at the start of a pass and after every committed batch.
+- **Crash safe.** A crash between the commit and the append loses nothing, a crash during the
+  append leaves a half line that the next sync completes, and a crash after the append adds
+  nothing twice. The sync compares the file with the rows instead of keeping a counter it must
+  trust.
+- **Never shrinking.** Files only grow. Before any publication the log must be at least as long
+  as, and start with the same bytes as, the last published one. The published length is kept in
+  the index and in `bz_published.json` beside the logs, so a restored index doesn't forget it. A
+  failure raises the `bzdone` health condition.
+- **Not published yet.** `bz_comb`'s byte layout is unverified, so nothing uploads the log. The
+  capture that unblocks it is in [protocol-parity.md](protocol-parity.md#gap-4-the-bz_done-catalog).
+- **Not a replacement for the index.** The index still drives dirty checks, restore and the
+  encrypted catalog. The log is what Backblaze's own readers need.
 
 ## Lessons from the official client
 
