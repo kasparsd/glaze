@@ -79,6 +79,11 @@
             {#each store.issuesOn(iosPrimary) as i (i.id)}<Row title={i.title} icon="alert-triangle" iconTone="warn" />{/each}
           </Group>
         {/if}
+        {#if live}
+          <Group footer="Encrypted iPhone backups include apps, messages and settings. Glaze on the Mac uploads each new one.">
+            <Row title="iPhone backup on this Mac" subtitle="Made by Finder over Wi-Fi" icon="smartphone" iconTone="ok">{#snippet trailing()}3 days ago{/snippet}</Row>
+          </Group>
+        {/if}
         <Group>
           <Row title="Files" subtitle="{f.count(computer.files)} files" icon="folder" iconTone="busy" chevron onclick={() => { tab = 'browse'; trail = []; file = null; }} />
           <Row title="Size" icon="hard-drive">{#snippet trailing()}{f.bytes(computer!.bytes)}{/snippet}</Row>
@@ -111,6 +116,20 @@
       {:else}
         <Group>
           <Row title={store.account.email} subtitle={store.account.plan} icon="user" iconTone="busy" />
+        </Group>
+        <Group title="This iPhone" footer={store.phone.enabled
+          ? 'Uses one of your account’s computer licences. No app on iOS can read other apps, messages or settings. For those, turn on encrypted backups to your Mac, and Glaze backs those up too.'
+          : 'Most people don’t need this. Glaze on your Mac already backs up iCloud Photos, iCloud Drive and the encrypted backups your iPhone makes to it.'}>
+          <Row title="Back up this iPhone" subtitle="Experimental" icon="smartphone" iconTone="busy">
+            {#snippet trailing()}<Toggle checked={store.phone.enabled} onchange={(v) => store.setPhoneBackup(v)} />{/snippet}
+          </Row>
+          {#if store.phone.enabled}
+            <Row title="Photos and videos" subtitle="Originals, including ones only in iCloud" icon="image" iconTone="ok">
+              {#snippet trailing()}<Toggle checked={store.phone.photos} onchange={(v) => (store.phone.photos = v)} />{/snippet}
+            </Row>
+            <Row title="Folders" subtitle={store.phone.folders.join(', ')} icon="folder" iconTone="busy" chevron onclick={() => {}} />
+            <Row title="When" subtitle="Overnight, while charging on Wi-Fi · {f.count(store.phone.pending)} items waiting" icon="clock" />
+          {/if}
         </Group>
         <Group title="Notifications" footer="The phone is the safety net: it notices when a computer goes quiet, even if that computer can’t tell you.">
           <Row title="Computer stops backing up" icon="bell" iconTone="error">{#snippet trailing()}<Toggle checked={store.settings.notifyStale} onchange={(v) => (store.settings.notifyStale = v)} />{/snippet}</Row>
