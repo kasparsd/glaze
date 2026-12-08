@@ -1,6 +1,7 @@
 //! Shared backup health evaluation and upload batch preparation.
 
 use crate::index::{Counts, Index, StoredDrive};
+use crate::profile::ProfileMeta;
 use crate::upload::{SealedBatch, UploadJob};
 use crate::Result;
 use std::collections::HashSet;
@@ -36,6 +37,46 @@ pub struct HealthReport {
     pub counts: Counts,
     pub drives: Vec<StoredDrive>,
     pub last_backup_at: Option<i64>,
+}
+
+/// Evaluate health for a profile directory: reads the recovery key's presence from disk, so
+/// every front end derives `missing_recovery` the same way.
+///
+/// # Errors
+/// On an index error.
+pub fn evaluate_profile_health(
+    index: &Index,
+    dir: &Path,
+    meta: &ProfileMeta,
+    flags: ProfileFlags,
+    limits: HealthLimits,
+) -> Result<HealthReport> {
+    let recovery_ready = std::fs::read(dir.join("keys/catalog.key")).is_ok_and(|k| k.len() == 32);
+    evaluate_health(
+        index,
+        HealthInputs {
+            backblaze: flags.backblaze,
+            registered: flags.registered,
+            missing_recovery: flags.identity_exists && !flags.backblaze && !recovery_ready,
+            sources: &meta.sources,
+            max_age_hours: limits.max_age_hours,
+            max_drive_absence_days: limits.max_drive_absence_days,
+            now: chrono::Utc::now().timestamp(),
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub struct ProfileFlags {
+    pub backblaze: bool,
+    pub registered: bool,
+    pub identity_exists: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct HealthLimits {
+    pub max_age_hours: u64,
+    pub max_drive_absence_days: u64,
 }
 
 pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<HealthReport> {

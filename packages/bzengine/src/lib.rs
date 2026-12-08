@@ -15,6 +15,7 @@
 pub mod app;
 pub mod backup;
 pub mod catalog;
+pub mod daemon;
 pub mod drives;
 pub mod error;
 pub mod excludes;
@@ -22,6 +23,8 @@ pub mod index;
 pub mod profile;
 pub mod recovery;
 pub mod scan;
+pub mod service;
+pub mod status;
 pub mod upload;
 pub mod verify;
 pub mod watch;

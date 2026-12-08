@@ -752,3 +752,217 @@ fn status_hook_fires_once_for_each_transition() {
     assert_eq!(log.matches("default: DRIVES --").count(), 1, "{log}");
     assert_eq!(log.matches("default: RESOLVED: DRIVES").count(), 1, "{log}");
 }
+
+// ---------------------------------------------------------------------------
+// daemon contract: status --all --json, pause/resume, service files
+// ---------------------------------------------------------------------------
+
+fn status_json(data: &std::path::Path) -> serde_json::Value {
+    let o = bz(data)
+        .args(["status", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "status --json must exit 0: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    serde_json::from_slice(&o.stdout).expect("stdout is exactly one JSON object")
+}
+
+#[test]
+fn status_json_on_an_empty_data_dir() {
+    let state = tempfile::tempdir().unwrap();
+    let j = status_json(state.path());
+    assert_eq!(j["v"], 1);
+    assert_eq!(j["backups"], serde_json::json!([]));
+    assert_eq!(j["daemon"]["running"], false);
+    assert_eq!(j["daemon"]["state"], "stopped");
+    assert_eq!(j["daemon"]["paused"], false);
+    assert!(j["daemon"]["pid"].is_null());
+    assert!(j["daemon"]["last_error"].is_null());
+}
+
+#[test]
+fn status_json_on_a_populated_data_dir() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
+    std::fs::write(tree.path().join("b.txt"), b"beta").unwrap();
+    out(bz(state.path())
+        .args(["--backup", "photos", "backup", "--dry-run"])
+        .arg(tree.path()));
+
+    let j = status_json(state.path());
+    let b = &j["backups"][0];
+    assert_eq!(b["name"], "photos");
+    assert_eq!(b["registered"], false);
+    assert!(b["server"].is_null());
+    assert_eq!(b["destination"], "glaze");
+    assert_eq!(b["recovery"], "unregistered");
+    assert_eq!(b["files"], 2);
+    assert_eq!(b["uploaded"], 0);
+    assert_eq!(b["pending"], 2);
+    assert_eq!(b["rejected"], 0);
+    assert!(b["last_backup_at"].is_null());
+    assert_eq!(
+        b["sources"][0].as_str().unwrap(),
+        std::path::absolute(tree.path()).unwrap().to_str().unwrap()
+    );
+    let conditions: Vec<&str> = b["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            assert!(h["detail"].is_string());
+            h["condition"].as_str().unwrap()
+        })
+        .collect();
+    assert!(
+        conditions.contains(&"unregistered") && conditions.contains(&"pending"),
+        "{conditions:?}"
+    );
+
+    // Exit 0 despite health problems; --check still exits 1.
+    bz(state.path())
+        .args(["status", "--all", "--check"])
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn pause_and_resume_toggle_the_file_and_show_in_json() {
+    let state = tempfile::tempdir().unwrap();
+    let flag = state.path().join("paused");
+
+    let s = out(bz(state.path()).arg("pause"));
+    assert!(s.contains("paused"), "{s}");
+    assert!(flag.exists());
+    assert_eq!(status_json(state.path())["daemon"]["paused"], true);
+
+    out(bz(state.path()).arg("pause")); // idempotent
+    assert!(flag.exists());
+
+    let s = out(bz(state.path()).arg("resume"));
+    assert!(s.contains("resumed"), "{s}");
+    assert!(!flag.exists());
+    assert_eq!(status_json(state.path())["daemon"]["paused"], false);
+    bz(state.path()).arg("resume").assert().success(); // idempotent
+}
+
+#[test]
+fn daemon_json_with_a_dead_pid_is_not_running() {
+    let state = tempfile::tempdir().unwrap();
+    std::fs::write(
+        state.path().join("daemon.json"),
+        r#"{"pid":4000000000,"state":"idle","paused":false,"started_at":1,"last_error":null,"updated_at":1,"backups":[]}"#,
+    )
+    .unwrap();
+    let j = status_json(state.path());
+    assert_eq!(j["daemon"]["running"], false);
+    assert_eq!(j["daemon"]["state"], "stopped");
+}
+
+#[test]
+fn second_daemon_on_the_same_data_dir_is_refused() {
+    use std::io::{BufRead, BufReader};
+    let state = tempfile::tempdir().unwrap();
+    let mut first = std::process::Command::new(assert_cmd::cargo::cargo_bin("bzclient"))
+        .arg("--data")
+        .arg(state.path())
+        .arg("daemon")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait for it to log that it started: the lock is held by then.
+    let mut line = String::new();
+    BufReader::new(first.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("daemon: started"), "{line}");
+    assert_eq!(status_json(state.path())["daemon"]["running"], true);
+
+    let s = out(bz(state.path()).arg("daemon"));
+    assert!(s.contains("already running"), "{s}");
+
+    first.kill().unwrap();
+    first.wait().unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn service_install_writes_the_service_file_and_uninstall_removes_it() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let svc = |args: &[&str]| {
+        let mut c = bz(state.path());
+        c.env("HOME", home.path()).arg("service").args(args);
+        c
+    };
+
+    let s = out(&mut svc(&["status"]));
+    assert!(s.contains("not installed"), "{s}");
+
+    let s = out(&mut svc(&["install", "--no-load"]));
+    assert!(s.contains("installed"), "{s}");
+    let data = std::path::absolute(state.path()).unwrap();
+    let exe = std::fs::canonicalize(assert_cmd::cargo::cargo_bin("bzclient")).unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        let plist = home
+            .path()
+            .join("Library/LaunchAgents/net.glaze.bzclient.plist");
+        let text = std::fs::read_to_string(&plist).unwrap();
+        for needle in [
+            "<string>--data</string>",
+            "<string>daemon</string>",
+            "<key>RunAtLoad</key>",
+            "<key>KeepAlive</key>",
+            "<key>LowPriorityIO</key>",
+            "<integer>10</integer>",
+            "net.glaze.bzclient",
+        ] {
+            assert!(text.contains(needle), "{needle}:\n{text}");
+        }
+        assert!(
+            text.contains(&format!("<string>{}</string>", data.display())),
+            "{text}"
+        );
+        assert!(text.contains(&format!("{}/logs/daemon.log", data.display())));
+        assert!(
+            text.contains(exe.file_name().unwrap().to_str().unwrap()),
+            "{text}"
+        );
+        let lint = std::process::Command::new("plutil")
+            .arg("-lint")
+            .arg(&plist)
+            .output()
+            .unwrap();
+        assert!(lint.status.success(), "{lint:?}");
+        let s = out(&mut svc(&["status"]));
+        assert!(s.contains("service: installed"), "{s}");
+        assert!(svc(&["uninstall", "--no-load"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!plist.exists());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let unit = home
+            .path()
+            .join(".config/systemd/user/glaze-bzclient.service");
+        let text = std::fs::read_to_string(&unit).unwrap();
+        assert!(text.contains("daemon") && text.contains("--data"), "{text}");
+        assert!(svc(&["uninstall", "--no-load"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!unit.exists());
+    }
+    let s = out(&mut svc(&["uninstall", "--no-load"]));
+    assert!(s.contains("not installed"), "{s}");
+}

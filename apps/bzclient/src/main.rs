@@ -8,9 +8,11 @@
 //! batches regardless of how much is queued.
 
 use bzengine::app::{
-    evaluate_health, human_age, HealthCondition, HealthInputs, HealthReport, HEALTH_CONDITIONS,
+    evaluate_profile_health, human_age, HealthCondition, HealthLimits, HealthReport, ProfileFlags,
+    HEALTH_CONDITIONS,
 };
 use bzengine::backup::{upload_pass, BackupOptions, CatalogOptions};
+use bzengine::daemon::{self, DaemonState, Supervisor};
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
 use bzengine::profile::{
@@ -18,14 +20,16 @@ use bzengine::profile::{
 };
 use bzengine::recovery::RecoveryKey;
 use bzengine::scan::{self, ScanReport};
+use bzengine::service::{self, ServiceSpec};
 use bzengine::upload::{self, UploadOptions};
+use bzengine::watch::WatchEvent;
 use bzkit::crypto;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const BACKBLAZE_UPLOAD_SCOPE: &str =
@@ -155,7 +159,29 @@ enum Cmd {
         #[arg(long)]
         check_sha1: bool,
     },
-    /// Show identity and index state (use --all for every prefix, --check for health conditions).
+    /// Run the backup daemon: supervise every backup that has recorded sources, event-driven,
+    /// with a periodic full rescan. One per data directory; launchd/systemd run it at login
+    /// (`service install`). Its state is in `<data>/daemon.json`.
+    Daemon {
+        #[command(flatten)]
+        upload: UploadArgs,
+        /// Quiet period that coalesces bursts of change events.
+        #[arg(long, default_value_t = 2000)]
+        debounce_ms: u64,
+        /// Full rescan interval in hours: a safety net for missed change events (0 disables).
+        #[arg(long, default_value_t = 6, env = "BZCLIENT_RESCAN_HOURS")]
+        rescan_hours: u64,
+    },
+    /// Stop the daemon from starting new passes (a batch in flight finishes). `resume` undoes it.
+    Pause,
+    /// Let the daemon start passes again.
+    Resume,
+    /// Install, remove or inspect the login service that runs the daemon.
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
+    /// Show identity and index state (use --all for every backup, --check for health conditions).
     Status {
         /// Summarize every prefix under --data, not just the active one.
         #[arg(long)]
@@ -167,6 +193,10 @@ enum Cmd {
         /// Suppress normal stdout lines; only print holding conditions and errors on stderr.
         #[arg(long, short = 'q')]
         quiet: bool,
+        /// With --all: print one JSON object (daemon and every backup) and exit 0, even when
+        /// health conditions hold. The contract for front ends (docs/approach/macos-app.md).
+        #[arg(long, requires = "all", conflicts_with_all = ["check", "quiet", "notify_cmd"])]
+        json: bool,
         /// Maximum age in hours since last completed upload before `stale` holds (default: 26).
         #[arg(long, default_value_t = 26)]
         max_age_hours: u64,
@@ -177,6 +207,24 @@ enum Cmd {
         #[arg(long, requires = "check")]
         notify_cmd: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Write the service file and load it (LaunchAgent on macOS, systemd user unit on Linux).
+    Install {
+        /// Only write the file; don't call launchctl/systemctl.
+        #[arg(long)]
+        no_load: bool,
+    },
+    /// Unload the service and delete its file.
+    Uninstall {
+        /// Only delete the file; don't call launchctl/systemctl.
+        #[arg(long)]
+        no_load: bool,
+    },
+    /// Say whether the service is installed and loaded.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -226,9 +274,24 @@ struct Ctx {
     pass_lock: Arc<Mutex<()>>,
     /// Output prefix (`[name] `) when several prefixes report to one terminal.
     tag: String,
+    /// Timestamp every line (the daemon's log).
+    stamp: bool,
+}
+
+fn timestamp() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 impl Ctx {
+    /// The line prefix: timestamp (daemon only) then tag.
+    fn lead(&self) -> String {
+        if self.stamp {
+            format!("{} {}", timestamp(), self.tag)
+        } else {
+            self.tag.clone()
+        }
+    }
+
     /// Resolve what to cover: explicit paths are made absolute and recorded (with their
     /// excludes) in `prefix.json`; no paths replays what was recorded.
     fn plan(&self, paths: &[PathBuf], f: &Filters, record: bool) -> AnyResult<Plan> {
@@ -272,7 +335,14 @@ struct Plan {
 /// Print a line, tagged with the prefix name when several prefixes share the terminal.
 macro_rules! say {
     ($ctx:expr, $($arg:tt)*) => {
-        println!("{}{}", $ctx.tag, format_args!($($arg)*))
+        println!("{}{}", $ctx.lead(), format_args!($($arg)*))
+    };
+}
+
+/// `say!` for stderr.
+macro_rules! warn {
+    ($ctx:expr, $($arg:tt)*) => {
+        eprintln!("{}{}", $ctx.lead(), format_args!($($arg)*))
     };
 }
 
@@ -330,6 +400,16 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".bzclient")
     });
+    match &cli.cmd {
+        Cmd::Pause | Cmd::Resume => {
+            let pausing = matches!(cli.cmd, Cmd::Pause);
+            daemon::set_paused(&data_root, pausing)?;
+            println!("{}", if pausing { "paused" } else { "resumed" });
+            return Ok(ExitCode::SUCCESS);
+        }
+        Cmd::Service { cmd } => return service_cmd(cmd, &data_root),
+        _ => {}
+    }
     if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
         return verify(&data_root, &cli.prefix, paths, *check_sha1);
     }
@@ -343,11 +423,23 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         all: true,
         check,
         quiet,
+        json,
         max_age_hours,
         max_drive_absence_days,
         notify_cmd,
     } = &cli.cmd
     {
+        if *json {
+            let report = bzengine::status::report(
+                &store,
+                HealthLimits {
+                    max_age_hours: *max_age_hours,
+                    max_drive_absence_days: *max_drive_absence_days,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         return status_all(
             &store,
             &cli.prefix,
@@ -380,7 +472,24 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         _ => {}
     }
 
-    let ctx = open_ctx(&store, &cli.prefix, &rt, &pass_lock, false)?;
+    if let Cmd::Daemon {
+        upload,
+        debounce_ms,
+        rescan_hours,
+    } = &cli.cmd
+    {
+        return run_daemon(
+            &store,
+            &rt,
+            &pass_lock,
+            *upload,
+            *debounce_ms,
+            *rescan_hours,
+        )
+        .map(|()| ExitCode::SUCCESS);
+    }
+
+    let ctx = open_ctx(&store, &cli.prefix, &rt, &pass_lock, false, false)?;
 
     match cli.cmd {
         Cmd::Signin {
@@ -435,12 +544,13 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             debounce_ms,
         } => {
             let plan = ctx.plan(&sources.paths, &filters, true)?;
-            watch(&ctx, &plan, upload, debounce_ms)?;
+            watch(&ctx, &plan, upload, debounce_ms, None, None)?;
         }
         Cmd::Status {
             all: _,
             check,
             quiet,
+            json: _,
             max_age_hours,
             max_drive_absence_days,
             notify_cmd,
@@ -456,7 +566,13 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
                 },
             )
         }
-        Cmd::Verify { .. } => unreachable!("verify runs before writable state is opened"),
+        Cmd::Verify { .. }
+        | Cmd::Daemon { .. }
+        | Cmd::Pause
+        | Cmd::Resume
+        | Cmd::Service { .. } => {
+            unreachable!("handled before a backup is opened")
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -467,6 +583,7 @@ fn open_ctx(
     rt: &Arc<tokio::runtime::Runtime>,
     pass_lock: &Arc<Mutex<()>>,
     tagged: bool,
+    stamp: bool,
 ) -> AnyResult<Ctx> {
     Ok(Ctx {
         profile: store.profile(prefix)?,
@@ -477,6 +594,7 @@ fn open_ctx(
         } else {
             String::new()
         },
+        stamp,
     })
 }
 
@@ -509,7 +627,7 @@ fn run_all(
 ) -> AnyResult<()> {
     let mut ctxs = Vec::new();
     for name in store.names()? {
-        let ctx = open_ctx(store, &name, rt, pass_lock, true)?;
+        let ctx = open_ctx(store, &name, rt, pass_lock, true, false)?;
         let meta = ctx.profile.meta();
         if meta.sources.is_empty() {
             say!(
@@ -557,7 +675,7 @@ fn run_all(
                     std::thread::spawn(move || {
                         let r = absolute(&plan.roots).and_then(|roots| {
                             plan.roots = roots;
-                            watch(&ctx, &plan, upload, debounce_ms)
+                            watch(&ctx, &plan, upload, debounce_ms, None, None)
                         });
                         if let Err(e) = &r {
                             eprintln!("{}watch stopped: {e}", ctx.tag);
@@ -1051,40 +1169,336 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
 // watch / status
 // ============================================================================
 
-fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResult<()> {
+/// How long the daemon waits before retrying a failed pass or an unwatchable backup.
+const RETRY_AFTER: Duration = Duration::from_secs(120);
+/// How often a daemon's watch loop wakes to poll for pause, stop and recorded-source changes.
+const TICK: Duration = Duration::from_secs(1);
+
+/// What a watch loop owes: a pass held back by a pause, a retry after a failure, the next
+/// full rescan. Only the daemon (a `Supervisor`) uses these.
+struct Owed {
+    pass: bool,
+    retry_at: Option<Instant>,
+    next_rescan: Option<Instant>,
+    next_meta_check: Instant,
+}
+
+/// Back up, then keep backing up as files change. With a `Supervisor` (the daemon) it also
+/// reports its activity, holds passes while paused, retries failures, rescans every `rescan`,
+/// stops on request, and returns when the backup's recorded sources change (so the caller
+/// restarts it with the new ones).
+fn watch(
+    ctx: &Ctx,
+    plan: &Plan,
+    args: UploadArgs,
+    debounce_ms: u64,
+    sup: Option<&Supervisor>,
+    rescan: Option<Duration>,
+) -> AnyResult<()> {
     let ix = ctx.profile.index()?;
     let excludes = ctx.profile.excludes(&plan.excludes)?;
     let roots = &plan.roots;
-    print_scan(ctx, &scan::scan(&ix, roots, &excludes)?);
-    pass(ctx, &ix, args)?;
+    let name = ctx.profile.name.as_str();
+    let phase = |p: DaemonState| {
+        if let Some(s) = sup {
+            s.set_phase(name, p);
+        }
+    };
+    let full_scan = || -> bzengine::Result<()> {
+        phase(DaemonState::Scanning);
+        let r = scan::scan(&ix, roots, &excludes);
+        phase(DaemonState::Idle);
+        print_scan(ctx, &r?);
+        Ok(())
+    };
+    // One pass, unless the daemon is paused (then it is owed until resume).
+    let attempt = |owed: &mut Owed| -> AnyResult<()> {
+        if sup.is_some_and(Supervisor::paused) {
+            owed.pass = true;
+            return Ok(());
+        }
+        owed.pass = false;
+        owed.retry_at = None;
+        phase(DaemonState::Uploading);
+        let r = pass(ctx, &ix, args);
+        if let Some(s) = sup {
+            s.finish_pass(name, r.as_ref().err().map(ToString::to_string));
+        }
+        if r.is_err() && sup.is_some() {
+            owed.retry_at = Some(Instant::now() + RETRY_AFTER);
+        }
+        r
+    };
+    let mut owed = Owed {
+        pass: false,
+        retry_at: None,
+        next_rescan: rescan.map(|d| Instant::now() + d),
+        next_meta_check: Instant::now() + Duration::from_secs(30),
+    };
+
+    full_scan()?;
+    match attempt(&mut owed) {
+        Err(e) if sup.is_none() => return Err(e),
+        Err(e) => warn!(
+            ctx,
+            "upload pass failed: {e}; retrying in {}s",
+            RETRY_AFTER.as_secs()
+        ),
+        Ok(()) => {}
+    }
     say!(
         ctx,
-        "watching {} — Ctrl-C to stop",
+        "watching {}{}",
         roots
             .iter()
             .map(|r| r.display().to_string())
             .collect::<Vec<_>>()
-            .join(", ")
-    );
-    bzengine::watch::watch(roots, Duration::from_millis(debounce_ms), |paths| {
-        let r = scan::scan_paths(&ix, &paths, &excludes)?;
-        if r.queued > 0 {
-            say!(ctx, "{} change(s) queued", r.queued);
+            .join(", "),
+        if sup.is_some() {
+            ""
+        } else {
+            " — Ctrl-C to stop"
         }
-        if r.queued > 0
-            || (!args.dry_run && ix.catalog_pending()? && ctx.profile.catalog_key().is_some())
-        {
-            if let Err(e) = pass(ctx, &ix, args) {
-                // Keep watching through transient failures (network down, token refresh, …).
-                eprintln!(
-                    "{}upload pass failed: {e}; will retry on the next change",
-                    ctx.tag
-                );
+    );
+    bzengine::watch::watch_with_tick(roots, Duration::from_millis(debounce_ms), TICK, |event| {
+        match event {
+            WatchEvent::Changed(paths) => {
+                phase(DaemonState::Scanning);
+                let r = scan::scan_paths(&ix, &paths, &excludes);
+                phase(DaemonState::Idle);
+                let r = r?;
+                if r.queued > 0 {
+                    say!(ctx, "{} change(s) queued", r.queued);
+                }
+                if r.queued > 0
+                    || (!args.dry_run
+                        && ix.catalog_pending()?
+                        && ctx.profile.catalog_key().is_some())
+                {
+                    if let Err(e) = attempt(&mut owed) {
+                        // Keep watching through transient failures (network down, token refresh, …).
+                        warn!(
+                            ctx,
+                            "upload pass failed: {e}; will retry on the next change"
+                        );
+                    }
+                }
+            }
+            WatchEvent::Tick => {
+                let Some(s) = sup else { return Ok(true) };
+                let now = Instant::now();
+                if s.should_stop() {
+                    return Ok(false);
+                }
+                if now >= owed.next_meta_check {
+                    owed.next_meta_check = now + Duration::from_secs(30);
+                    let meta = ctx.profile.meta();
+                    let roots_now =
+                        absolute(&meta.sources.iter().map(PathBuf::from).collect::<Vec<_>>());
+                    if roots_now.ok().as_ref() != Some(roots) || meta.excludes != plan.excludes {
+                        say!(
+                            ctx,
+                            "recorded sources changed; restarting this backup's watch"
+                        );
+                        return Ok(false);
+                    }
+                }
+                if s.paused() {
+                    return Ok(true);
+                }
+                if owed.next_rescan.is_some_and(|t| now >= t) {
+                    owed.next_rescan = rescan.map(|d| now + d);
+                    say!(ctx, "periodic full rescan");
+                    full_scan()?;
+                    owed.pass = true;
+                }
+                if owed.pass || owed.retry_at.is_some_and(|t| now >= t) {
+                    if let Err(e) = attempt(&mut owed) {
+                        warn!(
+                            ctx,
+                            "upload pass failed: {e}; retrying in {}s",
+                            RETRY_AFTER.as_secs()
+                        );
+                    }
+                }
             }
         }
         Ok(true)
     })?;
     Ok(())
+}
+
+// ============================================================================
+// daemon / service
+// ============================================================================
+
+/// One backup under the daemon: watch it, and when the watch fails (a missing source, say) record
+/// the error and try again later, until asked to stop.
+fn supervise_backup(
+    ctx: &Ctx,
+    args: UploadArgs,
+    debounce_ms: u64,
+    rescan: Option<Duration>,
+    sup: &Supervisor,
+) {
+    let name = ctx.profile.name.as_str();
+    while !sup.should_stop() {
+        let meta = ctx.profile.meta();
+        let r = if meta.sources.is_empty() {
+            Err("no recorded sources".into())
+        } else {
+            absolute(&meta.sources.iter().map(PathBuf::from).collect::<Vec<_>>()).and_then(
+                |roots| {
+                    let plan = Plan {
+                        roots,
+                        excludes: meta.excludes,
+                    };
+                    watch(ctx, &plan, args, debounce_ms, Some(sup), rescan)
+                },
+            )
+        };
+        if let Err(e) = r {
+            warn!(
+                ctx,
+                "backup stopped: {e}; retrying in {}s",
+                RETRY_AFTER.as_secs()
+            );
+            sup.set_error(name, Some(e.to_string()));
+            let until = Instant::now() + RETRY_AFTER;
+            while Instant::now() < until && !sup.should_stop() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
+fn log(msg: &str) {
+    eprintln!("{} daemon: {msg}", timestamp());
+}
+
+fn backups_with_sources(store: &Store) -> Vec<String> {
+    store
+        .names()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| {
+            !profile::read_meta(&store.profile_dir(n), n)
+                .sources
+                .is_empty()
+        })
+        .collect()
+}
+
+/// `daemon`: supervise every backup with recorded sources until SIGTERM/SIGINT.
+fn run_daemon(
+    store: &Store,
+    rt: &Arc<tokio::runtime::Runtime>,
+    pass_lock: &Arc<Mutex<()>>,
+    args: UploadArgs,
+    debounce_ms: u64,
+    rescan_hours: u64,
+) -> AnyResult<()> {
+    let dir = store.root();
+    let _lock = daemon::acquire_lock(dir)?;
+    daemon::install_signal_handlers();
+    let rescan = (rescan_hours > 0).then(|| Duration::from_secs(rescan_hours * 3600));
+    let initial = backups_with_sources(store);
+    let sup = Arc::new(Supervisor::start(dir, &initial)?);
+    log(&format!(
+        "started (pid {}, data {}, {} backup(s), rescan every {rescan_hours}h)",
+        std::process::id(),
+        dir.display(),
+        initial.len()
+    ));
+    type Running = Vec<(String, std::thread::JoinHandle<()>)>;
+    let start = |name: &str, running: &mut Running| -> AnyResult<()> {
+        let ctx = open_ctx(store, name, rt, pass_lock, true, true)?;
+        let sup = Arc::clone(&sup);
+        running.push((
+            name.to_string(),
+            std::thread::spawn(move || supervise_backup(&ctx, args, debounce_ms, rescan, &sup)),
+        ));
+        Ok(())
+    };
+    let mut running: Running = Vec::new();
+    for name in &initial {
+        start(name, &mut running)?;
+    }
+    let mut next_discovery = Instant::now() + Duration::from_secs(15);
+    let mut next_poll = Instant::now();
+    while !sup.should_stop() {
+        std::thread::sleep(Duration::from_millis(200));
+        let now = Instant::now();
+        if now >= next_poll {
+            next_poll = now + Duration::from_secs(1);
+            sup.poll_paused();
+        }
+        if now >= next_discovery {
+            next_discovery = now + Duration::from_secs(15);
+            for name in backups_with_sources(store) {
+                if !running.iter().any(|(n, _)| *n == name) {
+                    log(&format!("new backup {name:?}"));
+                    sup.add_backup(&name);
+                    start(&name, &mut running)?;
+                }
+            }
+        }
+    }
+    log("stopping: finishing work in flight");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && running.iter().any(|(_, h)| !h.is_finished()) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    sup.shutdown();
+    log("stopped");
+    Ok(())
+}
+
+/// `service install|uninstall|status`.
+fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
+    let home = dirs::home_dir().ok_or("cannot determine the home directory")?;
+    let spec = ServiceSpec {
+        exe: std::env::current_exe()?,
+        data: service::absolute(data_root)?,
+        home,
+    };
+    match cmd {
+        ServiceCmd::Install { no_load } => {
+            let path = service::install(&spec, !no_load)?;
+            println!(
+                "installed {}{}",
+                path.display(),
+                if *no_load { " (not loaded)" } else { "" }
+            );
+        }
+        ServiceCmd::Uninstall { no_load } => {
+            let removed = service::uninstall(&spec, !no_load)?;
+            println!(
+                "{}",
+                if removed {
+                    "uninstalled"
+                } else {
+                    "not installed"
+                }
+            );
+        }
+        ServiceCmd::Status => {
+            let st = service::status(&spec, true)?;
+            println!(
+                "service: {} ({})",
+                if st.installed {
+                    "installed"
+                } else {
+                    "not installed"
+                },
+                st.path.display()
+            );
+            if let Some(loaded) = st.loaded {
+                println!("loaded: {}", if loaded { "yes" } else { "no" });
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 // ============================================================================
@@ -1127,18 +1541,18 @@ fn health_report(
     registered: bool,
     options: StatusOptions<'_>,
 ) -> AnyResult<HealthReport> {
-    let recovery_ready =
-        std::fs::read(dir.join("keys/catalog.key")).is_ok_and(|key| key.len() == 32);
-    Ok(evaluate_health(
+    Ok(evaluate_profile_health(
         ix,
-        HealthInputs {
+        dir,
+        meta,
+        ProfileFlags {
             backblaze,
             registered,
-            missing_recovery: identity_exists && !backblaze && !recovery_ready,
-            sources: &meta.sources,
+            identity_exists,
+        },
+        HealthLimits {
             max_age_hours: options.max_age_hours,
             max_drive_absence_days: options.max_drive_absence_days,
-            now: chrono::Utc::now().timestamp(),
         },
     )?)
 }

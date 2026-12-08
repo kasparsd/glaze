@@ -6,6 +6,8 @@
 //   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
 //   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
 //   The production encoder also sends native envelopes to this loopback server for offline verification.
+//   Then `bzclient daemon` against the server: an event-driven pass uploads a new file (watched
+//   through `status --all --json`), `pause` holds the next one back, `resume` uploads it, SIGTERM stops it.
 //
 // Usage: cargo build -p bzclient && node e2e/bzclient-emulator.ts
 //   BZCLIENT_BIN  path to the bzclient binary (default target/debug/bzclient[.exe])
@@ -187,6 +189,108 @@ async function checkNativeUpload(): Promise<void> {
     'Node decrypts the Rust chunks byte-exact with a shared file key and fresh IVs');
 }
 
+interface StatusJson {
+  v: number;
+  daemon: { running: boolean; pid: number | null; state: string; paused: boolean; backups?: Array<{ name: string; last_pass_at: number | null }> };
+  backups: Array<{ name: string; files: number; uploaded: number; pending: number; last_backup_at: number | null }>;
+}
+function statusJson(): StatusJson {
+  const r = bz(['status', '--all', '--json']);
+  if (!r.ok) throw new Error('status --all --json failed: ' + r.out);
+  return JSON.parse(r.out) as StatusJson;
+}
+const defaultBackup = (j: StatusJson) => j.backups.find((b) => b.name === 'default')!;
+async function waitFor<T>(what: string, probe: () => T | false, timeoutMs = 60_000): Promise<T | false> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const v = probe();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  console.log(`     (timed out waiting for ${what})`);
+  return false;
+}
+
+let daemon: ChildProcess | null = null;
+async function checkDaemon(): Promise<void> {
+  const logPath = path.join(tmp, 'daemon.log');
+  const log = fs.openSync(logPath, 'w');
+  daemon = spawn(BIN, ['--data', state, 'daemon'], {
+    env: { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER: '', BZ_RECOVERY_KEY: '' },
+    stdio: ['ignore', log, log],
+  });
+  const exited = new Promise<number | null>((resolve) => daemon!.once('exit', (code) => resolve(code)));
+  const dump = () => fs.readFileSync(logPath, 'utf8');
+
+  const settled = await waitFor('daemon idle after its first passes', () => {
+    const j = statusJson();
+    return j.daemon.running && j.daemon.state === 'idle'
+      && (j.daemon.backups ?? []).length >= 2 && (j.daemon.backups ?? []).every((b) => b.last_pass_at !== null) && j;
+  });
+  check(settled !== false, 'daemon: status --json shows running, idle, every backup has had a pass', dump());
+  if (!settled) return;
+  check(settled.v === 1 && settled.daemon.pid === daemon.pid && !settled.daemon.paused, 'daemon: pid and paused flag in the JSON');
+
+  let r = bz(['daemon']);
+  check(!r.ok && r.out.includes('already running'), 'a second daemon on the same data dir is refused', r.out);
+
+  // An event-driven pass: no backup command, just a new file in the watched tree.
+  const before = defaultBackup(settled);
+  const added = path.join(tree, 'added-while-running.txt');
+  fs.writeFileSync(added, 'created while the daemon watches\n' + crypto.randomBytes(2000).toString('hex'));
+  const uploaded = await waitFor('the daemon to upload the new file', () => {
+    const j = statusJson();
+    const b = defaultBackup(j);
+    return b.uploaded > before.uploaded && b.pending === 0 && j.daemon.state === 'idle'
+      && (b.last_backup_at ?? 0) > (before.last_backup_at ?? 0) && b;
+  });
+  check(uploaded !== false, 'daemon: new file uploaded by an event-driven pass (pending 0, last_backup_at advanced)', JSON.stringify(statusJson().backups) + '\n' + dump());
+  const restoredAdded = path.join(tmp, 'restored-added.txt');
+  // FSEvents reports canonical paths (/private/var/... for a /var/... tmpdir), so the daemon indexes those.
+  r = bz(['restore', fs.realpathSync(added), '--to', restoredAdded]);
+  check(r.ok && sameBytes(restoredAdded, added), 'daemon-uploaded file restores byte-exact', r.out);
+  if (!uploaded) return;
+
+  // Pause: the change is noticed (pending) but no pass starts.
+  r = bz(['pause']);
+  check(r.ok && r.out.includes('paused'), 'pause prints the new state', r.out);
+  const paused = await waitFor('the daemon to report paused', () => {
+    const j = statusJson();
+    return j.daemon.paused && j.daemon.state === 'paused' && j;
+  }, 15_000);
+  check(paused !== false, 'daemon: state paused while D/paused exists', JSON.stringify(statusJson().daemon));
+  const held = path.join(tree, 'added-while-paused.txt');
+  fs.writeFileSync(held, 'created while paused\n' + crypto.randomBytes(2000).toString('hex'));
+  const queued = await waitFor('the paused daemon to notice the change', () => {
+    const b = defaultBackup(statusJson());
+    return b.pending === 1 && b;
+  }, 20_000);
+  check(queued !== false, 'daemon: paused, the new file is queued as pending');
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  const stillHeld = defaultBackup(statusJson());
+  check(stillHeld.pending === 1 && stillHeld.uploaded === uploaded.uploaded, 'daemon: stays pending while paused', JSON.stringify(stillHeld));
+
+  r = bz(['resume']);
+  check(r.ok && r.out.includes('resumed'), 'resume prints the new state', r.out);
+  const resumed = await waitFor('the daemon to upload after resume', () => {
+    const j = statusJson();
+    const b = defaultBackup(j);
+    return b.pending === 0 && b.uploaded > uploaded.uploaded && j.daemon.state === 'idle' && !j.daemon.paused && b;
+  });
+  check(resumed !== false, 'daemon: uploads the held file after resume', JSON.stringify(statusJson().backups) + '\n' + dump());
+  const restoredHeld = path.join(tmp, 'restored-held.txt');
+  r = bz(['restore', fs.realpathSync(held), '--to', restoredHeld]);
+  check(r.ok && sameBytes(restoredHeld, held), 'file held by pause restores byte-exact', r.out);
+
+  // Clean stop on SIGTERM.
+  daemon.kill('SIGTERM');
+  const code = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 20_000))]);
+  check(code === 0, 'daemon exits 0 on SIGTERM', `exit: ${String(code)}\n${dump()}`);
+  const stopped = statusJson();
+  check(!stopped.daemon.running && stopped.daemon.state === 'stopped' && stopped.daemon.pid === null, 'daemon: status shows running false after SIGTERM', JSON.stringify(stopped.daemon));
+  daemon = null;
+}
+
 try {
   await startServer();
 
@@ -324,7 +428,9 @@ try {
   r = bz(['--prefix', 'photos', 'restore', path.join(photos, 'cat.jpg'), '--to', cat]);
   check(r.ok && sameBytes(cat, path.join(photos, 'cat.jpg')), 'after rotation, a version sealed to the old key restores', r.out);
   await checkNativeUpload();
+  await checkDaemon();
 } finally {
+  daemon?.kill('SIGKILL');
   await stopServer();
   if (failures === 0) fs.rmSync(tmp, { recursive: true, force: true });
   else console.log(`\nstate kept for inspection: ${tmp}`);

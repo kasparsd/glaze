@@ -1,0 +1,510 @@
+//! The daemon's shared half: the state file a front end reads, the pause switch, the
+//! single-instance lock, and the [`Supervisor`] that backup loops report into.
+//!
+//! Everything lives under the data directory `D`:
+//!
+//! * `D/daemon.json`: [`DaemonFile`], rewritten atomically (tmp + rename) on every change.
+//! * `D/paused`: while it exists the daemon starts no new pass (a batch in flight finishes).
+//! * `D/daemon.lock`: held exclusively by the running daemon; a second one refuses.
+//!
+//! The loops themselves (scan, pass, watch) are the caller's; this module holds no terminal I/O.
+
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DaemonState {
+    #[default]
+    Stopped,
+    Idle,
+    Scanning,
+    Uploading,
+    Paused,
+}
+
+/// One backup's activity inside the daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupActivity {
+    pub name: String,
+    pub state: DaemonState,
+    pub last_pass_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// The contents of `daemon.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonFile {
+    pub pid: u32,
+    pub state: DaemonState,
+    pub paused: bool,
+    pub started_at: i64,
+    pub last_error: Option<String>,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub backups: Vec<BackupActivity>,
+}
+
+/// The daemon as `status --json` reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub state: DaemonState,
+    pub paused: bool,
+    pub started_at: Option<i64>,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub backups: Vec<BackupActivity>,
+}
+
+#[must_use]
+pub fn state_path(dir: &Path) -> PathBuf {
+    dir.join("daemon.json")
+}
+
+#[must_use]
+pub fn paused_path(dir: &Path) -> PathBuf {
+    dir.join("paused")
+}
+
+#[must_use]
+pub fn lock_path(dir: &Path) -> PathBuf {
+    dir.join("daemon.lock")
+}
+
+#[must_use]
+pub fn is_paused(dir: &Path) -> bool {
+    paused_path(dir).exists()
+}
+
+/// Create or remove the `paused` file.
+///
+/// # Errors
+/// If the file can't be created or removed.
+pub fn set_paused(dir: &Path, paused: bool) -> Result<()> {
+    if paused {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(paused_path(dir), b"")?;
+    } else if let Err(e) = std::fs::remove_file(paused_path(dir)) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether a process with this pid exists (unix: `kill(pid, 0)`). Elsewhere it is assumed
+/// alive, so a stale file there reads as running until the daemon rewrites it.
+#[must_use]
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Pids past i32::MAX would wrap to a process-group kill: they are never real.
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: signal 0 only checks that the process exists.
+        let r = unsafe { libc::kill(pid, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        pid != 0
+    }
+}
+
+/// `daemon.json`, if present and readable.
+#[must_use]
+pub fn read_state(dir: &Path) -> Option<DaemonFile> {
+    serde_json::from_slice(&std::fs::read(state_path(dir)).ok()?).ok()
+}
+
+/// The daemon's status: `running` is false when `daemon.json` is missing, says `stopped`, or
+/// names a dead pid. `paused` follows the `paused` file, so a pause shows even with no daemon.
+#[must_use]
+pub fn status(dir: &Path) -> DaemonStatus {
+    let paused = is_paused(dir);
+    match read_state(dir) {
+        Some(f) if f.state != DaemonState::Stopped && pid_alive(f.pid) => DaemonStatus {
+            running: true,
+            pid: Some(f.pid),
+            state: f.state,
+            paused,
+            started_at: Some(f.started_at),
+            last_error: f.last_error,
+            backups: f.backups,
+        },
+        other => DaemonStatus {
+            running: false,
+            pid: None,
+            state: DaemonState::Stopped,
+            paused,
+            started_at: None,
+            last_error: other.and_then(|f| f.last_error),
+            backups: Vec::new(),
+        },
+    }
+}
+
+/// Write `contents` to `path` via a temporary file and rename, so readers never see a torn file.
+///
+/// # Errors
+/// On an I/O error.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// The exclusive daemon lock (released when dropped, or when the process dies).
+#[derive(Debug)]
+pub struct DaemonLock {
+    _file: File,
+}
+
+/// Take `D/daemon.lock`, creating `D` if needed.
+///
+/// # Errors
+/// If another daemon holds the lock (naming its pid when known), or on an I/O error.
+pub fn acquire_lock(dir: &Path) -> Result<DaemonLock> {
+    std::fs::create_dir_all(dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(dir))?;
+    if fs2::FileExt::try_lock_exclusive(&file).is_err() {
+        let pid = read_state(dir).map_or(String::new(), |f| format!(" (pid {})", f.pid));
+        return Err(Error::Other(format!(
+            "another daemon is already running on {}{pid}",
+            dir.display()
+        )));
+    }
+    Ok(DaemonLock { _file: file })
+}
+
+static SIGNALED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALED.store(true, Ordering::SeqCst);
+}
+
+/// Make SIGTERM and SIGINT request a clean stop ([`Supervisor::should_stop`]) instead of
+/// killing the process. A no-op off unix.
+pub fn install_signal_handlers() {
+    #[cfg(unix)]
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// Shared by every backup loop in the daemon: records their activity into `daemon.json`, and
+/// answers "paused?" and "stop?".
+#[derive(Debug)]
+pub struct Supervisor {
+    dir: PathBuf,
+    paused: AtomicBool,
+    stop: AtomicBool,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    file: DaemonFile,
+    /// The last content written, without `updated_at`, to skip no-op rewrites.
+    last: Option<DaemonFile>,
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Supervisor {
+    /// Start supervising `backups` under `dir` and write the first state file.
+    ///
+    /// # Errors
+    /// If the state file can't be written.
+    pub fn start(dir: &Path, backups: &[String]) -> Result<Self> {
+        let paused = is_paused(dir);
+        let t = now();
+        let sup = Supervisor {
+            dir: dir.to_path_buf(),
+            paused: AtomicBool::new(paused),
+            stop: AtomicBool::new(false),
+            inner: Mutex::new(Inner {
+                file: DaemonFile {
+                    pid: std::process::id(),
+                    state: DaemonState::Idle,
+                    paused,
+                    started_at: t,
+                    last_error: None,
+                    updated_at: t,
+                    backups: backups.iter().map(|n| fresh(n)).collect(),
+                },
+                last: None,
+            }),
+        };
+        sup.flush(&mut sup.lock())?;
+        Ok(sup)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Recompute the aggregate state and rewrite the file if anything changed.
+    fn flush(&self, inner: &mut Inner) -> Result<()> {
+        let paused = self.paused.load(Ordering::SeqCst);
+        let f = &mut inner.file;
+        f.paused = paused;
+        f.state = if f.backups.iter().any(|b| b.state == DaemonState::Scanning) {
+            DaemonState::Scanning
+        } else if f.backups.iter().any(|b| b.state == DaemonState::Uploading) {
+            DaemonState::Uploading
+        } else if paused {
+            DaemonState::Paused
+        } else {
+            DaemonState::Idle
+        };
+        f.last_error = f.backups.iter().find_map(|b| b.last_error.clone());
+        let mut comparable = f.clone();
+        comparable.updated_at = 0;
+        if inner.last.as_ref() == Some(&comparable) {
+            return Ok(());
+        }
+        f.updated_at = now();
+        write_atomic(
+            &state_path(&self.dir),
+            &serde_json::to_vec_pretty(&inner.file)?,
+        )?;
+        inner.last = Some(comparable);
+        Ok(())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut DaemonFile)) {
+        let mut inner = self.lock();
+        change(&mut inner.file);
+        if let Err(e) = self.flush(&mut inner) {
+            eprintln!(
+                "warning: cannot write {}: {e}",
+                state_path(&self.dir).display()
+            );
+        }
+    }
+
+    /// Begin supervising another backup (one created while the daemon runs).
+    pub fn add_backup(&self, name: &str) {
+        self.update(|f| {
+            if !f.backups.iter().any(|b| b.name == name) {
+                f.backups.push(fresh(name));
+            }
+        });
+    }
+
+    /// Whether `D/paused` existed when last polled.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Re-read `D/paused` and update the state file if it changed. Call about every second.
+    pub fn poll_paused(&self) {
+        let now_paused = is_paused(&self.dir);
+        if self.paused.swap(now_paused, Ordering::SeqCst) != now_paused {
+            self.update(|_| {});
+        }
+    }
+
+    /// A backup moved to `phase` (`Idle`, `Scanning` or `Uploading`).
+    pub fn set_phase(&self, backup: &str, phase: DaemonState) {
+        self.update(|f| {
+            if let Some(b) = f.backups.iter_mut().find(|b| b.name == backup) {
+                b.state = phase;
+            }
+        });
+    }
+
+    /// A backup's pass ended: record the time (on success) or the error, and go idle.
+    pub fn finish_pass(&self, backup: &str, error: Option<String>) {
+        self.update(|f| {
+            if let Some(b) = f.backups.iter_mut().find(|b| b.name == backup) {
+                b.state = DaemonState::Idle;
+                if error.is_none() {
+                    b.last_pass_at = Some(now());
+                }
+                b.last_error = error;
+            }
+        });
+    }
+
+    /// Record a failure that isn't a pass (a source that can't be watched, say).
+    pub fn set_error(&self, backup: &str, error: Option<String>) {
+        self.update(|f| {
+            if let Some(b) = f.backups.iter_mut().find(|b| b.name == backup) {
+                b.state = DaemonState::Idle;
+                b.last_error = error;
+            }
+        });
+    }
+
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the loops should wind down: [`Self::request_stop`] or SIGTERM/SIGINT.
+    #[must_use]
+    pub fn should_stop(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || SIGNALED.load(Ordering::SeqCst)
+    }
+
+    /// Mark the daemon stopped in the state file.
+    pub fn shutdown(&self) {
+        let mut inner = self.lock();
+        inner.file.state = DaemonState::Stopped;
+        for b in &mut inner.file.backups {
+            b.state = DaemonState::Stopped;
+        }
+        inner.file.updated_at = now();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&inner.file) {
+            let _ = write_atomic(&state_path(&self.dir), &bytes);
+        }
+    }
+}
+
+fn fresh(name: &str) -> BackupActivity {
+    BackupActivity {
+        name: name.to_string(),
+        state: DaemonState::Idle,
+        last_pass_at: None,
+        last_error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_file_round_trip_and_running() {
+        let d = tempfile::tempdir().unwrap();
+        let sup = Supervisor::start(d.path(), &["default".into(), "photos".into()]).unwrap();
+        let f = read_state(d.path()).unwrap();
+        assert_eq!(f.pid, std::process::id());
+        assert_eq!(f.state, DaemonState::Idle);
+        assert_eq!(f.backups.len(), 2);
+
+        sup.set_phase("photos", DaemonState::Uploading);
+        assert_eq!(read_state(d.path()).unwrap().state, DaemonState::Uploading);
+        sup.finish_pass("photos", None);
+        let f = read_state(d.path()).unwrap();
+        assert_eq!(f.state, DaemonState::Idle);
+        assert!(f.backups[1].last_pass_at.is_some());
+        sup.finish_pass("default", Some("boom".into()));
+        let s = status(d.path());
+        assert!(s.running);
+        assert_eq!(s.pid, Some(std::process::id()));
+        assert_eq!(s.last_error.as_deref(), Some("boom"));
+        assert!(!state_path(d.path()).with_extension("json.tmp").exists());
+
+        sup.shutdown();
+        let s = status(d.path());
+        assert!(!s.running && s.state == DaemonState::Stopped, "{s:?}");
+    }
+
+    #[test]
+    fn dead_pid_is_not_running() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!status(d.path()).running, "no file");
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                vec!["/C", "exit"]
+            } else {
+                vec![]
+            })
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let sup = Supervisor::start(d.path(), &[]).unwrap();
+        let mut f = read_state(d.path()).unwrap();
+        drop(sup);
+        assert!(status(d.path()).running, "own pid is alive");
+        f.pid = dead;
+        write_atomic(&state_path(d.path()), &serde_json::to_vec(&f).unwrap()).unwrap();
+        #[cfg(unix)]
+        assert!(!status(d.path()).running, "dead pid");
+        assert!(!pid_alive(0));
+        #[cfg(unix)]
+        assert!(!pid_alive(u32::MAX));
+    }
+
+    #[test]
+    fn pause_file_drives_paused_state() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!status(d.path()).paused);
+        set_paused(d.path(), true).unwrap();
+        let s = status(d.path());
+        assert!(s.paused && !s.running);
+
+        let sup = Supervisor::start(d.path(), &["default".into()]).unwrap();
+        assert!(sup.paused());
+        assert_eq!(read_state(d.path()).unwrap().state, DaemonState::Paused);
+        // A batch in flight shows as uploading, not paused.
+        sup.set_phase("default", DaemonState::Uploading);
+        assert_eq!(read_state(d.path()).unwrap().state, DaemonState::Uploading);
+        sup.finish_pass("default", None);
+        assert_eq!(read_state(d.path()).unwrap().state, DaemonState::Paused);
+
+        set_paused(d.path(), false).unwrap();
+        set_paused(d.path(), false).unwrap(); // idempotent
+        assert!(sup.paused(), "not seen until polled");
+        sup.poll_paused();
+        assert!(!sup.paused());
+        let f = read_state(d.path()).unwrap();
+        assert!(!f.paused && f.state == DaemonState::Idle);
+    }
+
+    #[test]
+    fn second_daemon_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let first = acquire_lock(d.path()).unwrap();
+        let e = acquire_lock(d.path()).unwrap_err().to_string();
+        assert!(e.contains("already running"), "{e}");
+        drop(first);
+        // A child forked by a parallel test can briefly inherit the descriptor: retry.
+        let retaken = (0..40).any(|_| {
+            acquire_lock(d.path()).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                false
+            }
+        });
+        assert!(retaken, "lock must be free after the first holder drops");
+    }
+
+    #[test]
+    fn backups_added_later_and_unknown_fields_tolerated() {
+        let d = tempfile::tempdir().unwrap();
+        let sup = Supervisor::start(d.path(), &[]).unwrap();
+        sup.add_backup("late");
+        sup.add_backup("late");
+        assert_eq!(read_state(d.path()).unwrap().backups.len(), 1);
+        let raw = std::fs::read_to_string(state_path(d.path())).unwrap();
+        let with_extra = raw.replacen('{', "{\"future\": 1,", 1);
+        assert!(serde_json::from_str::<DaemonFile>(&with_extra).is_ok());
+    }
+}
