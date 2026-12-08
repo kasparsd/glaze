@@ -81,6 +81,16 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
         .expect(1)
         .mount(&server)
         .await;
+    // The sms challenge: the client must ask for the code to be sent before answering it.
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"resendCode\":true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "challenge": {"challengeType": "sms"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/b2api/v1/b2_present_credentials"))
         .and(body_string_contains("\"code\":\"424242\""))

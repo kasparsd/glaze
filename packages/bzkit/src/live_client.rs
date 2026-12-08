@@ -360,6 +360,15 @@ impl LiveClient {
                 .challenge
                 .clone()
                 .ok_or_else(|| BzError::Api("no challenge and not authenticated".into()))?;
+            if c == "sms" {
+                // Production only texts a code when asked (api-verification.md §1, step 3).
+                s = self
+                    .present_credentials(&s, json!({"credentialsType": "sms", "resendCode": true}))
+                    .await?;
+                if s.is_authenticated || s.challenge.as_deref() != Some("sms") {
+                    continue;
+                }
+            }
             let v = answer(&c)?;
             let creds = if c == "password" {
                 json!({"credentialsType": "password", "password": v})
