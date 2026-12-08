@@ -291,6 +291,28 @@ Driven by `client-ts/src/prod-upload.ts` against `pod-000-*.backblaze.com` with 
 **The one remaining frontier.** To make the pod accept genuinely *new* content, the new
 `(fileId, contentSha1)` must first enter the account's server-side file index. That index is
 populated by the backup-commit path — `upload_bzcomb` (the backup catalog) and
-`upload_backup_state_extras` (the `bzdataz.zip`, itself bzff-encrypted) — whose binary formats
-are not yet decoded. Framing, auth, session refresh and the upload call itself are fully solved;
-persisting brand-new content is gated only on decoding that commit catalog.
+`upload_backup_state_extras`. Framing, auth, session refresh and the upload call itself are
+fully solved; persisting brand-new content is gated on the commit catalog.
+
+The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
+`dstfilename=bz_comb_YYYYMMDD_1.bzcf`). Its **container framing is decoded**:
+
+```
+"bzcf_vr1"                 8   magic/version
+<hguid>                   24   hex
+<date YYYYMMDD>            8
+"bzx" <7 digits>              length/count marker
+"bzy" <7 digits>              length/count marker
+"sbsbsbsb"                    record separator
+<bzff32 chunk(s)>             "bzff321_" <hguid> then '-'-filled fileId/timestamp slots,
+                              "_n___", <encrypted payload>, "bzend", <trailer>
+```
+
+i.e. the catalog **records are themselves bzff-encrypted** with the same out-of-band per-file
+key. So the container is understood, but the catalog *contents* (the actual path→fileId→sha1
+table that would register new content) are encrypted with a key that is **not** recoverable
+from the capture (the escrowed `at_install` key and the `set_pek` key — distinct pairs — do not
+decrypt bzff payloads). Cracking new-content registration therefore needs a **fresh controlled
+capture**: back up a *known-plaintext* new file through the real client with response capture,
+so the new `(fileId, contentSha1)` registration call and the catalog encryption can be observed
+against known input. Everything short of persisting brand-new content is solved and prod-verified.
