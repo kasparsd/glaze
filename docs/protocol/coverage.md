@@ -8,12 +8,15 @@ scoreboard; the rules are in [spec.md](spec.md), the evidence in
 **Verdict:** both directions — **backup (write)** and **restore (read)** — are reversed and
 proven end-to-end against production with known plaintext. A fully independent client can back up
 with its own keys and restore to a local machine over the API. *Creating* a restore job is
-**session-gated** (not a bare-token call) and has two documented front doors: the **web** Struts2 form
-(`POST /user_restore.htm`, Cloudflare + CSRF + 2FA — captured) and the **native Restore app's** `api2`
-flow (`user_b1_build_file_tree`[AssignRestoreId] → direct `download_b1_files_from_vault` — RE from the
-10.0.4.1082 binary). Live probing shows the `api2` path is reachable headless and **not** Cloudflare-
-gated, but needs the app's session handshake. Everything before and after create is client-token API,
-verified live.
+**session-gated**, and both front doors — the **web** Struts2 form (`POST /user_restore.htm`,
+captured) and the **native Restore app's** `api2` flow (`user_b1_build_file_tree`[AssignRestoreId] →
+`download_b1_files_from_vault`, RE from the 10.0.4.1082 binary, with its **login driven live incl.
+2FA** this session) — ultimately need a `secure.backblaze.com` web session minted behind Cloudflare
+(`user_signin.htm`/SSO). The `api2` endpoints are reachable headless but return an invariant
+`401 timeout` without that session, and `user_signin.htm` `403`s this datacenter IP
+(`cf-mitigated: challenge`). So create was not completed to a `200` from the cloud container — an
+IP/edge limit, not a protocol gap. Everything before and after create is client-token API, verified
+live.
 
 Legend: **LIVE** = driven against production this project · **CAPTURED** = observed on the real
 client's/web wire · **RE** = reconstructed from static analysis / public RE, not yet live-driven ·
@@ -63,7 +66,8 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | Server-side decryption on default (no-passphrase) accounts | **LIVE** (encrypted upload restored as cleartext) |
 | `myrestore_download` (readiness long-poll) | **LIVE** (exists; `"timeout"` without a job) |
 | `restorezipdownloadex` (byte-ranged `bzftp` on per-restore `restore-*` host) | **RE** topology; framing decoder shipped |
-| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree`[AssignRestoreId+CandidateList] → `candidate_list_status` → `download_b1_files_from_vault` → local `FileChunks` hunk reassembly | **RE** (macOS restore app 10.0.4.1082). **LIVE-probed:** `api2` endpoints reachable headless, **not Cloudflare-gated** (app-level JSON to the client token); but **session-gated** — bare `bz_v5` token yields `401 timeout`, needs the app's `b2_present_credentials` session |
+| **Login** — `b2_create_session` → `b2_present_credentials` ×2 (password, sms) | **LIVE** — driven end-to-end this session incl. 2FA; yields authenticated `authToken` + `clientToken` |
+| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree`[AssignRestoreId+CandidateList] → `candidate_list_status` → `download_b1_files_from_vault` → local `FileChunks` hunk reassembly | **RE** (macOS restore app 10.0.4.1082). **LIVE-probed:** `api2` endpoints are reachable and not themselves edge-gated, but **invariant `401 timeout`/`empty_input`** to every credential — they need a `secure.backblaze.com` web/SSO session (`bz_sso`/`JSESSIONID`) the app mints via `user_signin.htm`, which **`403`s (`cf-mitigated: challenge`) this datacenter IP**. Not completed to a `200` from here |
 | **Create Restore** (mint the `rid`/job) | **CAPTURED / WEB** — `POST /user_restore.htm` Struts2 form on `tree-*.secure.backblaze.com`; session + CSRF + 2FA, not a bearer-token call (capture-log §8g) |
 | `cluster_restore` | **RE** |
 
@@ -94,19 +98,26 @@ not bearer-gated**, and there are **two** documented ways in.
 404/405'd — it is the HTML page's form action, not a JSON route. It produces a server-built **ZIP**
 (§8b).
 
-**(2) The native Restore app flow — RE + LIVE-probed (capture-log §8h).** The standalone macOS
-Restore app `10.0.4.1082` creates the restore over the **`api2` API**:
+**(2) The native Restore app flow — RE, login LIVE, create blocked at the SSO wall (capture-log §8h).**
+The standalone macOS Restore app `10.0.4.1082` creates the restore over the **`api2` API**:
 `user_b1_build_file_tree`[AssignRestoreId+CreateCandidateList] → `candidate_list_status` →
 `download_b1_files_from_vault` (direct vault **chunk** download, reassembled locally from a
-`FileChunks` table). Live probing from a datacenter IP shows these `api2` endpoints are **reachable
-headless and NOT Cloudflare-gated** (they return app-level JSON, not the challenge HTML that fronts
-`user_signin.htm`/`user_restore.htm`). But they are **session-gated**: the bare `bz_v5` token in any
-presentation returns `401 {"message":"timeout"}`; a `200` needs the app's own session
-(`b2_create_session`/`b2_present_credentials`, 2FA once) — characterized but not yet driven to a
-`200` from the stored token.
+`FileChunks` table). This session **drove its login live, 2FA included** —
+`b2_create_session` → `b2_present_credentials`×2 → authenticated `authToken` + `clientToken`. The
+`api2` endpoints are reachable and not themselves edge-gated, **but** they returned an **invariant
+`401 timeout`/`empty_input`** to every credential (fresh `authToken`, `clientToken`, host `bz_v5`
+token; header/cookie/body placements; `LoadTree`/`files` actions). Reason: they key off a
+`secure.backblaze.com` web session (`bz_sso`/`JSESSIONID`) that the app bootstraps via the SSO page
+`user_signin.htm` (binary: `SsoHelper`, local `sso_http_server` callback) — and `GET
+user_signin.htm` **`403`s this datacenter IP** (`cf-mitigated: challenge`, `server: cloudflare`). So
+the create/vault path was **not** completed to a `200` from here.
 
-**Correction to earlier notes:** "web-only / needs a browser past Cloudflare" was imprecise. The
-Cloudflare wall is only on the HTML pages; the create path also exists as a headless `api2` API (the
-Restore app's). The *backup* client never creates restores; the dedicated *Restore* client does. Once
-a job exists, the rest — `restoreinfo` list → `b2_url` / `restorezipdownloadex` / vault-chunk
-download — is client-token API, verified live.
+**Correction to earlier notes:** "web-only / needs a browser past Cloudflare" and the later "the
+`api2` path is not Cloudflare-gated" were both half-right. Precisely: the `api2` *endpoints* are not
+edge-gated, but they require a web session that is **only mintable behind Cloudflare** (`user_signin.htm`
+SSO). So every create path — web Struts (§8g) and app `api2` (§8h) — bottlenecks on a
+Cloudflare-passing web sign-in, which needs a real (residential) IP. This is an IP/edge limit of the
+cloud container, not a protocol gap: the native app does the full flow on a normal machine. The
+*backup* client never creates restores; the *Restore* client does. Once a job exists, the rest —
+`restoreinfo` list → `b2_url` / `restorezipdownloadex` / vault-chunk download — is client-token API,
+verified live.

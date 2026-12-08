@@ -494,8 +494,9 @@ Pulling an account's data down to a fresh machine purely over the API is almost 
 | discover prepared restores | `restoreinfo` → `<restore rid serverhost b2_url state …/>` | ✓ live, client token |
 | refresh download token | re-call `restoreinfo` (re-mints `b2_url` `3_…_dnld`) | ✓ live |
 | download + assemble | `GET b2_url` (zip object) **or** `restorezipdownloadex` byte ranges (bzftp) | ✓ zip live; bzftp framing known |
+| **login** (B2 session, 2FA) | `b2_create_session` → `b2_present_credentials` ×2 (password, sms) | ✓ **LIVE** this session — authenticated `authToken` + `clientToken` (§8h) |
 | **create** the restore job (web) | `POST /user_restore.htm` (Struts2 form) on the tree host | ◑ **captured; web-session gated** (§8g) |
-| **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ◑ **RE (restore-app 10.0.4.1082); session-gated, not Cloudflare-gated** (§8h) |
+| **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ◑ **RE (restore-app 10.0.4.1082); needs the `secure.backblaze.com` web/SSO session — Cloudflare-walled from a datacenter IP** (§8h) |
 | download (app transport) | `api/download_b1_files_from_vault` → local hunk reassembly | **RE** (§8h) |
 
 The one step not reachable with the client token alone is *creating* the restore job — now
@@ -632,29 +633,48 @@ So there are **three** restore transports, all ending in "your files back": web 
 server-built ZIP → signed B2 URL), **bzftp** byte-ranged downloader (§8c), and this app's **direct
 vault chunk** download. On a default account all three get cleartext (server-side decryption, §8b).
 
-**Live probing — what is and isn't reachable with the client token (this session, datacenter IP):**
+**Live probing (this session, datacenter IP) — login driven; create blocked at the Cloudflare SSO wall.**
 
-- **The Cloudflare wall fronts only the HTML pages, not the `api2/` API.** `POST`ing the client
-  `bz_v5` token to `tree-phx1-0009.secure.backblaze.com/api2/user_b1_build_file_tree` returns an
-  **app-level JSON** `{"message":"timeout","status":false}` (HTTP 401) — **no challenge, no HTML, no
-  403** — from the same datacenter IP that Cloudflare `403`s on `user_signin.htm`/`user_restore.htm`.
-  So the earlier "web-gated ⇒ needs a browser past Cloudflare" was imprecise: the create path is an
-  `api2/` JSON API, edge-reachable headless.
-- `ca000.backblaze.com/api2/list_b1_computers` **exists** and is client-token-reachable (HTTP 401
-  `empty_input` — handler hit, body shape not yet matched; not a 404, not Cloudflare).
-- **But the tree/list ops are session-gated, not bearer-gated.** Every auth presentation of the bare
-  `bz_v5` token (as `Authorization` header, as a `bz_auth_token` cookie — same `5_000-…` family the
-  web session uses — and as assorted body fields, with the exact raw-JSON-as-form-body `api2`
-  convention) returns the identical `401 "timeout"`. The web `build_file_tree` succeeded only with a
-  full signed-in **session** (`JSESSIONID` + `bz_strict_token` + `bz_2fv`). So driving the app
-  transport headless needs the app's own session handshake
-  (`b2_create_session`/`b2_present_credentials`, 2FA once) to mint that session — **not** achieved
-  from the stored client token alone. This is the precise next step to turn §8h from RE into LIVE.
+- **The login is fully drivable headless, 2FA included (LIVE, done this session).** Replayed the
+  app's auth against `api.backblazeb2.com`: `b2_create_session` (`{"identity":{"identityType":
+  "accountEmail","email":…},"clientInfo":{…}}`) → `challenge:password` → `b2_present_credentials`
+  (`{"credentials":{"credentialsType":"password","password":…},"infoRequested":["accountProfile"],
+  "authToken":…}`) → `challenge:sms` → `b2_present_credentials` (`credentialsType:"sms","code":…`) →
+  `isAuthenticated:true`, yielding a 101-char session `authToken` + a 74-char `clientToken` +
+  `accountProfile{accountId}`. So the B2 session API is reversed **and used end-to-end**.
+- **The `api2/` endpoints are reachable and not themselves Cloudflare-gated.** `POST`ing to
+  `tree-*/api2/user_b1_build_file_tree` returns app-level JSON `{"message":"timeout","status":false}`
+  (HTTP 401) — no challenge, no HTML, no 403 — and `ca000/api2/list_b1_computers` returns
+  `{"error_reason":"empty_input"}`. Both are hit at the application layer, not the edge.
+- **But the tree/list/create ops are gated on a `secure.backblaze.com` web session, which is
+  Cloudflare-walled.** The `timeout`/`empty_input` responses are **invariant** to every credential
+  tried — the fresh authenticated `authToken`, the `clientToken`, and the stored host `bz_v5` token,
+  as `Authorization` header, `bz_auth_token`/`bz_strict_token` cookies, and body fields, with
+  `action:LoadTree`/`files` and the exact raw-JSON-as-form `api2` convention. The reason: these
+  endpoints key off the servlet session (`JSESSIONID` + `bz_sso`), and the app **bootstraps that
+  session through the web sign-in page** — the binary carries an SSO flow
+  (`SsoHelper::SsoTokenResult`, a local `sso_http_server` callback, `bz_sso`, and the URL
+  `/user_signin.htm?hopto=user_restore.htm`). From this container, `GET
+  secure.backblaze.com/user_signin.htm` returns **HTTP 403, `cf-mitigated: challenge`,
+  `server: cloudflare`** — no `JSESSIONID` issued. So the B2 session/`clientToken` is **not** accepted
+  by the tree endpoints, and the only thing that mints the session they need is the Cloudflare-gated
+  web sign-in.
 
-**Net correction.** Creating a restore is **session-gated, and the session has two front doors**:
-the HTML web flow (§8g, Cloudflare + Struts CSRF + 2FA) *and* the native app's `api2` flow (no
-Cloudflare; `b2_present_credentials` session + 2FA). The *backup* client still never creates
-restores; the dedicated *Restore* client does, over the API.
+**Net result of the verification.** The new app's protocol is **reversed in full, and its login was
+driven live (2FA and all)**, but a restore could **not be completed through it from here**: the
+file-tree/create/vault-download operations require a `secure.backblaze.com` web session
+(`bz_sso`/`JSESSIONID`) that the app obtains via the Cloudflare-gated `user_signin.htm` SSO page, and
+that page `403`s this datacenter IP (`cf-mitigated: challenge`). This is an **IP/edge limitation of
+this container, not a gap in the protocol** — on a residential IP (the user's own machine) the native
+app performs exactly this SSO → tree → `download_b1_files_from_vault` flow. So §8h stays **RE for the
+tree/vault transport + LIVE for the B2 login handshake**.
+
+**Net correction (restated).** Creating a restore is **session-gated**, and *every* front door — the
+web Struts form (§8g) and the native app's `api2` flow (§8h) — ultimately needs a
+`secure.backblaze.com` web session minted behind Cloudflare (`user_signin.htm` / SSO). The `api2`
+endpoints themselves are not edge-gated, but they are useless without that session. The *backup*
+client never creates restores; the dedicated *Restore* client does — after a Cloudflare-passing web
+sign-in on a real IP.
 
 ### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
 
