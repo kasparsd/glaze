@@ -400,10 +400,27 @@ form: version=10.0.4.1081 · hexemailaddr=<hex(email)> · bz_v5_auth_token=<5_00
 ```
 
 Verified live: the `bz_v5` session token (format `5_000-…`) minted at sign-in still authorizes
-days later; `bzsanity` for this account = `8d47`. The response is a bare auth verdict — it carries
-no file list and no restore id. The restorable **manifest** comes from `bz_comb_inventory`
+days later; `bzsanity` for this account = `8d47`. With **no prepared restores** the body is a bare
+`result="true"`. The restorable **manifest** of backed-up files comes from `bz_comb_inventory`
 (`{accountId,hguid}` → the list of `bz_comb_*.bzcf` catalog files; the `.bzcf` framing is decoded
 in §4/§6).
+
+**`restoreinfo` is also the restore poll/list (verified live).** Once restores exist, the same
+call returns one `<restore …/>` element per prepared restore, each carrying everything a client
+needs to download **with no website involved**:
+
+```
+<restore rid="1472221258748202612080730586281573" state="available" overall_progress="100"
+         method="zip" num_of_files="1" zipsize="2223" serverhost="xlrestore-phx1-0001"
+         enc_pass_key="1D34-KCJX-1573" expiration_date="…" display_filename="…zip"
+         b2_url="https://f000.backblazeb2.com/file/b2-zipRestoreStorage-000/{hguid}/{rid}/{name}.zip?Authorization=3_…_dnld"
+         bz_auth_token="1_…" baseURL="https://tree-phx1-0007.secure.backblaze.com" … />
+```
+
+The `b2_url` download token (`3_…_dnld`) is **re-minted on every `restoreinfo` call**, so expiry
+never blocks a client. **Verified live:** took `b2_url` straight from a `restoreinfo` response and
+`GET`-ed it → `200 application/zip`, `glaze_known.txt` SHA-1 `a90cc137…` — the full
+discover→download loop runs on the client token alone, no browser.
 
 ### 8b. Zip restore — SOLVED end-to-end against production
 
@@ -453,8 +470,44 @@ topology but did not drive it (the Zip path above supersedes it for a thin clien
   56-byte postlude `bzftpsha<40-hex-sha1>bzftpend`. A decoder for this framing is implemented and
   unit-tested in `packages/protocol-ts/src/bzftp.ts`, ready to run against a real capture.
 
-### 8d. Net result
+### 8d. What is and isn't API-drivable (restore to a new/headless machine)
 
-The read direction is solved for a thin independent client: `restoreinfo` (auth) → prepared zip
-(server-side decrypted) → signed B2 GET + unzip, all verified live with known plaintext. Full
-backup *and* restore round-trips now hold against production.
+Pulling an account's data down to a fresh machine purely over the API is almost entirely solved:
+
+| step | API | status |
+|---|---|---|
+| authenticate | sign-in flow → `bz_v5` session token | ✓ (2FA once, interactive) |
+| discover prepared restores | `restoreinfo` → `<restore rid serverhost b2_url state …/>` | ✓ live, client token |
+| refresh download token | re-call `restoreinfo` (re-mints `b2_url` `3_…_dnld`) | ✓ live |
+| download + assemble | `GET b2_url` (zip object) **or** `restorezipdownloadex` byte ranges (bzftp) | ✓ zip live; bzftp framing known |
+| **create** the restore job | the *Create Restore* action | ✗ **web-session gated** |
+
+The **only** step not reachable with the client token is *creating* the restore job. It is an
+authenticated account-session action (the web file-browser on `tree-*.secure.backblaze.com`, see
+`baseURL`), not a `ca`/`api` client endpoint (~20 `create/prepare` names probed → 404/405). It is
+still an HTTP API, so a client that completes sign-in can likely call it; pinning the exact
+endpoint needs one capture of the web *Create Restore* request (behind 2FA). Everything downstream
+of it is client-token API, verified live.
+
+**Encryption on restore.** Each `<restore>` carries an `enc_pass_key` (e.g. `1D34-KCJX-1573`). On a
+default (no-passphrase) account the zip is decrypted server-side and downloads as cleartext (§8b);
+the `enc_pass_key` path is for accounts with a private encryption passphrase, where the zip stays
+encrypted and the key/passphrase unwraps it client-side (not exercised here).
+
+### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
+
+Setting up a **new/replacement** computer offers to *inherit* an existing host's backup — the
+`inherit_backup_state_*` family (`_info`/`_info_secure`, `_download_request`,
+`_download_one_bzdone`, `_download_commit`, `_client_unfreeze`). This transfers **backup state**,
+not file data: the new host downloads the `bz_done` catalog (what is already backed up) so it
+adopts the cloud-side backup, **dedups**, and continues without re-uploading — the file bytes are
+*not* written to local disk. Getting actual data onto a machine is always the restore path above.
+So provisioning (continuity) and restore (data retrieval) are distinct mechanisms. The
+`inherit_backup_state_*` endpoints are reconstructed in the emulator but not yet live-captured.
+
+### 8f. Net result
+
+The read direction is solved for a thin independent client: `restoreinfo` (auth + list, client
+token) → signed B2 `b2_url` GET + unzip, verified live end-to-end with known plaintext, with the
+`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. The sole web-gated step is
+creating the restore job. Full backup *and* restore round-trips now hold against production.

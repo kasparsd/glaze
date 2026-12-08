@@ -92,10 +92,13 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
 Two transports; both need no client key on a default account — Backblaze decrypts
 server-side with the escrowed key.
 
-- **Auth gate:** `restoreinfo` on `ca{cluster}.backblaze.com` with the legacy form
-  (`hexemailaddr`, `bzsanity = sha1(hexemailaddr)[1,3,5,7]`, `bz_v5_auth_token`,
-  `hexpassword=none`). Returns a bare `result="true"`; the restorable manifest comes
-  from `bz_comb_inventory` + the `.bzcf` catalog.
+- **Auth gate + poll/list:** `restoreinfo` on `ca{cluster}.backblaze.com` with the
+  legacy form (`hexemailaddr`, `bzsanity = sha1(hexemailaddr)[1,3,5,7]`,
+  `bz_v5_auth_token`, `hexpassword=none`). With no prepared restores it returns a bare
+  `result="true"`; once restores exist it lists each as `<restore rid serverhost
+  state b2_url enc_pass_key …/>` with a **freshly re-minted** signed `b2_url` — so a
+  client discovers and downloads restores on the client token alone (verified live).
+  The backed-up-file manifest comes from `bz_comb_inventory` + the `.bzcf` catalog.
 - **Zip restore (verified):** a web *Create Restore* writes a server-side-decrypted
   ZIP to B2 and returns a signed URL
   `https://f{NNN}.backblazeb2.com/file/b2-zipRestoreStorage-{NNN}/{hguid}/{restoreId}/{name}.zip?Authorization=3_…_dnld`
