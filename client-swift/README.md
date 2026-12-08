@@ -36,8 +36,43 @@ binaries: the client does a bespoke **B2 "create session"** exchange
 **SSO is datacenter-orchestrated**: the DC hands the client a ready-made
 `ssoUrlToUse`; the client opens it in the browser and runs a **loopback web
 server** (`AuthController.runSSOLoopback`) to catch the `?code=&state=` redirect
-at `http://localhost:<port>`. Fleet installs use a `group_token` + `groupId`.
-`AuthController` implements the password + loopback flows and persists identity.
+at `http://localhost:<port>`. Fleet (Groups) installs use a `group_token` + `groupId`;
+**personal installs do not** (see below). `AuthController` implements the password,
+loopback and production install flows and persists identity.
+
+## Production flow (per `../LIVE-CAPTURE.md`)
+
+`API/LiveClient.swift` + `Format/LiveWire.swift` implement the personal-backup flow as
+captured from the genuine client against production. The `client-ts/` module is canonical
+(its `bz_many_files_2`/`bzff32x` codec is byte-validated against the real captured batch);
+this Swift codec is a byte-identical port of `client-ts/src/bzmany2.ts`:
+
+```
+b2_create_session → b2_present_credentials (password → sms)            LiveClient.signIn
+  → ca<cluster>/api2/at_install_time_add_host                          LiveClient.registerHost
+      client-generated 24-hex hguid + nqhostHex + PKCS#1 private key escrowed inline, NO groupToken
+  → ca<cluster>/api/sync_host_info (multipart) → bz_auth_token/bz_upload_url/bz_cvt
+  → api<cluster>/api2/get_b1_upload_urls → rotating pod targets
+  → <pod>/api/upload_batch_of_files (text/xml, bz_many_files_2)  primary → fallback
+```
+
+`AuthController.signInProduction` runs sign-in + key generation + registration and stores
+`live-identity.json`; the CLI exposes it as `signin --env production` and `push --env production`.
+Real fguids (`LiveWire.fguid`) are `4_h<hguid>_f<fileid>_d<date>_m<time>_c<cluster>_v<vault>_t<target>`.
+The `bz_many_files_2` batch and its `bzff32x` per-file chunk are implemented byte-exact in
+`LiveWire.encodeBzmany2`/`decodeBzmany2`, `encodeBzffChunk`/`decodeBzffChunk`, and
+`buildBzffChunk` (which computes the JAMCRC trailer and the whole-chunk SHA-1 the pod
+validates). The payload is `0x7d + IV(16) + AES-128-CBC ciphertext` with no per-chunk sealed
+FEK (`LiveWire.framePayload`/`bzffFlag`); the 4-byte trailer is `LiveWire.jamcrc32` over
+header..bzend, little-endian (`verifyBzffTrailer`); large files split by `LiveWire.planChunks`
+(≈62 KB plaintext/chunk, reassembled by fileId order). Verified against prod (client-ts `prod-upload.ts`, f3722ca): a from-scratch batch is accepted
+(`result="true"`) when framing, the JAMCRC trailer and both SHA-1s are correct **and** the
+chunk's `(fileId, contentSha1)` is already in the account file index (a dedup hit); genuinely
+new content is rejected (`"interrupted"`) until it is registered via the commit catalog
+(`upload_bzcomb`/`bzdataz`), whose binary format is not yet decoded. `sync_host_info` carries
+no user secret (`bzchk` is the constant `"1234"`). So framing/auth/session/upload are solved;
+persisting brand-new content is the remaining frontier (shared with the TS side).
+`DatacenterClient` remains the emulator client.
 
 ## Layout
 
@@ -48,7 +83,9 @@ Sources/BackblazeKit/
   Format/Bzff.swift       per-file encrypted container codec  (matches backend)
   Format/Bzcomb.swift     "bz_many_files_2" batch codec       (matches backend)
   Format/ByteBuffer.swift little-endian reader/writer, BZError
-  API/DatacenterClient.swift  one method per /api/* endpoint
+  API/DatacenterClient.swift  emulator /api/* surface
+  API/LiveClient.swift    captured production flow (auth → register → session → upload)
+  Format/LiveWire.swift   real fguid, bz_many_files_2 + bzff32x codec, nqhost, XML attrs, multipart, SHA-1
   API/APIModels.swift     Decodable response shapes
   Auth/AuthController.swift    sign-in, SSO loopback, PEK keygen+register
   Index/IndexStore.swift  SQLite dirty-gate index (replaces bzfileids.dat)
@@ -58,7 +95,7 @@ Sources/BackblazeKit/
   Engine/Concurrency.swift bounded parallel map + QoS
   Engine/BackupEngine.swift the pipeline: gate → hash → dedup → encrypt → upload
 Sources/bzclient/BZClient.swift   CLI (@main)
-Tests/BackblazeKitTests/          format round-trip + tamper tests
+Tests/BackblazeKitTests/          format round-trip + tamper tests, live wire-shape tests
 ```
 
 ## Build & run (macOS — requires Xcode/Swift toolchain)
@@ -88,9 +125,9 @@ swift test                                    # format/crypto round-trips
 
 ## Wire format caveat
 
-The exact bytes of the real `bzff`/`bzcomb` were **not** recovered statically.
-`Format/Bzff.swift` and `Format/Bzcomb.swift` use a documented stand-in that is
-byte-identical to the emulator's codec, so the client+emulator pair works
-end-to-end. To talk to the **real** datacenter, capture the real layout
-dynamically (the client is curl+OpenSSL — a TLS-intercepting proxy or a Frida
-hook on `BzOpenSSL::*`) and swap both codecs. Nothing else changes.
+The production batch (`bz_many_files_2`) and the `bzff32x` per-file chunk framing are
+byte-exact (`LiveWire`, ported from the byte-validated `client-ts/src/bzmany2.ts`). What is
+**not** yet pinned is the `bzff32x` *payload* encryption and the 4-byte per-chunk trailer
+checksum — so a batch this client builds is wire-correct but not yet restorable by Backblaze.
+Separately, `Format/Bzff.swift`/`Format/Bzcomb.swift` remain the emulator stand-in codec, so
+the client+emulator pair still works end-to-end offline.
