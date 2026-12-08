@@ -6,7 +6,8 @@ verification status are in [coverage.md](coverage.md). The canonical framing
 codec is `packages/protocol-ts`.
 
 Conventions: **hex** = lowercase ASCII hex digits. **raw** = binary bytes.
-All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred.
+All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred;
+REPORTED = described by the official client's author (`u/brianwski`), not observed.
 
 ## 1. Identifiers
 
@@ -15,11 +16,18 @@ All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred.
   `4_h<hguid:24>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`.
   The batch header uses fileId `0`. No content hash is embedded.
 - **cvt** — `c<cluster>_v<vault>_t<target>`, from `sync_host_info` / `get_b1_upload_urls`.
+  The client's author calls the last part the **tome**: the physical location
+  inside a vault. Vault `v0312009` uploads to pod host `pod-031-2009-XY` (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/pl5t6z/_/hcc9xi8/)).
 - **fileId** — 64-bit. Glaze assigns consecutive IDs to its own file chunks.
   The official client maps persistent 16-hex `fileId`s to paths in `bzfileids.dat`
   and records single-part uploads (`k0_n00000`), 10 MB large-file chunks
   (`k5_nXXXXX` with chunk-specific `cf<16hex>` IDs), and final reassembly rows
   (`!` with `k1_n<count>`) in `bz_done_YYYYMMDD_0.dat` (§4).
+  The author calls this the **Short BzFileId**. It only ever increases, is unique
+  within one backup, and stays tied to one path. The server prunes old versions by
+  seeing that a fileId's contents were replaced, without knowing the filename
+  (REPORTED, see §4 server-side consumers).
 
 ## 2. `bz_many_files_2` batch
 
@@ -139,6 +147,60 @@ record layout:
   carrying the private file paths. Exact `bzx` and `bzy` boundaries and inner
   record semantics remain unverified.
 
+### Server-side consumers of the catalog (REPORTED)
+
+Source: the client's original author, `u/brianwski`, on r/backblaze. His
+knowledge stops around 2023. None of this is observed on the wire. It explains
+why the uploaded `bz_done` is a contract and not a private client file.
+
+- **Several systems read it.** The uploaded log is read by:
+  - web View/Restore, which builds the tree from it
+  - version-history pruning on the server
+  - USB drive restores
+  - the mobile apps
+
+  A format change has to land in all four, which is why Backblaze never broke the
+  format ([source](https://www.reddit.com/r/backblaze/comments/1ybg7og/_/19tmin61wbn8h/)).
+  A client that publishes a catalog must produce lines these readers accept.
+- **Line versions `4` and `5` coexist.** The first field sets the grammar for the
+  rest of that line. Backups started before the v5 switch hold both kinds of line,
+  and every reader handles both. There was no migration
+  ([source](https://www.reddit.com/r/backblaze/comments/1ybg7og/_/19tltol4uspk2/)).
+  The v4 grammar isn't documented here yet.
+- **Append-only, never shrinking.** Lines are never removed. A delete or expiry
+  appends a `-` or `x` line. If a backup's log gets *shorter*, Backblaze **safety
+  freezes** it, so a rolled-back log can't delete files on the server. A client
+  must never publish a log shorter than the last one it published, not even after
+  restoring its own state from an older snapshot
+  ([source](https://www.reddit.com/r/backblaze/comments/q3n535/_/hfucg2e/),
+  [source](https://www.reddit.com/r/backblaze/comments/tto3ky/_/i2zkvqk/)).
+- **2 GB limit per daily file.** The client pauses with `bz_done_too_big` when a
+  daily `bz_done` passes 2 GB, because its zip library can't handle more. Unzipping
+  is also kept under 2 GB of RAM. The `_0` in `bz_done_YYYYMMDD_0.dat` was reserved
+  for `_1`, `_2`… splits, which were never implemented
+  ([source](https://www.reddit.com/r/backblaze/comments/k80bi5/_/gevjcow/)).
+- **No whole-file hash for large files.** A slot for a whole-file SHA-1 is
+  reserved but unused. Integrity is per 10 MB chunk
+  ([source](https://www.reddit.com/r/backblaze/comments/veab0f/_/icu5qpc/)).
+  Chunks uploaded for a large file that was then abandoned (because it changed
+  mid-upload) are never recorded. The server cleans them up later
+  ([source](https://www.reddit.com/r/backblaze/comments/ofl3el/_/h8jdp7s/)).
+- **When a vault acknowledges.** A pod accepts an upload, splits it into 17 data
+  shards plus 3 parity shards, and writes them to 20 storage servers. It replies
+  only after all 20 are written, which limits one connection to about 10 Mbit/s.
+  Clients reach vault hosts directly, with no load balancer, so parallel uploads
+  scale almost linearly
+  ([source](https://www.reddit.com/r/backblaze/comments/sbl40u/_/hu1hfoc/)).
+- **The original sizing split.** The author describes two classes, split at
+  100 MB:
+  - Files under 100 MB are read into RAM once, compressed, encrypted and POSTed
+    whole.
+  - Files over 100 MB stream in 10 MB chunks.
+
+  That matches the medium/large boundary above. The 15 MB batching tier isn't
+  mentioned in his accounts
+  ([source](https://www.reddit.com/r/backblaze/comments/opvc2t/_/h6hhs7k/)).
+
 ### Glaze payload
 
 The established Glaze format uses a one-byte flag, a 16-byte plaintext IV,
@@ -173,6 +235,22 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
 Backblaze decrypted the official-client fixture server-side and returned a
 cleartext ZIP. Native vault downloads and restoration of a Glaze upload remain
 unverified.
+
+**Server-side decryption is deliberate.** The client's author says each file
+gets its own AES-128 key and IV, wrapped by the backup's RSA-2048 key pair.
+Setting a private encryption key only re-wraps the RSA private key.
+
+Web, ZIP and USB restores need the server to decrypt filenames and contents, so
+the user hands over the private key for that session. The restore server keeps it
+in RAM only and wipes it once the restore is prepared. The in-app restore didn't
+change this model.
+
+(REPORTED, [source](https://www.reddit.com/r/backblaze/comments/mncrsn/_/gu0dvf7/),
+[source](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzp27m7/),
+[source](https://www.reddit.com/r/backblaze/comments/1ajjvmd/_/kp7tb1b/))
+
+So a client that wants restores without exposing the key must download the
+encrypted chunks and decrypt them locally.
 
 - **Auth gate + poll/list:** `restoreinfo` on `ca{cluster}.backblaze.com` with the
   legacy form (`hexemailaddr`, `bzsanity = sha1(hexemailaddr)[1,3,5,7]`,

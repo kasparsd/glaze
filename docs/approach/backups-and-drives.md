@@ -162,7 +162,17 @@ encrypted at rest with a passphrase.
    - A detached drive stays in the index as "not attached". It is never treated as deleted.
 6. **Removable drives.** Back them up when attached and never mark their files deleted
    because the volume vanished. Server-side retention for detached drives is a policy
-   decision (Backblaze applies one); ours is open.
+   decision; ours is open. Backblaze's policy, as its client author describes it:
+   - With 30-day history, a drive missing for more than 30 days is purged and fully
+     re-uploaded when it returns.
+   - With 1-year history it stays for about 60–89 days (his two accounts differ).
+     After that, reattaching forces a full local re-read and verify, but no
+     re-upload.
+
+   ([source](https://www.reddit.com/r/backblaze/comments/g4ourj/_/fnzjshi/),
+   [source](https://www.reddit.com/r/backblaze/comments/1ly62nr/_/n2taprd/))
+   Dedupe ignores drive letters, so files moved between drives still match server
+   copies ([source](https://www.reddit.com/r/backblaze/comments/oeek53/_/h48grz7/)).
 
 ## 6. Open questions
 
