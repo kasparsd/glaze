@@ -30,11 +30,14 @@ destination instead of hard-coding it.
 
 **Restore on Backblaze is the gap that matters most.** Glaze seals each file's key to its own
 host key and keeps it locally. Backblaze stores the ciphertext as an opaque blob and has neither
-the key nor a catalog, so its server-side zip restore cannot produce Glaze's files, and Backblaze
-has no raw-chunk download like `get_chunk`. Until the engine uploads in a form Backblaze can
-decrypt (catalog plus keys in the official scheme), **files Glaze backs up to Backblaze cannot be
-restored.** The apps must not offer a Backblaze restore flow, or show that destination as
-protected, before that is fixed. Today the mocks do both; they will be corrected.
+the key nor a catalog, so its server-side zip restore cannot produce Glaze's files. One path may
+fix that without changing the upload format: Backblaze's standalone Restore app downloads stored
+chunks directly (`download_b1_files_from_vault`, capture-log), which is what Glaze needs to
+decrypt its own files, as it does with `get_chunk`. That flow needs a web session minted through
+a sign-in page behind Cloudflare and has not been completed yet. Until one path works end to end,
+**files Glaze backs up to Backblaze cannot be restored.** The apps offer no Backblaze restore flow
+and say so on Overview and the Restore page. The key and catalog side is specified in
+[recovery.md](../approach/recovery.md).
 
 ## Capabilities, not brand checks
 
@@ -97,7 +100,7 @@ tray visibility, the background portal) stay where they are, after sign-in.
 4. **Name this computer.** Default: the machine's name. If the account already has a backup with
    that name, offer **Continue that backup** (Backblaze inherit; Glaze `adopt` when it exists) or
    **Start a new one**. On Backblaze, say that a new backup uses another licence.
-5. **Save your recovery key** (when recoverability lands, review item 2). The key that unlocks
+5. **Save your recovery key** (when recoverability lands; spec: [recovery.md](../approach/recovery.md)). The key that unlocks
    restores lives on this computer; losing the computer must not lose the backup. Show it, let
    people save or print it, and ask them to confirm. Until this exists, Overview carries a
    standing warning: "Your encryption key is only on this computer."
@@ -178,8 +181,8 @@ setup.
 ## Open questions
 
 - `/glaze/v1/info`: shape, and whether it may reveal the sign-in mode. Needs a server change.
-- Backblaze restore for Glaze uploads: adopt the official key and catalog scheme, or accept that
-  Backblaze is a write-only destination for Glaze. This decides whether Backblaze stays a
-  supported destination at all.
+- Backblaze restore for Glaze uploads: the Restore app's vault chunk download (needs the web
+  session behind Cloudflare), or the official key and catalog scheme. Without one, Backblaze is
+  write-only for Glaze. This decides whether Backblaze can stay the default destination.
 - Server storage-full refusal code and a quota or free-space figure for the Destination pane.
 - Listing computers for the iOS app on a Glaze server.

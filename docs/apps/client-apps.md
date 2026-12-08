@@ -228,8 +228,8 @@ Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop) and used by `Tr
 ## Open questions
 
 - Does registering a phone as a host consume a paid licence, and does the server accept it?
-- Backblaze restore for Glaze uploads: adopt the official key and catalog scheme, or treat
-  Backblaze as write-only (which would drop it as a supported destination).
+- Backblaze restore for Glaze uploads: the Restore app's vault chunk download, or the official
+  key and catalog scheme. Without one, Backblaze is write-only for Glaze.
 - `GET /glaze/v1/info` for server discovery and capabilities (needs a server change).
 - How long does a realistic photo library take using overnight background tasks only?
 - Dynamic Type support on iOS.
