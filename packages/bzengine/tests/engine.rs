@@ -1,0 +1,299 @@
+//! End-to-end engine tests on a real filesystem with a fake pod that validates every batch.
+
+use bzengine::excludes::Excludes;
+use bzengine::index::{FileState, Index};
+use bzengine::scan::{scan, scan_paths};
+use bzengine::upload::{commit_batch, reject_batch, restore_file, UploadJob, UploadOptions};
+use bzkit::crypto::{self, KeyPair};
+use bzkit::livewire;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+const HGUID: &str = "0123456789abcdef01234567";
+const CVT: &str = "c000_v0001418_t0012";
+
+fn keys() -> &'static KeyPair {
+    static K: OnceLock<KeyPair> = OnceLock::new();
+    K.get_or_init(|| crypto::generate_rsa_keypair(2048).unwrap())
+}
+
+/// Small chunks + a small budget so a few KB of files exercise multi-chunk, multi-batch paths.
+fn opts() -> UploadOptions {
+    let chunk = 1024;
+    UploadOptions {
+        chunk_plaintext: chunk,
+        max_batch_bytes: bzkit::pack::batch_wire_len([bzkit::pack::chunk_wire_len(chunk); 3]),
+    }
+}
+
+struct Tree {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+fn tree() -> Tree {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    std::fs::write(root.join("small.txt"), b"hello world").unwrap();
+    std::fs::write(root.join("empty.bin"), b"").unwrap();
+    let large: Vec<u8> = (0..3500u32).map(|i| (i * 7 % 251) as u8).collect(); // 4 chunks of 1024
+    std::fs::write(root.join("sub/large.bin"), large).unwrap();
+    std::fs::write(root.join("sub/notes.md"), b"# notes").unwrap();
+    std::fs::write(root.join("node_modules/pkg/index.js"), b"excluded").unwrap();
+    Tree { _dir: dir, root }
+}
+
+fn excludes() -> Excludes {
+    Excludes::with_defaults(&[], &[]).unwrap()
+}
+
+fn key(p: &Path) -> String {
+    p.to_str().unwrap().to_string()
+}
+
+/// A fake pod: validates each batch like the real one and stores chunks by fileId.
+#[derive(Default)]
+struct Pod {
+    store: HashMap<u64, Vec<u8>>,
+    batches: usize,
+}
+
+impl Pod {
+    fn accept(&mut self, body: &[u8]) {
+        let dec = livewire::decode_bzmany2(body).expect("pod: decodable batch");
+        assert!(dec.index_sha1_valid);
+        for (pos, e) in dec.entries.iter().enumerate() {
+            assert!(livewire::verify_bzff_trailer(&e.chunk));
+            let c = livewire::decode_bzff_chunk(&e.chunk).unwrap();
+            assert!(
+                livewire::payload_is_terminated(&c.payload),
+                "pod: payload must end in 0x71"
+            );
+            assert_eq!(e.content_sha1, livewire::sha1(&e.chunk).to_vec());
+            assert_eq!(
+                livewire::decode_bzff_chunk(&e.chunk).unwrap().type_digit,
+                u8::from(pos != 0)
+            );
+            assert!(
+                self.store.insert(e.file_id, e.chunk.clone()).is_none(),
+                "fileIds never reused"
+            );
+        }
+        self.batches += 1;
+    }
+}
+
+/// Run one full upload pass; `refuse` decides per batch whether the pod rejects it.
+fn upload_pass(ix: &Index, pod: &mut Pod, refuse: impl Fn(usize) -> bool) -> (usize, usize) {
+    let Some(mut job) = UploadJob::plan(ix, HGUID, &keys().public_key, &opts()).unwrap() else {
+        return (0, 0);
+    };
+    let mut failed = HashSet::new();
+    let (mut ok, mut bad) = (0, 0);
+    for b in 0..job.batch_count() {
+        let sealed = job.seal(b, &failed).unwrap();
+        if sealed.is_empty() {
+            continue;
+        }
+        let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+        let body = livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap();
+        assert_eq!(body.len(), sealed.wire_len());
+        assert!(body.len() <= opts().max_batch_bytes);
+        if refuse(b) {
+            failed.extend(reject_batch(ix, &sealed, "interrupted").unwrap());
+            bad += 1;
+        } else {
+            pod.accept(&body);
+            commit_batch(ix, &sealed, &fguid, CVT, &failed).unwrap();
+            ok += 1;
+        }
+    }
+    (ok, bad)
+}
+
+fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    restore_file(
+        ix,
+        &key(path),
+        &keys().private_key,
+        |c| Ok(pod.store[&c.file_id].clone()),
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn scan_upload_restore_rescan_touch_modify() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+
+    let r = scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert_eq!((r.seen, r.queued, r.clean), (4, 4, 0), "{r:?}");
+    assert_eq!(r.excluded, 1, "node_modules pruned as one directory");
+
+    let mut pod = Pod::default();
+    let (ok, bad) = upload_pass(&ix, &mut pod, |_| false);
+    assert!(ok >= 2, "multi-batch: {ok}");
+    assert_eq!(bad, 0);
+    let c = ix.counts().unwrap();
+    assert_eq!((c.uploaded, c.pending, c.chunks), (4, 0, 1 + 1 + 4 + 1));
+
+    // Every file restores byte-for-byte from the pod's chunks + the sealed keys.
+    for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
+        let p = t.root.join(f);
+        assert_eq!(restore(&ix, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
+    }
+
+    // Rescan: zero work.
+    let r = scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert_eq!((r.seen, r.clean, r.queued, r.touched), (4, 4, 0, 0));
+    assert_eq!(upload_pass(&ix, &mut pod, |_| false), (0, 0));
+
+    // Touch without changing content: refreshed, not re-uploaded.
+    let large = t.root.join("sub/large.bin");
+    let f = std::fs::File::options().write(true).open(&large).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(f);
+    let r = scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert_eq!((r.touched, r.queued), (1, 0));
+
+    // Real modification: new version uploaded, restore returns the new bytes.
+    std::fs::write(t.root.join("small.txt"), b"hello again, world").unwrap();
+    let r = scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert_eq!(r.queued, 1);
+    let before = pod.store.len();
+    upload_pass(&ix, &mut pod, |_| false);
+    assert_eq!(pod.store.len(), before + 1);
+    assert_eq!(
+        restore(&ix, &pod, &t.root.join("small.txt")),
+        b"hello again, world"
+    );
+}
+
+#[test]
+fn rejected_batches_never_mark_files_uploaded() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut pod = Pod::default();
+    // Refuse the first batch only. Files with any chunk in it are rejected — including
+    // sub/large.bin, whose remaining chunks land in later, accepted batches.
+    let (ok, bad) = upload_pass(&ix, &mut pod, |b| b == 0);
+    assert_eq!(bad, 1);
+    assert!(ok >= 1);
+    let c = ix.counts().unwrap();
+    assert!(c.rejected >= 1);
+    assert_eq!(c.uploaded + c.rejected, 4);
+    for (p, _) in ix.rejected(10).unwrap() {
+        assert_eq!(ix.get(&p).unwrap().unwrap().state, FileState::Rejected);
+        assert!(
+            ix.latest_version(&p).unwrap().is_empty(),
+            "{p} has no completed version"
+        );
+    }
+    // Rejected files are retried on the next pass and succeed when the pod accepts.
+    upload_pass(&ix, &mut pod, |_| false);
+    assert_eq!(ix.counts().unwrap().uploaded, 4);
+    let large = t.root.join("sub/large.bin");
+    assert_eq!(restore(&ix, &pod, &large), std::fs::read(&large).unwrap());
+}
+
+#[test]
+fn file_changed_mid_job_is_dropped_not_torn() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut job = UploadJob::plan(&ix, HGUID, &keys().public_key, &opts())
+        .unwrap()
+        .unwrap();
+    // Change a file after planning.
+    let large = t.root.join("sub/large.bin");
+    std::fs::write(&large, vec![1u8; 3500]).unwrap();
+    let f = std::fs::File::options().write(true).open(&large).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(f);
+
+    let mut changed = Vec::new();
+    let mut pod = Pod::default();
+    for b in 0..job.batch_count() {
+        let sealed = job.seal(b, &HashSet::new()).unwrap();
+        changed.extend(sealed.changed.clone());
+        assert!(
+            sealed.records.iter().all(|r| r.path != key(&large)),
+            "no chunk of the changed file is sealed"
+        );
+        if !sealed.is_empty() {
+            let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+            pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
+            commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+        }
+    }
+    assert_eq!(changed, vec![key(&large)]);
+    assert_eq!(
+        ix.get(&key(&large)).unwrap().unwrap().state,
+        FileState::Pending
+    );
+    assert_eq!(ix.counts().unwrap().uploaded, 3);
+}
+
+#[test]
+fn scan_paths_handles_watch_events() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    let mut pod = Pod::default();
+    upload_pass(&ix, &mut pod, |_| false);
+
+    std::fs::write(t.root.join("sub/new.txt"), b"new").unwrap();
+    let r = scan_paths(
+        &ix,
+        &[
+            t.root.join("sub/new.txt"),
+            t.root.join("node_modules/pkg/index.js"),
+            t.root.join("gone.txt"),
+        ],
+        &excludes(),
+    )
+    .unwrap();
+    assert_eq!((r.queued, r.excluded), (1, 1), "{r:?}");
+}
+
+#[test]
+fn native_watcher_reports_changes() {
+    let t = tree();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = t.root.clone();
+    let target = t.root.join("sub/watched.txt");
+    std::thread::spawn(move || {
+        let _ = bzengine::watch::watch(&[root], Duration::from_millis(200), |paths| {
+            let _ = tx.send(paths);
+            Ok(false)
+        });
+    });
+    // Give the OS watcher a moment to arm, then write until an event arrives.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(&target, b"x").unwrap();
+        if let Ok(paths) = rx.recv_timeout(Duration::from_secs(2)) {
+            let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            assert!(
+                paths.iter().any(|p| canon(p) == canon(&target)),
+                "{paths:?}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no watch event within 20s"
+        );
+    }
+}

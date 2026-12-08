@@ -1,0 +1,596 @@
+//! The PRODUCTION personal-backup flow, as captured on the wire (docs/protocol/spec.md).
+//!
+//!   b2_create_session → b2_present_credentials ×N (password, sms|totp)     [AUTH]
+//!     → at_install_time_add_host (client hguid + inline-escrowed RSA key)   [REGISTER]
+//!     → sync_host_info (→ bz_upload_url, bz_auth_token, bz_cvt)             [SESSION]
+//!     → get_b1_upload_urls (→ rotating pod targets)
+//!     → POST pod…/api/upload_batch_of_files (bz_many_files_2)  result=true  [STORE]
+//!
+//! Port of `client-swift/Sources/BackblazeKit/API/LiveClient.swift`. Uses `reqwest` with
+//! rustls (no OpenSSL), so the binary is a single self-contained file on every OS.
+
+use crate::error::{BzError, Result};
+use crate::livewire;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+// ============================================================================
+// endpoints + persisted identity + session shapes
+// ============================================================================
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveEndpoints {
+    /// api.backblazeb2.com — b2_create_session only.
+    pub b2_session_url: String,
+    /// ca<cluster>.backblaze.com — registration + control plane.
+    pub ca_base_url: String,
+    /// api<cluster>.backblazeb2.com — present_credentials, get_b1_upload_urls.
+    pub b2_api_url: String,
+}
+
+impl LiveEndpoints {
+    pub fn production(cluster: &str) -> Self {
+        LiveEndpoints {
+            b2_session_url: "https://api.backblazeb2.com".into(),
+            ca_base_url: format!("https://ca{cluster}.backblaze.com"),
+            b2_api_url: format!("https://api{cluster}.backblazeb2.com"),
+        }
+    }
+}
+
+impl Default for LiveEndpoints {
+    fn default() -> Self {
+        LiveEndpoints::production("000")
+    }
+}
+
+/// Persisted after a successful install-time registration.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveIdentity {
+    pub account_id: String,
+    pub cluster_num: String,
+    pub hguid: String,
+    pub nqhost: String,
+    pub auth_token: String,
+    #[serde(default)]
+    pub client_token: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    pub endpoints: LiveEndpoints,
+}
+
+/// Per-backup-pass session minted by sync_host_info.
+#[derive(Clone, Debug)]
+pub struct HostSession {
+    pub bz_auth_token: String,
+    pub bz_upload_url: String,
+    pub bz_cvt: String,
+    pub license_status: String,
+    pub attributes: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UploadTarget {
+    pub cvt: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountProfile {
+    pub account_id: String,
+    pub cluster_num: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct B2Session {
+    pub auth_token: String,
+    pub api_url: String,
+    pub challenge: Option<String>,
+    pub is_authenticated: bool,
+    pub client_token: Option<String>,
+    pub account_profile: Option<AccountProfile>,
+}
+
+// ============================================================================
+// client
+// ============================================================================
+
+pub struct LiveClient {
+    pub endpoints: LiveEndpoints,
+    pub identity: Option<LiveIdentity>,
+    pub version: String,
+    http: reqwest::Client,
+}
+
+fn join(base: &str, path: &str) -> String {
+    format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
+}
+
+/// Replace a `<prefix><3 digits>` host label with `<prefix><cluster>`, mirroring Swift's retarget.
+fn retarget(url: &str, prefix: &str, cluster: &str) -> String {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return url.to_string();
+    };
+    let (host, tail) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if let Some(after) = host.strip_prefix(prefix) {
+        if after.len() >= 3 && after[..3].chars().all(|c| c.is_ascii_digit()) {
+            return format!("https://{prefix}{cluster}{}{tail}", &after[3..]);
+        }
+    }
+    url.to_string()
+}
+
+impl LiveClient {
+    pub fn new(endpoints: LiveEndpoints, identity: Option<LiveIdentity>) -> Result<Self> {
+        let endpoints = identity
+            .as_ref()
+            .map(|i| i.endpoints.clone())
+            .unwrap_or(endpoints);
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(20))
+            // Whole-request ceiling: a ~576 KiB batch on a slow uplink still fits comfortably.
+            .timeout(std::time::Duration::from_secs(300))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| BzError::Api(format!("http client build failed: {e}")))?;
+        Ok(LiveClient {
+            endpoints,
+            identity,
+            version: livewire::CLIENT_VERSION.to_string(),
+            http,
+        })
+    }
+
+    // ---- transport ----
+
+    async fn send(
+        &self,
+        url: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+    ) -> Result<(u16, Vec<u8>)> {
+        let mut req = self.http.post(url).body(body);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BzError::Api(format!("POST {url} failed: {e}")))?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| BzError::Api(format!("read body from {url} failed: {e}")))?;
+        Ok((status, bytes.to_vec()))
+    }
+
+    async fn post_json(
+        &self,
+        url: &str,
+        obj: Value,
+        user_agent: &str,
+    ) -> Result<(u16, Value, String)> {
+        let body = serde_json::to_vec(&obj).map_err(|e| BzError::Api(e.to_string()))?;
+        let (status, data) = self
+            .send(
+                url,
+                body,
+                &[
+                    ("Content-Type", "application/json".into()),
+                    ("User-Agent", user_agent.into()),
+                ],
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let j: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        Ok((status, j, text))
+    }
+
+    fn challenge(j: &Value) -> Option<String> {
+        match &j["challenge"] {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => o
+                .get("challengeType")
+                .or_else(|| o.get("type"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            _ => None,
+        }
+    }
+
+    // ---- 1–2. auth (B2 session protocol) ----
+
+    pub async fn create_session(
+        &self,
+        email: &str,
+        device_name: &str,
+        client_type: &str,
+    ) -> Result<B2Session> {
+        let url = join(&self.endpoints.b2_session_url, "b2api/v1/b2_create_session");
+        let (status, j, text) = self
+            .post_json(
+                &url,
+                json!({
+                    "identity": {"identityType": "accountEmail", "email": email},
+                    "clientInfo": {"deviceName": device_name, "clientType": client_type},
+                }),
+                &livewire::user_agent_installer(),
+            )
+            .await?;
+        if status != 200 {
+            return Err(BzError::Api(format!(
+                "b2_create_session HTTP {status}: {text}"
+            )));
+        }
+        Ok(B2Session {
+            auth_token: j["authToken"].as_str().unwrap_or("").to_string(),
+            api_url: j["apiUrl"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| self.endpoints.b2_api_url.clone()),
+            challenge: Self::challenge(&j),
+            is_authenticated: j["isAuthenticated"].as_bool().unwrap_or(false),
+            client_token: None,
+            account_profile: None,
+        })
+    }
+
+    pub async fn present_credentials(
+        &self,
+        s: &B2Session,
+        credentials: Value,
+    ) -> Result<B2Session> {
+        let url = join(&s.api_url, "b2api/v1/b2_present_credentials");
+        let (status, j, text) = self
+            .post_json(
+                &url,
+                json!({
+                    "credentials": credentials,
+                    "infoRequested": ["accountProfile"],
+                    "authToken": s.auth_token,
+                }),
+                &livewire::user_agent_installer(),
+            )
+            .await?;
+        if status != 200 {
+            return Err(BzError::Api(format!(
+                "b2_present_credentials HTTP {status}: {text}"
+            )));
+        }
+        if !j["credentialProblem"].is_null() {
+            return Err(BzError::Api(format!(
+                "credential problem: {}",
+                j["credentialProblem"]
+            )));
+        }
+        let mut out = s.clone();
+        if let Some(t) = j["authToken"].as_str() {
+            out.auth_token = t.to_string();
+        }
+        if let Some(u) = j["apiUrl"].as_str() {
+            out.api_url = u.to_string();
+        }
+        out.challenge = Self::challenge(&j);
+        if let Some(ct) = j["clientToken"].as_str() {
+            out.client_token = Some(ct.to_string());
+        }
+        out.is_authenticated =
+            j["isAuthenticated"].as_bool().unwrap_or(false) || out.client_token.is_some();
+        let prof = if j["info"]["accountProfile"].is_object() {
+            &j["info"]["accountProfile"]
+        } else {
+            &j["accountProfile"]
+        };
+        if let Some(acc) = prof["accountId"].as_str() {
+            out.account_profile = Some(AccountProfile {
+                account_id: acc.to_string(),
+                cluster_num: prof["clusterNum"].as_str().unwrap_or("000").to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Drive the challenge loop; `answer` is called for each challenge (password, sms code, …).
+    pub async fn sign_in(
+        &self,
+        email: &str,
+        device_name: &str,
+        mut answer: impl FnMut(&str) -> Result<String>,
+    ) -> Result<B2Session> {
+        let mut s = self
+            .create_session(email, device_name, "com/backblaze/backup/win")
+            .await?;
+        let mut rounds = 0;
+        while !s.is_authenticated && rounds < 6 {
+            rounds += 1;
+            let c = s
+                .challenge
+                .clone()
+                .ok_or_else(|| BzError::Api("no challenge and not authenticated".into()))?;
+            let v = answer(&c)?;
+            let creds = if c == "password" {
+                json!({"credentialsType": "password", "password": v})
+            } else {
+                json!({"credentialsType": c, "code": v})
+            };
+            s = self.present_credentials(&s, creds).await?;
+        }
+        if !s.is_authenticated {
+            return Err(BzError::Api("sign-in did not complete".into()));
+        }
+        if s.account_profile.is_none() {
+            return Err(BzError::Api(
+                "accountProfile missing from present_credentials".into(),
+            ));
+        }
+        Ok(s)
+    }
+
+    // ---- 3. registration — at_install_time_add_host (NO groupToken) ----
+
+    pub async fn register_host(
+        &mut self,
+        s: &B2Session,
+        private_key_pkcs1_pem: &str,
+        hguid: &str,
+        machine_id12: &str,
+    ) -> Result<LiveIdentity> {
+        let profile = s
+            .account_profile
+            .as_ref()
+            .ok_or_else(|| BzError::Api("sign in first (no accountProfile)".into()))?;
+        let eps = LiveEndpoints {
+            b2_session_url: self.endpoints.b2_session_url.clone(),
+            ca_base_url: retarget(&self.endpoints.ca_base_url, "ca", &profile.cluster_num),
+            b2_api_url: retarget(&self.endpoints.b2_api_url, "api", &profile.cluster_num),
+        };
+        let nq = livewire::nqhost(machine_id12, chrono::Utc::now());
+        let body = json!({
+            "accountId": profile.account_id,
+            "hguid": hguid,
+            "nqhostHex": livewire::hex_ascii(&nq),
+            "privateKey": private_key_pkcs1_pem,
+            "version": self.version,
+        });
+        let url = join(&eps.ca_base_url, "api2/at_install_time_add_host");
+        let (status, data) = self
+            .send(
+                &url,
+                serde_json::to_vec(&body).map_err(|e| BzError::Api(e.to_string()))?,
+                &[
+                    ("User-Agent", livewire::user_agent_installer()),
+                    ("Authorization", s.auth_token.clone()),
+                    ("Content-Type", "application/x-www-form-urlencoded".into()),
+                ],
+            )
+            .await?;
+        let j: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        let lic = &j["license"];
+        let lic_error = lic.is_object() && !lic["error"].is_null();
+        if status != 200 || lic_error {
+            return Err(BzError::Api(format!(
+                "at_install_time_add_host HTTP {status}: {}",
+                String::from_utf8_lossy(&data)
+            )));
+        }
+        let id = LiveIdentity {
+            account_id: j["accountId"]
+                .as_str()
+                .unwrap_or(&profile.account_id)
+                .to_string(),
+            cluster_num: profile.cluster_num.clone(),
+            hguid: hguid.to_string(),
+            nqhost: nq,
+            auth_token: s.auth_token.clone(),
+            client_token: s.client_token.clone(),
+            license: lic["license"].as_str().map(str::to_string),
+            endpoints: eps.clone(),
+        };
+        self.endpoints = eps;
+        self.identity = Some(id.clone());
+        Ok(id)
+    }
+
+    // ---- 4. control plane (service) ----
+
+    fn require_identity(&self) -> Result<&LiveIdentity> {
+        self.identity
+            .as_ref()
+            .ok_or_else(|| BzError::Api("host not registered".into()))
+    }
+
+    /// Multipart POST to ca<cluster>/<path>; returns the parsed `<response>` attributes.
+    pub async fn control_post(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, HashMap<String, String>, String)> {
+        let id = self.require_identity()?;
+        let mp = livewire::multipart(fields, &[]);
+        let url = join(&id.endpoints.ca_base_url, path);
+        let (status, data) = self
+            .send(
+                &url,
+                mp.body,
+                &[
+                    ("User-Agent", livewire::user_agent_agent()),
+                    ("Content-Type", mp.content_type),
+                    ("Authorization", id.auth_token.clone()),
+                ],
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&data).into_owned();
+        Ok((status, livewire::response_attributes(&text), text))
+    }
+
+    /// sync_host_info → mints bz_auth_token + bz_upload_url + bz_cvt (bzchk is the constant "1234").
+    pub async fn sync_host_info(
+        &self,
+        bzchk: &str,
+        ibs_code: &str,
+        try_to_use_license: bool,
+    ) -> Result<HostSession> {
+        let id = self.require_identity()?;
+        let nqhost_hex = livewire::hex_ascii(&id.nqhost);
+        let try_lic = if try_to_use_license { "true" } else { "false" };
+        let fields: Vec<(&str, &str)> = vec![
+            ("hguid", &id.hguid),
+            ("version", &self.version),
+            ("cluster_num", &id.cluster_num),
+            ("bzchk", bzchk),
+            ("is_speed_test", "false"),
+            ("recommend_server_skip_write", "false"),
+            ("ibs_code", ibs_code),
+            ("nqhost_hex", &nqhost_hex),
+            ("nqhost_dirty", "false"),
+            ("try_to_use_license", try_lic),
+        ];
+        let (status, a, text) = self.control_post("api/sync_host_info", &fields).await?;
+        let ok = status == 200 && a.get("result").map(String::as_str) == Some("true");
+        match (ok, a.get("bz_auth_token"), a.get("bz_upload_url")) {
+            (true, Some(tok), Some(url)) => Ok(HostSession {
+                bz_auth_token: tok.clone(),
+                bz_upload_url: url.clone(),
+                bz_cvt: a.get("bz_cvt").cloned().unwrap_or_default(),
+                license_status: a.get("bzlicense_status").cloned().unwrap_or_default(),
+                attributes: a,
+            }),
+            _ => Err(BzError::Api(format!(
+                "sync_host_info failed ({status}): {}",
+                a.get("reason")
+                    .cloned()
+                    .unwrap_or_else(|| text.chars().take(200).collect())
+            ))),
+        }
+    }
+
+    /// get_b1_upload_urls {hguid, numberOfUrlsNeeded, authToken} → rotating pod targets.
+    pub async fn get_upload_targets(
+        &self,
+        hs: &HostSession,
+        count: u32,
+    ) -> Result<Vec<UploadTarget>> {
+        let id = self.require_identity()?;
+        let url = join(&id.endpoints.b2_api_url, "api2/get_b1_upload_urls");
+        let (status, j, text) = self
+            .post_json(
+                &url,
+                json!({"hguid": id.hguid, "numberOfUrlsNeeded": count, "authToken": hs.bz_auth_token}),
+                &livewire::user_agent_agent(),
+            )
+            .await?;
+        let arr = j["uploadTargets"]
+            .as_array()
+            .filter(|_| status == 200)
+            .ok_or_else(|| BzError::Api(format!("get_b1_upload_urls HTTP {status}: {text}")))?;
+        Ok(arr
+            .iter()
+            .filter_map(|d| {
+                Some(UploadTarget {
+                    cvt: d["cvt"].as_str()?.to_string(),
+                    url: d["url"].as_str()?.to_string(),
+                })
+            })
+            .collect())
+    }
+
+    // ---- 5. upload ----
+
+    /// POST <pod>/api/upload_batch_of_files (text/xml). Tries targets in order (primary → fallback).
+    /// The batch fguid embeds the target's cvt, so the body is built per target.
+    pub async fn upload_batch_of_files(
+        &self,
+        hs: &HostSession,
+        targets: &[UploadTarget],
+        mut body: impl FnMut(&UploadTarget) -> Result<Vec<u8>>,
+    ) -> Result<UploadTarget> {
+        let mut errors: Vec<String> = Vec::new();
+        for t in targets {
+            let b = match body(t) {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(format!("{}: {e}", t.url));
+                    continue;
+                }
+            };
+            let url = join(&t.url, "api/upload_batch_of_files");
+            match self
+                .send(
+                    &url,
+                    b,
+                    &[
+                        ("User-Agent", livewire::user_agent_agent()),
+                        ("Content-Type", "text/xml".into()),
+                        ("Authorization", hs.bz_auth_token.clone()),
+                    ],
+                )
+                .await
+            {
+                Ok((status, data)) => {
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    let a = livewire::response_attributes(&text);
+                    if status == 200 && a.get("result").map(String::as_str) == Some("true") {
+                        return Ok(t.clone());
+                    }
+                    errors.push(format!(
+                        "{}: HTTP {status} {}",
+                        t.url,
+                        a.get("reason")
+                            .cloned()
+                            .unwrap_or_else(|| text.chars().take(120).collect())
+                    ));
+                }
+                Err(e) => errors.push(format!("{}: {e}", t.url)),
+            }
+        }
+        Err(BzError::Api(format!(
+            "upload_batch_of_files failed on all {} targets: {}",
+            targets.len(),
+            errors.join("; ")
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retarget_rewrites_cluster_label() {
+        assert_eq!(
+            retarget("https://ca000.backblaze.com", "ca", "007"),
+            "https://ca007.backblaze.com"
+        );
+        assert_eq!(
+            retarget("https://api000.backblazeb2.com", "api", "042"),
+            "https://api042.backblazeb2.com"
+        );
+        // leaves non-matching hosts alone
+        assert_eq!(
+            retarget("https://api.backblazeb2.com", "api", "007"),
+            "https://api.backblazeb2.com"
+        );
+    }
+
+    #[test]
+    fn join_paths() {
+        assert_eq!(join("https://x.com/", "/a/b"), "https://x.com/a/b");
+        assert_eq!(join("https://x.com", "a/b"), "https://x.com/a/b");
+    }
+
+    #[test]
+    fn production_endpoints() {
+        let e = LiveEndpoints::production("000");
+        assert_eq!(e.ca_base_url, "https://ca000.backblaze.com");
+        assert_eq!(e.b2_api_url, "https://api000.backblazeb2.com");
+    }
+}

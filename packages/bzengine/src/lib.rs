@@ -1,0 +1,22 @@
+//! bzengine — the low-CPU local backup engine, the reason this client exists.
+//!
+//! The stock client's CPU cost comes from its control loop (periodic full-tree walks, scheduled
+//! re-hashing, a flat ever-growing file index), not from the protocol. This engine:
+//!
+//! * [`watch`] — kernel change feeds (ReadDirectoryChangesW / FSEvents / inotify); idle ≈ 0 CPU.
+//! * [`index`] — SQLite (WAL) dirty gate: "changed?" is one indexed stat lookup, no content read.
+//! * [`scan`] — a one-time reconcile walk; only touched-but-uploaded files are re-hashed.
+//! * [`upload`] — budgeted batch planning, parallel sealing, all-chunks-or-nothing commit, and
+//!   verified restore from sealed per-file keys.
+//! * [`excludes`] — the stock client's rule shape plus user globs.
+//!
+//! Pure Rust and cross-platform; it never touches the network (bzclient does).
+
+pub mod error;
+pub mod excludes;
+pub mod index;
+pub mod scan;
+pub mod upload;
+pub mod watch;
+
+pub use error::{Error, Result};

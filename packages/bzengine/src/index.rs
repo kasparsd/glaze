@@ -1,0 +1,564 @@
+//! The local backup index: an indexed SQLite database (WAL), replacing the stock client's flat
+//! `bzfileids.dat`, which grows until it fails ("bzfileids.dat is too large").
+//!
+//! Per file it keeps the cheap dirty-check key (size, mtime, and on Unix inode + ctime), the
+//! plaintext SHA-1 of the last uploaded version, and its state. Per uploaded chunk it keeps the
+//! fileId, byte range, whole-chunk SHA-1, batch fguid/cvt, and the file version's AES key
+//! **sealed to the host's RSA public key** (OAEP-SHA1) — so a copied index alone discloses no
+//! content keys, mirroring Backblaze's FEK-sealed-to-PEK design.
+
+use crate::error::{Error, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+/// The dirty-check key. Comparing it is a single indexed lookup: no file content is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Stat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    /// Unix inode; 0 where unavailable (Windows).
+    pub inode: u64,
+    /// Unix status-change time; 0 where unavailable (Windows).
+    pub ctime_ns: i64,
+}
+
+impl Stat {
+    #[must_use]
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        let mtime_ns = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+        #[cfg(unix)]
+        let (inode, ctime_ns) = {
+            use std::os::unix::fs::MetadataExt;
+            (
+                m.ino(),
+                m.ctime()
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(m.ctime_nsec()),
+            )
+        };
+        #[cfg(not(unix))]
+        let (inode, ctime_ns) = (0, 0);
+        Stat {
+            size: m.len(),
+            mtime_ns,
+            inode,
+            ctime_ns,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileState {
+    Pending = 0,
+    Uploaded = 1,
+    Rejected = 2,
+}
+
+impl FileState {
+    fn from_i64(v: i64) -> Self {
+        match v {
+            1 => FileState::Uploaded,
+            2 => FileState::Rejected,
+            _ => FileState::Pending,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileRow {
+    pub path: String,
+    pub stat: Stat,
+    pub sha1: Option<Vec<u8>>,
+    pub state: FileState,
+    pub reason: Option<String>,
+}
+
+/// One uploaded chunk, enough to locate and decrypt it on restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkRecord {
+    pub file_id: u64,
+    pub path: String,
+    pub chunk_index: u32,
+    pub offset: u64,
+    pub len: usize,
+    /// The file version's AES-128 key, RSA-OAEP(SHA-1)-sealed to the host public key.
+    pub sealed_key: Vec<u8>,
+    pub content_sha1: Vec<u8>,
+    pub batch_fguid: String,
+    pub cvt: String,
+    pub uploaded_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub total: u64,
+    pub pending: u64,
+    pub uploaded: u64,
+    pub rejected: u64,
+    pub chunks: u64,
+}
+
+pub struct Index {
+    conn: Connection,
+}
+
+// SQLite integers are i64; these are bit-preserving for the u64 values we store.
+#[allow(clippy::cast_possible_wrap)]
+const fn to_db(v: u64) -> i64 {
+    v as i64
+}
+#[allow(clippy::cast_sign_loss)]
+const fn from_db(v: i64) -> u64 {
+    v as u64
+}
+
+impl Index {
+    /// Open (creating if needed) the index at `path`. On Unix the file is made owner-only,
+    /// since it holds sealed content keys and the file inventory.
+    ///
+    /// # Errors
+    /// If the database cannot be opened or migrated.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Self::init(conn)
+    }
+
+    /// An in-memory index (tests, dry runs).
+    ///
+    /// # Errors
+    /// If SQLite cannot initialise.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS files(
+               path      TEXT PRIMARY KEY,
+               size      INTEGER NOT NULL,
+               mtime_ns  INTEGER NOT NULL,
+               inode     INTEGER NOT NULL,
+               ctime_ns  INTEGER NOT NULL,
+               sha1      BLOB,
+               version_key BLOB,
+               state     INTEGER NOT NULL,
+               reason    TEXT,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS files_state ON files(state);
+             CREATE TABLE IF NOT EXISTS chunks(
+               file_id     INTEGER PRIMARY KEY,
+               path        TEXT NOT NULL,
+               chunk_index INTEGER NOT NULL,
+               offset      INTEGER NOT NULL,
+               len         INTEGER NOT NULL,
+               sealed_key  BLOB NOT NULL,
+               content_sha1 BLOB NOT NULL,
+               batch_fguid TEXT NOT NULL,
+               cvt         TEXT NOT NULL,
+               uploaded_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);
+             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);",
+        )?;
+        Ok(Index { conn })
+    }
+
+    /// Begin a transaction; statements issued through this `Index` until it is committed are part
+    /// of it. Batch writes (a whole scan, a whole batch commit) this way.
+    ///
+    /// # Errors
+    /// If a transaction is already open or SQLite fails.
+    pub fn begin(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
+    /// # Errors
+    /// On a database error.
+    pub fn get(&self, path: &str) -> Result<Option<FileRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT size, mtime_ns, inode, ctime_ns, sha1, state, reason FROM files WHERE path = ?1",
+        )?;
+        Ok(st
+            .query_row(params![path], |r| {
+                Ok(FileRow {
+                    path: path.to_string(),
+                    stat: Stat {
+                        size: from_db(r.get(0)?),
+                        mtime_ns: r.get(1)?,
+                        inode: from_db(r.get(2)?),
+                        ctime_ns: r.get(3)?,
+                    },
+                    sha1: r.get(4)?,
+                    state: FileState::from_i64(r.get(5)?),
+                    reason: r.get(6)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// True if `path` with `stat` needs work: unknown, not yet uploaded, or its stat changed.
+    /// No file content is read — unchanged files short-circuit here and are never re-hashed.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn is_dirty(&self, path: &str, stat: &Stat) -> Result<bool> {
+        Ok(match self.get(path)? {
+            None => true,
+            Some(row) => row.state != FileState::Uploaded || row.stat != *stat,
+        })
+    }
+
+    fn now() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+
+    /// Record `path` as needing upload with its current stat (keeps the last uploaded SHA-1).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn mark_pending(&self, path: &str, stat: &Stat) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO files(path, size, mtime_ns, inode, ctime_ns, sha1, state, reason, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, NULL, ?6)
+                 ON CONFLICT(path) DO UPDATE SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5,
+                   state=0, reason=NULL, updated_at=?6",
+            )?
+            .execute(params![path, to_db(stat.size), stat.mtime_ns, to_db(stat.inode), stat.ctime_ns, Self::now()])?;
+        Ok(())
+    }
+
+    /// The file was touched but its content is unchanged: refresh the stat, stay uploaded.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn refresh_stat(&self, path: &str, stat: &Stat) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "UPDATE files SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5, updated_at=?6 WHERE path=?1",
+            )?
+            .execute(params![path, to_db(stat.size), stat.mtime_ns, to_db(stat.inode), stat.ctime_ns, Self::now()])?;
+        Ok(())
+    }
+
+    /// The file's every chunk was accepted: it is uploaded as of `stat`, with plaintext `sha1`,
+    /// as the version whose chunks carry `sealed_key`.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn mark_uploaded(
+        &self,
+        path: &str,
+        stat: &Stat,
+        sha1: &[u8],
+        sealed_key: &[u8],
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO files(path, size, mtime_ns, inode, ctime_ns, sha1, version_key, state, reason, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, NULL, ?8)
+                 ON CONFLICT(path) DO UPDATE SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5,
+                   sha1=?6, version_key=?7, state=1, reason=NULL, updated_at=?8",
+            )?
+            .execute(params![
+                path,
+                to_db(stat.size),
+                stat.mtime_ns,
+                to_db(stat.inode),
+                stat.ctime_ns,
+                sha1,
+                sealed_key,
+                Self::now()
+            ])?;
+        Ok(())
+    }
+
+    /// The server refused the file (e.g. production's `interrupted` for unregistered content).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn mark_rejected(&self, path: &str, reason: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE files SET state=2, reason=?2, updated_at=?3 WHERE path=?1")?
+            .execute(params![path, reason, Self::now()])?;
+        Ok(())
+    }
+
+    /// Files needing upload (pending, or previously rejected — retried each pass), by path.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn pending(&self) -> Result<Vec<(String, Stat)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 ORDER BY path",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Stat {
+                    size: from_db(r.get(1)?),
+                    mtime_ns: r.get(2)?,
+                    inode: from_db(r.get(3)?),
+                    ctime_ns: r.get(4)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Reserve `n` consecutive fileIds and return the first. Ids are persisted *before* use and
+    /// never reused, even if the upload that needed them fails. The counter starts at
+    /// `unix_ms * 1000` on first use, so a lost index cannot collide with earlier uploads.
+    ///
+    /// # Errors
+    /// On a database error or counter overflow.
+    pub fn allocate_file_ids(&self, n: u64) -> Result<u64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let seed = u64::try_from(chrono::Utc::now().timestamp_millis())
+            .unwrap_or(0)
+            .saturating_mul(1000);
+        let cur: u64 = tx
+            .query_row("SELECT v FROM meta WHERE k='next_file_id'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .map_or(seed, from_db);
+        let next = cur
+            .checked_add(n)
+            .ok_or_else(|| Error::Other("fileId counter overflow".into()))?;
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES ('next_file_id', ?1) ON CONFLICT(k) DO UPDATE SET v=?1",
+            params![to_db(next)],
+        )?;
+        tx.commit()?;
+        Ok(cur)
+    }
+
+    /// # Errors
+    /// On a database error (e.g. a duplicate fileId).
+    pub fn record_chunk(&self, c: &ChunkRecord) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO chunks(file_id, path, chunk_index, offset, len, sealed_key, content_sha1,
+                   batch_fguid, cvt, uploaded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?
+            .execute(params![
+                to_db(c.file_id),
+                c.path,
+                c.chunk_index,
+                to_db(c.offset),
+                to_db(c.len as u64),
+                c.sealed_key,
+                c.content_sha1,
+                c.batch_fguid,
+                c.cvt,
+                c.uploaded_at
+            ])?;
+        Ok(())
+    }
+
+    /// The chunks of the last *completed* upload of `path`, in reassembly order. A version is
+    /// identified by its sealed key (each upload draws a fresh file key); a later upload that
+    /// failed part-way never replaces it.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn latest_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
+             FROM chunks WHERE path = ?1 AND sealed_key = (
+               SELECT version_key FROM files WHERE path = ?1 AND state = 1)
+             ORDER BY file_id",
+        )?;
+        let rows = st.query_map(params![path], |r| {
+            Ok(ChunkRecord {
+                file_id: from_db(r.get(0)?),
+                path: path.to_string(),
+                chunk_index: r.get(1)?,
+                offset: from_db(r.get(2)?),
+                len: usize::try_from(from_db(r.get(3)?)).unwrap_or(usize::MAX),
+                sealed_key: r.get(4)?,
+                content_sha1: r.get(5)?,
+                batch_fguid: r.get(6)?,
+                cvt: r.get(7)?,
+                uploaded_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// # Errors
+    /// On a database error.
+    pub fn counts(&self) -> Result<Counts> {
+        let (total, pending, uploaded, rejected) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(state=0),0), COALESCE(SUM(state=1),0), COALESCE(SUM(state=2),0) FROM files",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        )?;
+        let chunks: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+        Ok(Counts {
+            total: from_db(total),
+            pending: from_db(pending),
+            uploaded: from_db(uploaded),
+            rejected: from_db(rejected),
+            chunks: from_db(chunks),
+        })
+    }
+
+    /// Up to `limit` rejected files with their reasons (for `status`).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn rejected(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT path, COALESCE(reason,'') FROM files WHERE state=2 ORDER BY updated_at DESC LIMIT ?1")?;
+        let rows = st.query_map(params![to_db(limit as u64)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(size: u64, mtime: i64) -> Stat {
+        Stat {
+            size,
+            mtime_ns: mtime,
+            inode: 7,
+            ctime_ns: 9,
+        }
+    }
+
+    #[test]
+    fn dirty_gate_lifecycle() {
+        let ix = Index::open_in_memory().unwrap();
+        assert!(
+            ix.is_dirty("/a", &st(1, 1)).unwrap(),
+            "unknown file is dirty"
+        );
+        ix.mark_pending("/a", &st(1, 1)).unwrap();
+        assert!(ix.is_dirty("/a", &st(1, 1)).unwrap(), "pending is dirty");
+        ix.mark_uploaded("/a", &st(1, 1), &[0xaa; 20], b"k")
+            .unwrap();
+        assert!(
+            !ix.is_dirty("/a", &st(1, 1)).unwrap(),
+            "uploaded + same stat is clean"
+        );
+        assert!(
+            ix.is_dirty("/a", &st(1, 2)).unwrap(),
+            "mtime change is dirty"
+        );
+        assert!(
+            ix.is_dirty(
+                "/a",
+                &Stat {
+                    inode: 8,
+                    ..st(1, 1)
+                }
+            )
+            .unwrap(),
+            "inode change is dirty"
+        );
+        ix.refresh_stat("/a", &st(1, 2)).unwrap();
+        assert!(!ix.is_dirty("/a", &st(1, 2)).unwrap());
+        assert_eq!(
+            ix.get("/a").unwrap().unwrap().sha1.as_deref(),
+            Some(&[0xaa; 20][..])
+        );
+
+        ix.mark_pending("/b", &st(2, 2)).unwrap();
+        ix.mark_rejected("/b", "interrupted").unwrap();
+        assert_eq!(ix.pending().unwrap().len(), 1, "rejected files are retried");
+        let c = ix.counts().unwrap();
+        assert_eq!((c.total, c.pending, c.uploaded, c.rejected), (2, 0, 1, 1));
+        assert_eq!(
+            ix.rejected(10).unwrap(),
+            vec![("/b".to_string(), "interrupted".to_string())]
+        );
+    }
+
+    #[test]
+    fn file_ids_are_reserved_monotonically() {
+        let ix = Index::open_in_memory().unwrap();
+        let a = ix.allocate_file_ids(5).unwrap();
+        let b = ix.allocate_file_ids(3).unwrap();
+        assert_eq!(b, a + 5);
+        assert_eq!(ix.allocate_file_ids(1).unwrap(), b + 3);
+        assert!(a > 1_000_000_000_000_000, "seeded from unix ms * 1000");
+    }
+
+    #[test]
+    fn latest_version_is_the_last_completed_upload() {
+        let ix = Index::open_in_memory().unwrap();
+        let mk = |id, idx, key: u8| ChunkRecord {
+            file_id: id,
+            path: "/f".into(),
+            chunk_index: idx,
+            offset: u64::from(idx) * 10,
+            len: 10,
+            sealed_key: vec![key; 4],
+            content_sha1: vec![0; 20],
+            batch_fguid: "g".into(),
+            cvt: "c".into(),
+            uploaded_at: 0,
+        };
+        for c in [
+            mk(1, 0, 1),
+            mk(2, 1, 1),
+            mk(10, 0, 2),
+            mk(11, 1, 2),
+            mk(12, 2, 2),
+            mk(20, 0, 3),
+        ] {
+            ix.record_chunk(&c).unwrap();
+        }
+        assert!(
+            ix.latest_version("/f").unwrap().is_empty(),
+            "nothing completed yet"
+        );
+        ix.mark_uploaded("/f", &st(30, 1), &[1; 20], &[2; 4])
+            .unwrap();
+        // version 3 (fileId 20) was a partial upload that never completed: ignored.
+        let v = ix.latest_version("/f").unwrap();
+        assert_eq!(
+            v.iter().map(|c| c.file_id).collect::<Vec<_>>(),
+            vec![10, 11, 12]
+        );
+        assert!(
+            ix.record_chunk(&mk(10, 0, 3)).is_err(),
+            "fileIds are unique"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("index.sqlite");
+        drop(Index::open(&p).unwrap());
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}

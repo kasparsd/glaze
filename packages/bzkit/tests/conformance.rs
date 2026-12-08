@@ -1,0 +1,94 @@
+//! Shared conformance vectors (`conformance/vectors/*.json`, generated from the canonical
+//! TypeScript codec): the Rust implementation must reproduce every vector byte-for-byte.
+
+use bzkit::livewire;
+use chrono::{TimeZone, Utc};
+use serde_json::Value;
+use std::path::PathBuf;
+
+fn vectors() -> Vec<(String, Value)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors");
+    let mut out: Vec<(String, Value)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| {
+            (
+                p.display().to_string(),
+                serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(!out.is_empty(), "no vectors in {}", dir.display());
+    out
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str()
+        .unwrap_or_else(|| panic!("missing string {k}"))
+}
+
+#[test]
+fn rust_reproduces_every_conformance_vector() {
+    for (file, v) in vectors() {
+        let i = &v["inputs"];
+        let hguid = s(i, "hguid");
+        let when = Utc
+            .timestamp_opt(i["fguid_unix_seconds"].as_i64().unwrap(), 0)
+            .unwrap();
+        let fguid = livewire::fguid(hguid, 0, s(i, "cvt"), when).unwrap();
+        assert_eq!(fguid, s(&v["expected"], "fguid"), "{file}: fguid");
+
+        let entries: Vec<_> = i["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let type_digit = u8::try_from(e["type_digit"].as_u64().unwrap()).unwrap();
+                let file_id = u64::from_str_radix(s(e, "file_id_hex"), 16).unwrap();
+                let payload = hex::decode(s(e, "payload_hex")).unwrap();
+                livewire::build_bzff_chunk_default(
+                    type_digit,
+                    hguid,
+                    file_id,
+                    s(i, "timestamp"),
+                    &payload,
+                )
+                .unwrap()
+            })
+            .collect();
+        for (k, (e, want)) in entries
+            .iter()
+            .zip(v["expected"]["chunks"].as_array().unwrap())
+            .enumerate()
+        {
+            assert_eq!(
+                hex::encode(&e.chunk),
+                s(want, "chunk_hex"),
+                "{file}: chunk {k}"
+            );
+            assert_eq!(
+                hex::encode(&e.content_sha1),
+                s(want, "content_sha1_hex"),
+                "{file}: chunk {k} sha1"
+            );
+        }
+        let batch = livewire::encode_bzmany2(&fguid, &entries).unwrap();
+        assert_eq!(
+            hex::encode(&batch),
+            s(&v["expected"], "batch_hex"),
+            "{file}: batch bytes"
+        );
+
+        let p = &v["primitives"];
+        assert_eq!(
+            format!("{:x}", livewire::jamcrc32(b"123456789")),
+            s(p, "jamcrc32_123456789")
+        );
+        assert_eq!(
+            format!("{:x}", livewire::jamcrc32(b"")),
+            s(p, "jamcrc32_empty")
+        );
+    }
+}
