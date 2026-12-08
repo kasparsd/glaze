@@ -31,10 +31,36 @@ is untouched. Remove the test computer from the dashboard afterwards.
 7. Paste the outcome (A/B/C, plus `bzclient --backup bb-verify status` output) into
    `docs/protocol/capture-log.md` as a new dated section.
 
+## Stage 2: full matrix (only after outcome A)
+
+One small file proves the path works, not that a whole Mac restores. Before anyone uninstalls
+the Backblaze app, repeat with a richer tree in `~/glaze-verify` and record a row per case:
+
+| Case | How to make it | Pass when |
+|---|---|---|
+| Multi-chunk file | `head -c 120000000 /dev/urandom > big.bin` (spans several chunks) | ZIP restore `shasum` matches |
+| Many files | 2,000 small files in nested folders | file count and a `shasum` of a sorted listing match |
+| Names | non-ASCII (`Ģimene ģ.txt`, emoji), spaces, very long name | names restore unchanged |
+| Changed file | edit a file, run backup, wait a cycle | the newest version restores; the dashboard shows both versions if it offers history |
+| Deleted file | delete one, run backup, wait a cycle | it is still restorable inside Backblaze's retention window |
+| Later pass | add files a day later | they appear without re-uploading old ones |
+| Other Mac's view | look at the family Mac's existing computer in the dashboard | untouched; nothing removed |
+
+Then **repeat the restore checks after 30 days** to confirm the test computer does not
+go stale, expire, or lose files while only Glaze uploads to it.
+
+Also check before uninstalling:
+- **Licensing:** whether the test computer counts as an extra paid licence, and whether the
+  family Mac's licence can be moved to the Glaze host. Without that, uninstalling the
+  Backblaze app ends the paid backup.
+- **Encrypted-key accounts:** outcome A only covers accounts without a private encryption key.
+  If the account uses one, the takeover is out of scope.
+
 ## What happens after each outcome
 
-- **A:** the menu bar app drops the "Running alongside Backblaze" banner for that
-  destination, and the Backblaze app can be uninstalled on the family Mac.
+- **A, then the stage 2 matrix passes, including the 30-day re-check and licensing:**
+  the menu bar app can drop the "Running alongside Backblaze" banner for that destination,
+  and the Backblaze app can be uninstalled on the family Mac. Outcome A alone is not enough.
 - **B / C:** keep the Backblaze app as the protector. For a faster client today, point Glaze
   at your own glaze server (fully verified), and keep Backblaze running at its lowest
   setting, or remove it once the glaze-server backup has a verified restore.
