@@ -18,13 +18,12 @@ glaze/
 ├── apps/
 │   ├── emulator/          TypeScript, Node 24 — the 1:1 datacenter API emulator
 │   ├── bzclient/          Rust — cross-platform CLI (Windows/macOS/Linux)
-│   ├── bzclient-swift/    Swift — CLI over BackblazeKit (macOS)
 │   └── mocks/             Svelte + Vite — interactive UI mocks (macOS, Windows, Linux, iOS)
 ├── packages/
-│   ├── protocol-ts/       TypeScript — CANONICAL codec + validator + reference engine
+│   ├── protocol-ts/       TypeScript — CANONICAL codec + validator
 │   ├── bzkit/             Rust — protocol codec, crypto, HTTP client
-│   ├── bzengine/          Rust — SQLite index, scan, upload/restore, native watcher
-│   └── BackblazeKit/      Swift — protocol + engine library for Apple apps
+│   ├── bzengine/          Rust — THE engine: index, scan, upload/restore, recovery, watcher
+│   └── BackblazeKit/      Swift — protocol library for Apple apps (engine via Rust)
 ├── conformance/           byte vectors shared across all implementations
 └── docs/                  architecture, protocol spec, methodology, notes
 ```
@@ -47,15 +46,15 @@ npm run mocks              # UI mocks for every platform at http://localhost:517
 cargo test --workspace
 cargo build --release -p bzclient      # cross-platform client
 
-# Swift library + CLI (macOS)
+# Swift protocol library (macOS)
 cd packages/BackblazeKit && swift build && swift test
-cd ../../apps/bzclient-swift && swift build
 ```
 
 Each app has its own README with details:
 [emulator](apps/emulator/README.md) ·
 [Rust client](apps/bzclient/README.md) ·
 [Swift](packages/BackblazeKit/README.md).
+The engine exists once, in Rust: [docs/approach/one-engine.md](docs/approach/one-engine.md).
 
 ## The engine (why rebuild it)
 

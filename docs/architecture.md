@@ -11,17 +11,16 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 |---|---|---|---|
 | Emulator | `apps/emulator` | Node 24 | 1:1 local emulator of the datacenter API (CA + B2 tiers) |
 | Rust client | `apps/bzclient` | Windows, macOS, Linux | cross-platform CLI backup client |
-| Swift CLI | `apps/bzclient-swift` | macOS | CLI front end over BackblazeKit |
 | UI mocks | `apps/mocks` | browser | product/UX mocks of the menu bar + Settings apps on macOS, Windows, Linux and the iOS companion. Design: [apps/client-apps.md](apps/client-apps.md) |
 
 ## Packages
 
 | Package | Path | Language | Purpose |
 |---|---|---|---|
-| `@glaze/protocol-ts` | `packages/protocol-ts` | TypeScript | **canonical** codec + validator + reference engine |
+| `@glaze/protocol-ts` | `packages/protocol-ts` | TypeScript | **canonical** codec + validator |
 | `bzkit` | `packages/bzkit` | Rust | protocol codec, crypto, HTTP client |
-| `bzengine` | `packages/bzengine` | Rust | SQLite index, scan, upload/restore, native watcher |
-| `BackblazeKit` | `packages/BackblazeKit` | Swift | protocol + engine library for Apple apps |
+| `bzengine` | `packages/bzengine` | Rust | **the engine**: index, scan, upload/restore, recovery, catalog, profiles, native watcher |
+| `BackblazeKit` | `packages/BackblazeKit` | Swift | protocol library for Apple apps; engine via Rust bindings ([one-engine.md](approach/one-engine.md)) |
 
 ## Parity matrix
 
@@ -33,9 +32,9 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 | Upload payload `0x71` terminator | ✅ | ✅ | ✅ |
 | Conformance vectors | ✅ generates | ✅ checks | ✅ checks |
 | RSA/AES crypto | ✅ | ✅ | ✅ |
-| SQLite dirty-gate index | ✅ | ✅ | ✅ (library) |
-| Native filesystem watcher | inotify (demo) | ✅ notify (all 3 OS) | ✅ FSEvents (macOS) |
-| Glaze-format restore | ✅ | ✅ | partial |
+| SQLite dirty-gate index | — | ✅ | — (Rust engine) |
+| Native filesystem watcher | — | ✅ notify (all 3 OS) | — (Rust engine) |
+| Glaze-format restore | ✅ (validator) | ✅ | — (Rust engine) |
 | Backblaze upload | experimental | experimental | experimental |
 | Backblaze restore of a Glaze upload | unverified | unverified | unverified |
 | Own-server destination (`--server`) | — | ✅ | ❌ |

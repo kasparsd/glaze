@@ -1,8 +1,8 @@
 # Backup engine design
 
 The protocol is fixed; the cost in the stock client is its control loop, not the
-wire. The engine (reference in `packages/protocol-ts/src/engine.ts`, production in
-Rust `packages/bzengine`) is rebuilt around event-driven, low-CPU sync.
+wire. The engine (Rust, `packages/bzengine`; the only one — see
+[one-engine.md](one-engine.md)) is rebuilt around event-driven, low-CPU sync.
 
 ## Change detection — the dirty gate
 

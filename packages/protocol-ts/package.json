@@ -4,16 +4,12 @@
   "private": true,
   "type": "module",
   "description": "Independent TypeScript implementation of the Backblaze backup protocol \u2014 validates the reconstructed protocol end-to-end against the emulator and (read-only) production. Node 24.",
-  "bin": {
-    "bzclient-ts": "src/cli.ts"
-  },
   "scripts": {
     "validate": "node src/validate.ts",
     "validate:prod": "BZ_PROD=1 node src/validate.ts",
     "prod-flow": "node src/prod-flow.ts",
     "prod-upload": "node src/prod-upload.ts",
     "bzmany2:verify": "node src/bzmany2-verify.ts",
-    "cli": "node src/cli.ts",
     "typecheck": "tsc --noEmit",
     "bzftp-verify": "node src/bzftp-verify.ts"
   },

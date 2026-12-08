@@ -102,9 +102,6 @@ jobs:
       - name: Build & test BackblazeKit
         working-directory: packages/BackblazeKit
         run: swift build && swift test
-      - name: Build Swift CLI
-        working-directory: apps/bzclient-swift
-        run: swift build
       - name: iOS build check
         working-directory: packages/BackblazeKit
         run: |

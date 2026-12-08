@@ -1,9 +1,10 @@
-# bzclient-ts — TypeScript Backblaze-protocol client & validator
+# protocol-ts — canonical TypeScript protocol codec & validator
 
 An independent TypeScript implementation of the Backblaze backup protocol, used
 to **validate the reconstructed protocol end-to-end** — the thing that actually
-runs in CI here (the Swift client needs macOS). Node 24, no transpile step
-(native type stripping). Same wire format and engine design as the Swift client.
+runs in CI here. Node 24, no transpile step (native type stripping). It generates the
+conformance vectors and powers the emulator. The backup engine is Rust only
+([docs/approach/one-engine.md](../../docs/approach/one-engine.md)).
 
 ## Run the validation
 
@@ -29,26 +30,12 @@ Latest run: **20/20 passing** (12 emulator + 8 production).
   handshake gets through the unauthenticated version gate and halts at auth,
   exactly as expected.
 
-## CLI (same verbs as the Swift client)
-
-```bash
-node src/cli.ts signin --email you@example.test --host my-box --ca http://localhost:8081 --b2 http://localhost:8082
-node src/cli.ts backup ~/Documents --ca http://localhost:8081 --b2 http://localhost:8082
-node src/cli.ts watch  ~/Documents --ca http://localhost:8081 --b2 http://localhost:8082   # fs.watch, event-driven
-node src/cli.ts status
-node src/cli.ts restore --fguid <id> --out /tmp/recovered.bin
-```
-
 ## Files
 ```
 src/bzformat.ts     bzff / bzcomb codec (byte-identical to the emulator)
 src/crypto.ts       AES-128-CBC FEK, RSA-2048 OAEP(SHA-1) seal/unseal, SHA-1
 src/client.ts       DatacenterClient — one method per /api/* endpoint
-src/index-store.ts  dirty-gate index via node:sqlite (replaces flat bzfileids.dat)
-src/engine.ts       reconcile → dirty-gate → bounded-parallel hash/encrypt/dedup → bzcomb upload
-src/watch.ts        fs.watch (recursive) event-driven change detection
 src/proxy.ts        installs an undici proxy dispatcher so fetch honors HTTPS_PROXY
-src/cli.ts          CLI (signin/backup/watch/status/restore)
 src/validate.ts     the protocol validation suite (npm run validate[:prod])
 src/production.ts    REAL captured production flow (see ../../docs/protocol/capture-log.md)
 src/bzmany2.ts       byte-exact bz_many_files_2 batch + bzff32x chunk codec
@@ -84,10 +71,3 @@ payload remains available for the Glaze destination.
 public key set by `BZ_PUBLIC_KEY`. It defaults to a dry run. The native inner
 records, catalog publication, and Backblaze restore remain unverified.
 [Payload specification](../../docs/protocol/spec.md#4-payload-formats-and-pod-acceptance)
-
-## Design (same as Swift client, see ../BackblazeKit/README.md)
-Event-driven (fs.watch, no periodic full scans), dirty-gated
-(`(inode,size,mtime,ctime)` in SQLite, no re-hashing unchanged files),
-bounded-parallel hashing/encryption, server-side dedup via `/api/filecheck`.
-Wire format is the documented stand-in (swap for the captured real layout to
-talk to production's storage tier).
