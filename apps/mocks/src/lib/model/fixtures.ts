@@ -1,5 +1,6 @@
 import type {
-  Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, Settings,
+  Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, PhoneBackup,
+  PreparedRestore, Settings,
 } from './types';
 
 const MIN = 60_000;
@@ -62,7 +63,34 @@ export const sources = (): BackupSource[] => [
     id: 's-scratch', kind: 'drive', label: 'Scratch', path: ['Scratch'], bytes: 120 * GB,
     files: 8_120, included: false, connected: true, lastSeen: new Date(),
   },
+  {
+    id: 's-icloud-drive', kind: 'cloud', label: 'iCloud Drive', path: ['iCloud Drive'], bytes: 148 * GB,
+    files: 61_402, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
+    note: 'Downloads files that are only in iCloud, backs them up, then frees the space again. Uses up to 20 GB at a time.',
+  },
+  {
+    id: 's-icloud-photos', kind: 'cloud', label: 'iCloud Photos', path: ['iCloud Photos'], bytes: 512 * GB,
+    files: 88_310, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
+    note: 'Full-resolution originals and edits, including photos taken on your iPhone that this computer never stored.',
+  },
+  {
+    id: 's-iphone', kind: 'device-backup', label: 'iPhone backups', path: ['MobileSync'], bytes: 96 * GB,
+    files: 2, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
+    note: 'The encrypted backups your iPhone makes to this computer: apps, messages, settings and Health data.',
+  },
 ];
+
+/** Restores prepared on backblaze.com, listed by restoreinfo. */
+export const restores = (): PreparedRestore[] => [
+  {
+    id: 'r-1472221258', name: 'Writing folder (Dec 6)', bytes: 312 * MB, files: 214,
+    requested: ago(40 * MIN), state: 'ready', progress: 0, encrypted: true,
+  },
+];
+
+export const phoneBackup = (): PhoneBackup => ({
+  enabled: false, photos: true, folders: ['iCloud Drive › Documents', 'Scans'], lastRun: null, pending: 1_204,
+});
 
 export const rules = (): ExcludeRule[] => [
   { id: 'r-cache', label: 'App caches', pattern: 'contains /Library/Caches/', enabled: true, builtin: true, bytes: 18.4 * GB },

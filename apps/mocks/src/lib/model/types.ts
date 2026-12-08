@@ -55,7 +55,12 @@ export interface Computer {
 
 export interface BackupSource {
   id: string;
-  kind: 'home' | 'drive';
+  /**
+   * 'cloud': iCloud Drive / iCloud Photos, whose files may be placeholders that
+   * must be downloaded (within a local disk budget) before they can be read.
+   * 'device-backup': encrypted iPhone/iPad backups the OS writes to this computer.
+   */
+  kind: 'home' | 'drive' | 'cloud' | 'device-backup';
   /** Display label, e.g. "Home" or "Photos SSD". */
   label: string;
   /** Segments under the user's home ('home') or the volume name ('drive'). */
@@ -64,6 +69,10 @@ export interface BackupSource {
   files: number;
   included: boolean;
   connected: boolean;
+  /** Only offered on these platforms (iCloud sources need macOS or iCloud for Windows). */
+  platforms?: Platform[];
+  /** One line on how this source is handled, shown under its name. */
+  note?: string;
   /** For drives: last time the engine saw it mounted. */
   lastSeen: Date | null;
 }
@@ -145,4 +154,31 @@ export interface FileNode {
   children?: FileNode[];
   /** Deleted locally, still restorable from the backup. */
   deleted?: boolean;
+}
+
+/**
+ * A prepared restore, as listed by `restoreinfo` on the client token.
+ * Creating one is a website action today; downloading is all client API.
+ */
+export interface PreparedRestore {
+  id: string;
+  name: string;
+  bytes: number;
+  files: number;
+  requested: Date;
+  state: 'preparing' | 'ready' | 'downloading' | 'done';
+  /** 0–100 while downloading. */
+  progress: number;
+  /** Accounts with a private passphrase get an encrypted zip unwrapped locally. */
+  encrypted: boolean;
+}
+
+/** The iPhone backing up its own photos and chosen folders (experimental). */
+export interface PhoneBackup {
+  enabled: boolean;
+  photos: boolean;
+  /** Folders picked in the Files app, e.g. from iCloud Drive or a USB drive. */
+  folders: string[];
+  lastRun: Date | null;
+  pending: number;
 }

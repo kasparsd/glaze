@@ -72,8 +72,8 @@
 
   {#if store.signedIn}
     <div class="stats">
-      <div><strong>{f.bytes(store.protectedBytes)}</strong><span>protected</span></div>
-      <div><strong>{f.count(store.protectedFiles)}</strong><span>files</span></div>
+      <div><strong>{f.bytes(store.bytesOn(p))}</strong><span>protected</span></div>
+      <div><strong>{f.count(store.filesOn(p))}</strong><span>files</span></div>
       <div class="cpu" title="Glaze engine CPU use, last 40 seconds">
         <Sparkline values={store.engine.cpu} max={25} width={64} height={20} />
         <span>{cpu.toFixed(1)}% CPU</span>

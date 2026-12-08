@@ -1,7 +1,7 @@
 import * as fx from './fixtures';
 import type {
   Account, ActivityEvent, BackupSource, Computer, EngineState, ExcludeRule, FileNode, Health, Issue,
-  PauseReason, Platform, Settings,
+  PauseReason, PhoneBackup, Platform, PreparedRestore, Settings,
 } from './types';
 
 const { MIN, HOUR, DAY, GB, MB, ago, ahead } = fx;
@@ -78,6 +78,8 @@ class MockStore {
   activity = $state<ActivityEvent[]>(fx.activity());
   others = $state<Computer[]>(fx.otherComputers());
   tree = $state<FileNode>(fx.homeTree());
+  restores = $state<PreparedRestore[]>(fx.restores());
+  phone = $state<PhoneBackup>(fx.phoneBackup());
   /** Wall clock, ticked so relative times ("2 min ago") stay live. */
   now = $state(new Date());
 
@@ -97,6 +99,8 @@ class MockStore {
     this.account = fx.account();
     this.activity = fx.activity();
     this.others = fx.otherComputers();
+    this.restores = id === 'signed-out' ? [] : fx.restores();
+    this.phone = fx.phoneBackup();
   }
 
   /** Visible issues for a platform (some issues only exist on one OS). */
@@ -114,12 +118,17 @@ class MockStore {
     return 'protected';
   }
 
-  get protectedBytes() {
-    return this.sources.filter((s) => s.included).reduce((n, s) => n + s.bytes, 0);
+  /** Sources this platform can offer (iCloud needs macOS or iCloud for Windows). */
+  sourcesOn(p: Platform) {
+    return this.sources.filter((s) => !s.platforms || s.platforms.includes(p));
   }
 
-  get protectedFiles() {
-    return this.sources.filter((s) => s.included).reduce((n, s) => n + s.files, 0);
+  bytesOn(p: Platform) {
+    return this.sourcesOn(p).filter((s) => s.included).reduce((n, s) => n + s.bytes, 0);
+  }
+
+  filesOn(p: Platform) {
+    return this.sourcesOn(p).filter((s) => s.included).reduce((n, s) => n + s.files, 0);
   }
 
   get excludedBytes() {
@@ -189,12 +198,48 @@ class MockStore {
     if (s) s.included = !s.included;
   }
 
+  /**
+   * Creating a restore is a website action today (not on the client token), so
+   * the app opens backblaze.com; restoreinfo then lists the job here.
+   */
+  requestRestore(name: string, bytes: number, files: number) {
+    this.restores = [
+      { id: `r-${Date.now()}`, name, bytes, files, requested: new Date(), state: 'preparing', progress: 0, encrypted: this.account.encryption === 'private-key' },
+      ...this.restores,
+    ];
+  }
+
+  downloadRestore(id: string) {
+    const r = this.restores.find((r) => r.id === id);
+    if (r && r.state === 'ready') { r.state = 'downloading'; r.progress = 0; }
+  }
+
+  removeRestore(id: string) {
+    this.restores = this.restores.filter((r) => r.id !== id);
+  }
+
+  setPhoneBackup(on: boolean) {
+    this.phone.enabled = on;
+    if (on) this.phone.lastRun = null;
+  }
+
+  private tickRestores() {
+    for (const r of this.restores) {
+      if (r.state === 'preparing' && Date.now() - r.requested.getTime() > 6000) r.state = 'ready';
+      if (r.state === 'downloading') {
+        r.progress = Math.min(100, r.progress + 9);
+        if (r.progress >= 100) r.state = 'done';
+      }
+    }
+  }
+
   /** One simulation step: called about once a second by the gallery. */
   tick() {
     this.now = new Date();
     const e = this.engine;
     const sample = e.phase === 'uploading' ? 5 + Math.random() * 10 : Math.random() * 0.4;
     e.cpu = [...e.cpu.slice(1), +sample.toFixed(2)];
+    this.tickRestores();
 
     if (e.phase !== 'uploading' || !e.run) return;
     const r = e.run;

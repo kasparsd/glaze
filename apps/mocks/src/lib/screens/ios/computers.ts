@@ -13,7 +13,7 @@ export function accountComputers(): Computer[] {
     ...thisComputer(iosPrimary), os: iosPrimary, isThis: false,
     lastBackup: store.engine.lastCompleted,
     health: s.health === 'signed-out' ? 'paused' : s.health,
-    files: store.protectedFiles, bytes: store.protectedBytes,
+    files: store.filesOn(iosPrimary), bytes: store.bytesOn(iosPrimary),
   };
   return [primary, ...store.others];
 }
