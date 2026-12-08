@@ -1,6 +1,7 @@
 <script lang="ts">
   import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
+  import { Logo } from '../lib/ui';
   import { notes } from './notes';
   import { scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
   import { platformNames } from '../lib/model/platform';
@@ -101,7 +102,7 @@ store.load(initial.scenario in scenarios ? initial.scenario : 'protected');
 
 <div class="gallery">
   <header class="bar">
-    <a class="brand" href="#/matrix" onclick={() => (focus = null)}><strong>Glaze</strong> <span>platform mocks</span></a>
+    <a class="brand" href="#/matrix" onclick={() => (focus = null)}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
 
     <nav class="views">
       <button class:on={!focus} onclick={() => (focus = null)}>All platforms</button>

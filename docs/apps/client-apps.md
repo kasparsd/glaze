@@ -196,6 +196,24 @@ How a restore works depends on the destination ([destinations.md](destinations.m
 - VoiceOver and Narrator read the headline and detail as one string.
 - **Open:** iOS layout uses fixed sizes, so Dynamic Type would break it. Native work must use it.
 
+## Brand
+
+The mark is a **glazed doughnut seen from above**: a golden dough ring under a glossy blueberry-blue glaze with an irregular edge, two or three drips and a soft highlight. The ring reads as a continuous backup loop, and a ring silhouette stays legible at 16 px in a menu bar or tray, where muffin or cake shapes turn to mush. The mark is original: the blue glaze and cream flecks are deliberate, and it avoids pink icing, rainbow sprinkles and anything that echoes another brand.
+
+| Variant | Where | Notes |
+|---|---|---|
+| Colour | App icon, window chrome, notifications, favicon, setup | Cream-to-peach rounded square, dough ring, blue glaze. The blue matches the apps' accent |
+| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`), a ring with a wavy glaze edge and two drips. Drips sit bottom-left so the status badge (bottom-right) never collides. Static, never animated |
+
+Usage rules:
+
+- Mono for status items, colour everywhere else. Never tint the colour mark or use it in the menu bar.
+- Status is carried by the badge shape, not by recolouring the mark.
+- Never combine the mark with a destination's logo (Backblaze or any other). Destinations appear as text and their own icon in the destination picker only.
+- Keep clear space of a quarter of the icon width. Do not rotate, outline or add sprinkles.
+
+Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop) and used by `TrayIcon`.
+
 ## Decisions
 
 | Date | Decision | Rationale |
@@ -204,6 +222,7 @@ How a restore works depends on the destination ([destinations.md](destinations.m
 | 2026-12-08 | No push service for now | iOS says it checks a few times a day and shows data freshness. Timely "computer went quiet" alerts are a separate backend project |
 | 2026-12-08 | Linux packaging: native first (rpm/deb plus a systemd user service), Flatpak later | The cgroup enforces the CPU promise with `CPUWeight`/`Nice`/idle IO. Flatpak follows with `~/.var/app` and removable-drive caveats documented |
 | 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should your backups go?", Backblaze first and preselected in every choice | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens |
+| 2026-12-08 | Brand: a glazed doughnut seen from above, blue glaze, mono ring for status items | The ring suggests a backup loop and survives 16 px; the blue harmonises with the UI accent and keeps clear of familiar pink-and-sprinkles doughnut imagery |
 | 2026-12-08 | Check App Store guideline 5.2.2 before any native iOS work | An independent client signing in with Backblaze credentials may face review questions. It does not block the mocks |
 
 ## Open questions
