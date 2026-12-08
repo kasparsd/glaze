@@ -32,11 +32,30 @@ async function open(hash) {
   await page.goto('about:blank');
   await page.goto(`http://mocks.local/#/${hash}`);
   await page.waitForTimeout(500);
+  const platform = hash.split(/[/?]/)[0];
+  if (platform === 'ios') {
+    await pin('.focus-stage', 417, 876);
+    // Outside the phone's rounded bezel is gallery background: make it transparent, not a light corner.
+    await page.addStyleTag({ content: 'html, body, .gallery, .focus, .focus-stage { background: transparent !important; } .bar, .blurb, .side { visibility: hidden !important; }' });
+  }
+  else if (['macos', 'windows', 'linux'].includes(platform)) await pin('.focus-stage', 1180, 760);
+}
+/**
+ * The gallery centres each mock with translate(-50%, -50%) and rounds its frame, which can leave the mock on a half
+ * pixel and let a sliver of gallery background into the edge of a screenshot. Pin the frame to the viewport's
+ * top-left at natural size, unscaled and square, so every capture starts on a whole pixel.
+ */
+async function pin(sel, w, h) {
+  await page.addStyleTag({ content: `
+    ${sel} { position: fixed !important; left: 0 !important; top: 0 !important; width: ${w}px !important; height: ${h}px !important;
+      min-height: 0 !important; aspect-ratio: auto !important; border-radius: 0 !important; z-index: 1000; }
+    ${sel} .inner { left: 0 !important; top: 0 !important; transform: none !important; }` });
+  await page.waitForTimeout(100);
 }
 async function save(file, target, clip) {
   const f = path.join(out, file);
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  const raw = clip ? await page.screenshot({ clip }) : await target.screenshot();
+  const raw = clip ? await page.screenshot({ clip }) : await target.screenshot({ omitBackground: true });
   // Palette PNG through libimagequant (what pngquant uses): about a quarter of the size, flat UI colours stay exact.
   await sharp(raw).png({ palette: true, quality: 90, effort: 10, compressionLevel: 9 }).toFile(f);
   made.push(file);
@@ -80,9 +99,8 @@ const steps = ['destination', 'email', 'password', 'password-error', 'code', 're
 for (const dark of [false, true]) {
   await open(`showcase${q('backed-up', dark)}`);
   for (const p of ['macos', 'windows', 'linux']) {
+    await pin(`.show[data-platform=${p}] .show-stage`, 1600, 1000);
     const el = page.locator(`.show[data-platform=${p}] .inner`).first();
-    const b = await el.boundingBox();
-    if (Math.round(b.width) !== 1600) console.log('showcase scaled', p, b.width);
     await save(`showcase/${p}-${dark ? 'dark' : 'light'}.png`, el);
   }
 }
