@@ -149,11 +149,7 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
         .await;
 
     // ---- drive the client ----
-    let eps = LiveEndpoints {
-        b2_session_url: uri.clone(),
-        ca_base_url: uri.clone(),
-        b2_api_url: uri.clone(),
-    };
+    let eps = LiveEndpoints::server(&uri);
     let mut live = LiveClient::new(eps, None).unwrap();
     let mut answers = vec!["424242".to_string(), "hunter2".to_string()];
     let session = live
@@ -244,11 +240,7 @@ async fn upload_reports_every_target_failure() {
         auth_token: SESSION_TOKEN.into(),
         client_token: None,
         license: None,
-        endpoints: LiveEndpoints {
-            b2_session_url: uri.clone(),
-            ca_base_url: uri.clone(),
-            b2_api_url: uri.clone(),
-        },
+        endpoints: LiveEndpoints::server(&uri),
     };
     let live = LiveClient::new(LiveEndpoints::default(), Some(id)).unwrap();
     let hs = bzkit::live_client::HostSession {

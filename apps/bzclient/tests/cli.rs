@@ -372,3 +372,48 @@ fn watch_all_runs_one_loop_per_prefix() {
         seen.join("\n")
     );
 }
+
+#[test]
+fn signin_requires_a_destination() {
+    let state = tempfile::tempdir().unwrap();
+    let mut c = bz(state.path());
+    c.env_remove("BZCLIENT_SERVER")
+        .args(["signin", "--email", "x@example.test"]);
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("no destination"), "{s}");
+
+    let mut c = bz(state.path());
+    c.args([
+        "signin",
+        "--server",
+        "ftp://nope",
+        "--email",
+        "x@example.test",
+    ]);
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("bad server"), "{s}");
+}
+
+#[test]
+fn restore_needs_registration_and_a_fresh_target() {
+    let state = tempfile::tempdir().unwrap();
+    let f = state.path().join("f.txt");
+    std::fs::write(&f, b"x").unwrap();
+    let mut c = bz(state.path());
+    c.arg("restore").arg(&f).arg("--to").arg(&f);
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("already exists"), "{s}");
+
+    let mut c = bz(state.path());
+    c.arg("restore")
+        .arg(&f)
+        .arg("--to")
+        .arg(state.path().join("out.txt"));
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(!state.path().join("out.txt").exists(), "no partial output");
+    assert!(!s.is_empty());
+}

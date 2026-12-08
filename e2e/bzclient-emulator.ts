@@ -1,0 +1,170 @@
+// End-to-end: the real Rust client against our own server (apps/emulator), real wire format
+// both ways. Nothing here talks to Backblaze. This is the definition of "works":
+//
+//   signin (password + TOTP challenge loop) → backup → restore (byte-compare) → change → backup
+//   → restore new version → second prefix on the same account → isolation + refusal checks
+//   → server restart (durability) → restore again.
+//
+// Usage: cargo build -p bzclient && node e2e/bzclient-emulator.ts
+//   BZCLIENT_BIN  path to the bzclient binary (default target/debug/bzclient[.exe])
+
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const BIN = process.env.BZCLIENT_BIN
+  || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'bzclient.exe' : 'bzclient');
+const TOTP = '135790';
+
+if (!fs.existsSync(BIN)) {
+  console.error(`bzclient not found at ${BIN} — run \`cargo build -p bzclient\` first`);
+  process.exit(1);
+}
+
+let failures = 0;
+function check(cond: unknown, msg: string, detail = ''): void {
+  if (cond) { console.log('ok   ' + msg); return; }
+  failures++;
+  console.log('FAIL ' + msg + (detail ? '\n' + detail.replace(/^/gm, '     | ') : ''));
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-e2e-'));
+const dataDir = path.join(tmp, 'server');
+const state = path.join(tmp, 'client');
+const tree = path.join(tmp, 'tree');
+const photos = path.join(tmp, 'photos');
+for (const d of [tree, photos]) fs.mkdirSync(d, { recursive: true });
+
+const port: number = await new Promise((resolve) => {
+  const s = createServer().listen(0, '127.0.0.1', () => {
+    const p = (s.address() as { port: number }).port;
+    s.close(() => resolve(p));
+  });
+});
+const URL_ = `http://127.0.0.1:${port}`;
+
+let server: ChildProcess | null = null;
+async function startServer(): Promise<void> {
+  server = spawn(process.execPath, ['src/server.ts'], {
+    cwd: path.join(ROOT, 'apps', 'emulator'),
+    env: { ...process.env, BZ_TIER: 'all', PORT: String(port), BZ_DATA_DIR: dataDir, BZ_TOTP_CODE: TOTP, LOG_FORMAT: 'tiny' },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`${URL_}/healthz`)).ok) return; } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('emulator did not start');
+}
+async function stopServer(): Promise<void> {
+  if (!server) return;
+  const s = server;
+  server = null;
+  await new Promise<void>((resolve) => { s.once('exit', () => resolve()); s.kill(); });
+}
+
+function bz(args: string[], env: Record<string, string> = {}): { ok: boolean; out: string } {
+  const r = spawnSync(BIN, ['--data', state, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER: '', ...env },
+    timeout: 120_000,
+  });
+  return { ok: r.status === 0, out: (r.stdout ?? '') + (r.stderr ?? '') };
+}
+
+const sameBytes = (a: string, b: string): boolean => fs.readFileSync(a).equals(fs.readFileSync(b));
+const identity = (prefix: string) =>
+  JSON.parse(fs.readFileSync(path.join(state, 'prefixes', prefix, 'live-identity.json'), 'utf8')) as { hguid: string; auth_token: string };
+
+/** Mint a write token for a prefix's host directly (as the client does): multipart sync_host_info. */
+async function writeToken(prefix: string): Promise<string> {
+  const id = identity(prefix);
+  const form = new FormData();
+  form.set('hguid', id.hguid);
+  form.set('bzchk', '1234');
+  const res = await fetch(`${URL_}/api/sync_host_info`, { method: 'POST', headers: { authorization: id.auth_token }, body: form });
+  return /bz_auth_token="([^"]+)"/.exec(await res.text())?.[1] ?? '';
+}
+
+try {
+  await startServer();
+
+  // Fixture: a small file, an empty file, and a multi-chunk random file.
+  fs.writeFileSync(path.join(tree, 'note.txt'), 'hello, own server\n');
+  fs.writeFileSync(path.join(tree, 'empty.txt'), '');
+  fs.writeFileSync(path.join(tree, 'big.bin'), crypto.randomBytes(300_000));
+  fs.writeFileSync(path.join(photos, 'cat.jpg'), crypto.randomBytes(70_000));
+
+  // --- signin ---------------------------------------------------------------
+  let r = bz(['signin', '--email', 'e2e@example.test']);
+  check(!r.ok && r.out.includes('no destination'), 'signin without --server asks for a destination', r.out);
+
+  r = bz(['signin', '--server', URL_, '--email', 'e2e@example.test', '--host', 'e2e-box'], { BZ_PASSWORD: 'pw-1', BZ_CODE: TOTP });
+  check(r.ok && r.out.includes(`registered with ${URL_}`), 'signin: password + TOTP challenge loop, host registered', r.out);
+
+  // --- backup + restore -----------------------------------------------------
+  r = bz(['backup', tree]);
+  check(r.ok && /upload: 1 batch\(es\) accepted .* 0 refused/.test(r.out), 'backup: batch accepted by the server pod', r.out);
+  check(/index: 3 uploaded, 0 pending, 0 rejected/.test(r.out), 'backup: every file uploaded', r.out);
+
+  for (const f of ['note.txt', 'big.bin']) {
+    const out = path.join(tmp, `restored-${f}`);
+    r = bz(['restore', path.join(tree, f), '--to', out]);
+    check(r.ok && fs.existsSync(out) && sameBytes(out, path.join(tree, f)), `restore ${f}: bytes match`, r.out);
+  }
+
+  // --- change → bare backup replays recorded paths → restore new version -----
+  fs.writeFileSync(path.join(tree, 'note.txt'), 'hello again, version two\n');
+  r = bz(['backup']);
+  check(r.ok && /1 new\/changed/.test(r.out) && /1 batch\(es\) accepted/.test(r.out), 'second backup uploads only the change', r.out);
+  const v2 = path.join(tmp, 'restored-note-v2.txt');
+  r = bz(['restore', path.join(tree, 'note.txt'), '--to', v2]);
+  check(r.ok && sameBytes(v2, path.join(tree, 'note.txt')), 'restore returns the new version', r.out);
+
+  // --- a second prefix on the same account (destination recorded per prefix) --
+  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'wrong', BZ_CODE: TOTP });
+  check(!r.ok && r.out.includes('bad_password'), 'wrong password is refused', r.out);
+  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'pw-1', BZ_CODE: TOTP });
+  check(r.ok, 'second prefix registers its own host', r.out);
+  r = bz(['--prefix', 'photos', 'backup', photos]);
+  check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'second prefix backs up', r.out);
+  check(identity('default').hguid !== identity('photos').hguid, 'prefixes have distinct hguids');
+
+  r = bz(['backup', '--all']);
+  check(r.ok && r.out.includes('[default] upload: nothing to do') && r.out.includes('[photos] upload: nothing to do'), 'backup --all: both prefixes up to date', r.out);
+
+  // --- isolation + refusals -------------------------------------------------
+  const tokA = await writeToken('default');
+  check(tokA.startsWith('1_'), 'sync_host_info mints a write token');
+  const st = await (await fetch(`${URL_}/debug/state`)).json() as { live: { chunks: Array<{ hguid: string; fileId: string }> } };
+  const photoChunk = st.live.chunks.find((c) => c.hguid === identity('photos').hguid)!;
+  const cross = await fetch(`${URL_}/glaze/v1/get_chunk`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hguid: photoChunk.hguid, fileId: photoChunk.fileId, authToken: tokA }),
+  });
+  check(cross.status === 401, "a host's token cannot read another host's chunks", `HTTP ${cross.status}`);
+
+  const bad = await fetch(`${URL_}/api/upload_batch_of_files`, {
+    method: 'POST', headers: { authorization: tokA, 'content-type': 'text/xml' }, body: Buffer.from('bz_many_files_2' + '0'.repeat(200)),
+  });
+  const badText = await bad.text();
+  check(bad.status === 400 && badText.includes('reason="interrupted"') && badText.includes('glaze_detail='), 'malformed batch refused as "interrupted" with a reason', badText);
+
+  // --- durability: restart the server, restore again ------------------------
+  await stopServer();
+  await startServer();
+  const again = path.join(tmp, 'restored-after-restart.bin');
+  r = bz(['restore', path.join(tree, 'big.bin'), '--to', again]);
+  check(r.ok && sameBytes(again, path.join(tree, 'big.bin')), 'after a server restart, restore still works', r.out);
+} finally {
+  await stopServer();
+  if (failures === 0) fs.rmSync(tmp, { recursive: true, force: true });
+  else console.log(`\nstate kept for inspection: ${tmp}`);
+}
+
+console.log(failures === 0 ? '\nE2E PASSED' : `\nE2E FAILED (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

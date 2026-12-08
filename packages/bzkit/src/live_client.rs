@@ -27,15 +27,59 @@ pub struct LiveEndpoints {
     pub ca_base_url: String,
     /// api<cluster>.backblazeb2.com — present_credentials, get_b1_upload_urls.
     pub b2_api_url: String,
+    /// Backblaze-only quirk: rewrite `ca000`/`api000` host labels to the account's cluster after
+    /// sign-in. A self-hosted server serves every plane from its own URL, so it's off there.
+    /// (Identities saved before this field existed were all production: default `true`.)
+    #[serde(default = "default_true")]
+    pub cluster_hosts: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl LiveEndpoints {
+    /// Backblaze's production hosts for `cluster`.
     pub fn production(cluster: &str) -> Self {
         LiveEndpoints {
             b2_session_url: "https://api.backblazeb2.com".into(),
             ca_base_url: format!("https://ca{cluster}.backblaze.com"),
             b2_api_url: format!("https://api{cluster}.backblazeb2.com"),
+            cluster_hosts: true,
         }
+    }
+
+    /// A self-hosted server speaking this protocol: one base URL for the session, control and
+    /// storage planes (upload pods are whatever `get_b1_upload_urls` hands out).
+    pub fn server(base_url: &str) -> Self {
+        let base = base_url.trim_end_matches('/').to_string();
+        LiveEndpoints {
+            b2_session_url: base.clone(),
+            ca_base_url: base.clone(),
+            b2_api_url: base,
+            cluster_hosts: false,
+        }
+    }
+
+    /// Parse a destination: `production` (optionally `production:NNN`) or an `http(s)://` URL.
+    ///
+    /// # Errors
+    /// If `dest` is neither.
+    pub fn from_destination(dest: &str) -> Result<Self> {
+        if dest == "production" {
+            return Ok(Self::production("000"));
+        }
+        if let Some(c) = dest.strip_prefix("production:") {
+            if c.len() == 3 && c.chars().all(|ch| ch.is_ascii_digit()) {
+                return Ok(Self::production(c));
+            }
+        }
+        if dest.starts_with("http://") || dest.starts_with("https://") {
+            return Ok(Self::server(dest));
+        }
+        Err(BzError::Api(format!(
+            "bad server {dest:?}: use an http(s):// URL or `production`"
+        )))
     }
 }
 
@@ -348,10 +392,15 @@ impl LiveClient {
             .account_profile
             .as_ref()
             .ok_or_else(|| BzError::Api("sign in first (no accountProfile)".into()))?;
-        let eps = LiveEndpoints {
-            b2_session_url: self.endpoints.b2_session_url.clone(),
-            ca_base_url: retarget(&self.endpoints.ca_base_url, "ca", &profile.cluster_num),
-            b2_api_url: retarget(&self.endpoints.b2_api_url, "api", &profile.cluster_num),
+        let eps = if self.endpoints.cluster_hosts {
+            LiveEndpoints {
+                b2_session_url: self.endpoints.b2_session_url.clone(),
+                ca_base_url: retarget(&self.endpoints.ca_base_url, "ca", &profile.cluster_num),
+                b2_api_url: retarget(&self.endpoints.b2_api_url, "api", &profile.cluster_num),
+                cluster_hosts: true,
+            }
+        } else {
+            self.endpoints.clone()
         };
         let nq = livewire::nqhost(machine_id12, chrono::Utc::now());
         let body = json!({
@@ -503,6 +552,39 @@ impl LiveClient {
             .collect())
     }
 
+    // ---- glaze extension: raw chunk download ----
+
+    /// **Not Backblaze protocol** — a glaze-server extension. Backblaze restores by decrypting
+    /// server-side into a zip, which can't work for data sealed with the client's own key; a
+    /// self-hosted glaze server instead returns a stored chunk's exact bzff32x bytes, authorized
+    /// by the host's `bz_auth_token`, and the client verifies and decrypts them itself.
+    /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), authToken}` → bytes.
+    pub async fn fetch_chunk(&self, hs: &HostSession, file_id: u64) -> Result<Vec<u8>> {
+        let id = self.require_identity()?;
+        let url = join(&id.endpoints.b2_api_url, "glaze/v1/get_chunk");
+        let body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "authToken": hs.bz_auth_token});
+        let (status, data) = self
+            .send(
+                &url,
+                serde_json::to_vec(&body).map_err(|e| BzError::Api(e.to_string()))?,
+                &[
+                    ("Content-Type", "application/json".into()),
+                    ("User-Agent", livewire::user_agent_agent()),
+                ],
+            )
+            .await?;
+        if status != 200 {
+            return Err(BzError::Api(format!(
+                "get_chunk {file_id:x} HTTP {status}: {}",
+                String::from_utf8_lossy(&data)
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            )));
+        }
+        Ok(data)
+    }
+
     // ---- 5. upload ----
 
     /// POST <pod>/api/upload_batch_of_files (text/xml). Tries targets in order (primary → fallback).
@@ -541,13 +623,16 @@ impl LiveClient {
                     if status == 200 && a.get("result").map(String::as_str) == Some("true") {
                         return Ok(t.clone());
                     }
-                    errors.push(format!(
-                        "{}: HTTP {status} {}",
-                        t.url,
-                        a.get("reason")
-                            .cloned()
-                            .unwrap_or_else(|| text.chars().take(120).collect())
-                    ));
+                    let reason = a
+                        .get("reason")
+                        .cloned()
+                        .unwrap_or_else(|| text.chars().take(120).collect());
+                    // A glaze server names the failed check; Backblaze's pod doesn't.
+                    let detail = a
+                        .get("glaze_detail")
+                        .map(|d| format!(" ({d})"))
+                        .unwrap_or_default();
+                    errors.push(format!("{}: HTTP {status} {reason}{detail}", t.url));
                 }
                 Err(e) => errors.push(format!("{}: {e}", t.url)),
             }
@@ -585,6 +670,26 @@ mod tests {
     fn join_paths() {
         assert_eq!(join("https://x.com/", "/a/b"), "https://x.com/a/b");
         assert_eq!(join("https://x.com", "a/b"), "https://x.com/a/b");
+    }
+
+    #[test]
+    fn destinations() {
+        let p = LiveEndpoints::from_destination("production:007").unwrap();
+        assert_eq!(p.ca_base_url, "https://ca007.backblaze.com");
+        assert!(p.cluster_hosts);
+        // A self-hosted server: one base URL, and no cluster host rewriting — even when its
+        // hostname happens to look like a Backblaze cluster label.
+        let s = LiveEndpoints::from_destination("https://ca123.example.com/").unwrap();
+        assert_eq!(s.ca_base_url, "https://ca123.example.com");
+        assert_eq!(s.b2_session_url, s.b2_api_url);
+        assert!(!s.cluster_hosts);
+        assert!(LiveEndpoints::from_destination("ftp://x").is_err());
+        assert!(LiveEndpoints::from_destination("production:7").is_err());
+        // Identities saved before `cluster_hosts` existed were production.
+        let old: LiveEndpoints =
+            serde_json::from_str(r#"{"b2_session_url":"a","ca_base_url":"b","b2_api_url":"c"}"#)
+                .unwrap();
+        assert!(old.cluster_hosts);
     }
 
     #[test]

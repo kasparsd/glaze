@@ -36,6 +36,13 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 | Native filesystem watcher | inotify (demo) | ✅ notify (all 3 OS) | ✅ FSEvents (macOS) |
 | Verified restore | ✅ | ✅ | partial |
 | Live production flow | ✅ | ✅ | ✅ |
+| Own-server destination (`--server`) | — | ✅ | ❌ |
+| E2E against own server (CI) | serves it | ✅ `npm run e2e` | ❌ |
+
+The emulator's all-in-one tier serves the live flow on the real codec, so "works" means the
+`e2e` CI job: the Rust client signs in, backs up and restores byte-exact against our own server.
+Glaze-only extensions (currently `POST /glaze/v1/get_chunk`, for own-key restore) live under
+`/glaze/` so they can't be mistaken for Backblaze protocol.
 
 ## How a protocol change flows
 

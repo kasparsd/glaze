@@ -19,7 +19,9 @@ cargo build --release -p bzclient --target x86_64-pc-windows-gnu
 ```
 bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
 
-  signin   register a host / refresh a session (--env production)
+  signin   sign in and register this host with a destination:
+           --server <url> (your own server) or --server production (Backblaze)
+  restore  restore a file's last uploaded version, verified, to --to <file>
   scan     walk paths, update the dirty-gate index, queue changed files
   backup   scan + seal + upload changed files (restorable; keys kept locally)
   watch    event-driven backup: native watcher drives incremental uploads
@@ -45,7 +47,7 @@ It's just a flag: `--prefix <name>` (or `BZCLIENT_PREFIX`) on any command
 selects the prefix and **creates it on first use** — no separate setup step.
 
 ```
-bzclient --prefix photos signin --email you@...    # creates + registers it
+bzclient --prefix photos signin --server https://backup.example.com --email you@...
 bzclient --prefix photos backup ~/Photos           # back it up
 bzclient status --all                              # one line per prefix ('*' = active)
 bzclient --prefix photos status                    # just this prefix
@@ -54,7 +56,8 @@ bzclient backup --all                              # every prefix, one after ano
 bzclient watch --all                               # one watch loop per prefix
 ```
 
-`backup` and `watch` record their paths and `--exclude` globs in the prefix's
+`signin` records its `--server` in the prefix, so each prefix can target a different
+destination, and re-running `signin` without `--server` reuses it. `backup` and `watch` record their paths and `--exclude` globs in the prefix's
 `prefix.json` (`scan` doesn't), so a bare `backup` or any `--all` run replays
 them. `--all` takes no paths or excludes and skips prefixes with none recorded;
 one prefix failing (say, an unmounted drive) doesn't stop the others, but the

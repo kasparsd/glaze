@@ -41,6 +41,22 @@ jobs:
           done
           CA_URL=http://localhost:8080 npm run smoke
 
+  e2e:
+    name: E2E (bzclient ↔ own server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: cargo build -p bzclient
+      # Real client, real wire format, our server: signin → backup → restore (byte-compare),
+      # isolation, refusals, restart durability. Nothing touches Backblaze.
+      - run: npm run e2e
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

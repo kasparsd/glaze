@@ -10,11 +10,14 @@ import * as store from './lib/store.ts';
 import control from './routes/control.ts';
 import storage from './routes/storage.ts';
 import restore from './routes/restore.ts';
+import * as livestore from './lib/livestore.ts';
+import live from './routes/live.ts';
 
 const TIER = process.env.BZ_TIER || 'all';
 const PORT = Number(process.env.PORT || 8080);
 
 store.init();
+livestore.init();
 const app = express();
 app.disable('x-powered-by');
 app.use(morgan(process.env.LOG_FORMAT || 'tiny'));
@@ -31,6 +34,10 @@ const RAW_PATHS = [
   '/api/upload_healing_log'
 ];
 app.use(RAW_PATHS, express.raw({ type: '*/*', limit: '1gb' }));
+// Registration sends a JSON body labelled x-www-form-urlencoded (sic); read it as text.
+app.use('/api2/at_install_time_add_host', express.text({ type: '*/*', limit: '1mb' }));
+// The live control plane posts multipart/form-data; keep the raw bytes for live.ts to parse.
+app.use(express.raw({ type: 'multipart/form-data', limit: '32mb' }));
 app.use(express.json({ limit: '32mb' }));
 app.use(express.urlencoded({ extended: true, limit: '32mb' }));
 
@@ -39,8 +46,11 @@ app.get('/', (_req: Request, res: Response) => res.json({
   service: 'backblaze-backend-emulator', tier: TIER, version: '10.0.4.1082',
   note: 'Reconstructed 1:1 API. Not affiliated with Backblaze.'
 }));
-app.get('/debug/state', (_req: Request, res: Response) => res.json(store.snapshot()));
+app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot() }));
 
+// The live flow mints write tokens on the control plane and checks them at the pod, so it needs
+// both planes' state: it runs in the all-in-one tier (the split tiers serve the legacy surface).
+if (TIER === 'all') app.use(live);
 if (TIER === 'ca' || TIER === 'all') app.use(control);
 if (TIER === 'b2' || TIER === 'all') { app.use(storage); app.use(restore); }
 

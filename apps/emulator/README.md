@@ -4,6 +4,42 @@ A 1:1 local emulator of the Backblaze datacenter API — enough of the control a
 storage surface to drive a real account → upload → restore cycle offline. Node 24,
 no transpile step (native type stripping).
 
+## Live protocol surface (what real clients speak)
+
+In the all-in-one tier (`BZ_TIER=all`) the emulator serves the flow captured from the real
+client and verified against production. That makes it a server you can run yourself: point
+`bzclient signin --server http://host:8080` at it.
+
+| Step | Endpoint |
+|---|---|
+| auth | `POST /b2api/v1/b2_create_session` → `b2_present_credentials` (password, then optional TOTP) |
+| register | `POST /api2/at_install_time_add_host` (client hguid + inline PKCS#1 key) |
+| session | `POST /api/sync_host_info` (multipart) → `bz_auth_token`, `bz_upload_url`, `bz_cvt` |
+| targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
+| upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
+| restore | `POST /glaze/v1/get_chunk` (**glaze extension**, not Backblaze; see below) |
+
+- **Real codec only.** Uploads are decoded with `packages/protocol-ts/src/bzmany2.ts`. The pod
+  checks framing, `totalSize`, the index SHA-1, each chunk's SHA-1, JAMCRC trailer, type digit,
+  hguid and cvt binding, and the payload's `0x71`. Failures answer `reason="interrupted"`, as
+  Backblaze does, plus a `glaze_detail` attribute naming the check that failed.
+- **Tenancy.** Hosts belong to one account; a write token is bound to one host; chunks are
+  stored per `(hguid, fileId)` under `$BZ_DATA_DIR/live-vault/`. A token can only read or write
+  its own host's chunks. State is in `$BZ_DATA_DIR/live.json`, written atomically.
+- **Accounts.** `BZ_OPEN_SIGNUP` (default on): the first sign-in for an email creates the
+  account with that password (scrypt-hashed). Set `BZ_OPEN_SIGNUP=0` to refuse unknown emails.
+  `BZ_TOTP_CODE=<code>` adds a TOTP challenge answered with that fixed code (dev/testing).
+- **`BZ_PUBLIC_URL`**: the URL handed to clients (set it behind a reverse proxy).
+- **Why `get_chunk` exists.** Backblaze restores by decrypting server-side into a zip. That
+  can't work for data sealed with the client's own key, so a glaze server returns a chunk's exact
+  stored bytes and the client verifies and decrypts them itself.
+
+End-to-end proof: `npm run e2e` (repo root) drives the real Rust client through signin → backup
+→ restore (byte-compare), isolation, refusals and a server restart. CI runs it on every push.
+
+The legacy routes below (`upload_to_vault`, `bzcomb`, JSON `sync_host_info`, …) still speak the
+older **stand-in** format the Swift CLI's emulator verbs use. They are slated for removal.
+
 ## Two tiers (as in the real architecture)
 
 | Service | Stands in for | Port | `BZ_TIER` |

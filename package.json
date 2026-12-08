@@ -14,7 +14,8 @@
     "conformance": "node conformance/check-ts.ts",
     "emulator": "npm start -w @glaze/emulator",
     "emulator:smoke": "npm run smoke -w @glaze/emulator",
-    "mocks": "npm run dev -w @glaze/mocks"
+    "mocks": "npm run dev -w @glaze/mocks",
+    "e2e": "node e2e/bzclient-emulator.ts"
   },
   "engines": {
     "node": ">=24"

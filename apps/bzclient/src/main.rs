@@ -56,6 +56,10 @@ struct Cli {
 enum Cmd {
     /// Sign in (password → SMS/TOTP) and register this machine as a backup host.
     Signin {
+        /// Destination: your server's URL (e.g. https://backup.example.com), or `production`
+        /// for Backblaze. Recorded in the prefix; defaults to the prefix's recorded server.
+        #[arg(long, env = "BZCLIENT_SERVER")]
+        server: Option<String>,
         #[arg(long)]
         email: String,
         /// Host name to register (default: this machine's name).
@@ -105,6 +109,14 @@ enum Cmd {
         #[command(flatten)]
         upload: UploadArgs,
     },
+    /// Restore a backed-up file's last uploaded version (verified end to end) to --to.
+    Restore {
+        /// The file as it was backed up.
+        path: PathBuf,
+        /// Where to write the restored bytes (must not exist).
+        #[arg(long)]
+        to: PathBuf,
+    },
     /// Show identity and index state (use --all for every prefix).
     Status {
         /// Summarize every prefix under --data, not just the active one.
@@ -122,6 +134,9 @@ struct PrefixMeta {
     sources: Vec<String>,
     #[serde(default)]
     excludes: Vec<String>,
+    /// The destination this prefix signed in to (`production` or a server URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
 }
 
 /// Which paths a scan/backup/watch covers: explicit paths (recorded in the prefix), none (replay
@@ -304,11 +319,13 @@ fn run(cli: Cli) -> AnyResult<()> {
 
     match cli.cmd {
         Cmd::Signin {
+            server,
             email,
             host,
             password,
             code,
-        } => signin(&ctx, &email, host, password, code),
+        } => signin(&ctx, server, &email, host, password, code),
+        Cmd::Restore { path, to } => restore(&ctx, &path, &to),
         Cmd::Scan { sources, filters } => {
             let plan = ctx.plan(&sources.paths, &filters, false)?;
             run_scan(&ctx, &plan)
@@ -639,11 +656,20 @@ fn print_scan(ctx: &Ctx, r: &ScanReport) {
 
 fn signin(
     ctx: &Ctx,
+    server: Option<String>,
     email: &str,
     host: Option<String>,
     password: Option<String>,
     code: Option<String>,
 ) -> AnyResult<()> {
+    // Resolve the destination first: fail fast, before generating keys.
+    let server = server
+        .filter(|s| !s.is_empty()) // an empty BZCLIENT_SERVER means "not set"
+        .or_else(|| ctx.meta().server)
+        .ok_or(
+            "no destination — pass --server <url> (your server) or --server production (Backblaze)",
+        )?;
+    let endpoints = LiveEndpoints::from_destination(&server)?;
     let host = host.unwrap_or_else(|| {
         std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
@@ -655,7 +681,7 @@ fn signin(
     let kp = crypto::generate_rsa_keypair(2048)?;
     let pem = crypto::export_private_key_pkcs1_pem(&kp.private_key)?;
 
-    let mut live = LiveClient::new(LiveEndpoints::production("000"), None)?;
+    let mut live = LiveClient::new(endpoints, None)?;
     let id = ctx.rt.block_on(async {
         let session = live
             .sign_in(email, &host, |challenge| {
@@ -676,8 +702,11 @@ fn signin(
 
     crypto::save_private_key(&kp.private_key, &ctx.key_path())?;
     crypto::write_private_file(&ctx.identity_path(), &serde_json::to_vec_pretty(&id)?)?;
+    let mut meta = ctx.meta();
+    meta.server = Some(server.clone());
+    std::fs::write(ctx.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
     println!(
-        "registered: account={} cluster={} hguid={} license={}",
+        "registered with {server}: account={} cluster={} hguid={} license={}",
         id.account_id,
         id.cluster_num,
         id.hguid,
@@ -898,11 +927,71 @@ fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResul
     Ok(())
 }
 
+// ============================================================================
+// restore
+// ============================================================================
+
+/// Restore `path`'s last uploaded version from the prefix's server. Needs this prefix's local
+/// index (it holds the sealed per-file keys) and private key. Every chunk's SHA-1 and JAMCRC and
+/// the whole file's SHA-1 are verified before the output is moved into place.
+fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
+    if to.exists() {
+        return Err(format!("{}: already exists", to.display()).into());
+    }
+    let key = std::path::absolute(path)?;
+    let key = key.to_str().ok_or("non-UTF-8 path")?;
+    let ix = ctx.index()?;
+    let private_key = crypto::load_private_key(&ctx.key_path())?;
+    let live = LiveClient::new(LiveEndpoints::default(), Some(ctx.identity()?))?;
+    let hs = ctx
+        .rt
+        .block_on(live.sync_host_info("1234", "none", false))?;
+
+    let tmp = to.with_extension("bzclient-partial");
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    let r = upload::restore_file(
+        &ix,
+        key,
+        &private_key,
+        |c| {
+            ctx.rt
+                .block_on(live.fetch_chunk(&hs, c.file_id))
+                .map_err(|e| bzengine::Error::Other(e.to_string()))
+        },
+        &mut out,
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|n| {
+        use std::io::Write;
+        out.flush().map_err(|e| e.to_string())?;
+        Ok(n)
+    });
+    drop(out);
+    match r {
+        Ok(n) => {
+            std::fs::rename(&tmp, to)?;
+            say!(
+                ctx,
+                "restored {key} → {} ({n} bytes, verified)",
+                to.display()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e.into())
+        }
+    }
+}
+
 fn status(ctx: &Ctx) -> AnyResult<()> {
     match ctx.identity() {
         Ok(id) => println!(
-            "host: account={} cluster={} hguid={}",
-            id.account_id, id.cluster_num, id.hguid
+            "host: account={} cluster={} hguid={} server={}",
+            id.account_id,
+            id.cluster_num,
+            id.hguid,
+            ctx.meta().server.unwrap_or_else(|| "?".into())
         ),
         Err(_) => println!("host: not registered (run `bzclient signin`)"),
     }
