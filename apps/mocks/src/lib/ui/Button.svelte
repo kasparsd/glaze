@@ -3,15 +3,15 @@
   import Icon from './Icon.svelte';
 
   let {
-    variant = 'secondary', icon, small = false, full = false, disabled = false, type = 'button', onclick, children,
+    variant = 'secondary', icon, small = false, full = false, disabled = false, onclick, children,
   }: {
     variant?: 'primary' | 'secondary' | 'plain' | 'destructive';
-    icon?: string; small?: boolean; full?: boolean; disabled?: boolean; type?: 'button' | 'submit';
+    icon?: string; small?: boolean; full?: boolean; disabled?: boolean;
     onclick?: () => void; children?: Snippet;
   } = $props();
 </script>
 
-<button {type} class="g-btn {variant}" class:small class:full {disabled} {onclick}>
+<button class="g-btn {variant}" class:small class:full {disabled} {onclick}>
   {#if icon}<Icon name={icon} size={small ? 13 : 15} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
 </button>

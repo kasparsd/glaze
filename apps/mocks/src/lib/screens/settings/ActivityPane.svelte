@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Button, Callout, Group, Row } from '../../ui';
   import { store } from '../../model/store.svelte';
-  import { label, usePlatform } from '../../model/platform';
+  import { usePlatform } from '../../model/platform';
   import * as f from '../../model/format';
   import PaneHeader from './PaneHeader.svelte';
 
@@ -15,10 +15,11 @@
 {#if issues.length}
   <div class="issues">
     {#each issues as i (i.id)}
-      <Callout tone={i.severity === 'error' ? 'error' : 'warn'} title={i.title} ondismiss={() => store.resolve(i.id)}>
+      <Callout tone={i.severity === 'error' ? 'error' : 'warn'} title={i.title}>
         {i.detail}
         {#snippet actions()}
-          {#if i.action}<Button small variant="primary" onclick={() => store.resolve(i.id)}>{label(p, i.action.label)}</Button>{/if}
+          {#if i.action}<Button small variant="primary" onclick={() => store.resolve(i.id)}>{i.action.label}</Button>{/if}
+          <Button small variant="plain" onclick={() => store.resolve(i.id)}>Dismiss</Button>
         {/snippet}
       </Callout>
     {/each}

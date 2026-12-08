@@ -1,6 +1,5 @@
 import type {
-  Destination, DestinationKind, Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, PhoneBackup,
-  PreparedRestore, Settings,
+  Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, Settings,
 } from './types';
 
 const MIN = 60_000;
@@ -63,39 +62,7 @@ export const sources = (): BackupSource[] => [
     id: 's-scratch', kind: 'drive', label: 'Scratch', path: ['Scratch'], bytes: 120 * GB,
     files: 8_120, included: false, connected: true, lastSeen: new Date(),
   },
-  {
-    id: 's-icloud-drive', kind: 'cloud', label: 'iCloud Drive', path: ['iCloud Drive'], bytes: 148 * GB,
-    files: 61_402, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
-    note: 'Downloads files that are only in iCloud, backs them up, then frees the space again. Uses up to 20 GB at a time.',
-  },
-  {
-    id: 's-icloud-photos', kind: 'cloud', label: 'iCloud Photos', path: ['iCloud Photos'], bytes: 512 * GB,
-    files: 88_310, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
-    note: 'Full-resolution originals and edits, including photos taken on your iPhone that this computer never stored.',
-  },
-  {
-    id: 's-onedrive', kind: 'cloud', label: 'OneDrive', path: ['OneDrive'], bytes: 214 * GB,
-    files: 120_480, included: true, connected: true, lastSeen: new Date(), platforms: ['windows'],
-    note: 'Documents, Desktop and Pictures live in OneDrive on this PC. Online-only files are downloaded within a 20 GB budget, backed up, then set back to online-only.',
-  },
-  {
-    id: 's-iphone', kind: 'device-backup', label: 'iPhone backups', path: ['MobileSync'], bytes: 96 * GB,
-    files: 2, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
-    note: 'The encrypted backups your iPhone makes to this computer: apps, messages, settings and Health data.',
-  },
 ];
-
-/** Restores prepared on backblaze.com, listed by restoreinfo. */
-export const restores = (): PreparedRestore[] => [
-  {
-    id: 'r-1472221258', name: 'Writing folder (Dec 6)', bytes: 312 * MB, files: 214,
-    requested: ago(40 * MIN), state: 'ready', progress: 0, encrypted: true,
-  },
-];
-
-export const phoneBackup = (): PhoneBackup => ({
-  enabled: false, photos: true, folders: ['iCloud Drive › Documents', 'Scans'], lastRun: null, pending: 1_204, running: false, progress: 0,
-});
 
 export const rules = (): ExcludeRule[] => [
   { id: 'r-cache', label: 'App caches', pattern: 'contains /Library/Caches/', enabled: true, builtin: true, bytes: 18.4 * GB },
@@ -120,23 +87,11 @@ export const issueLibrary: Record<string, Issue> = {
     detail: 'Backups of a drive that stays disconnected for 30 days are deleted. Connect it within 9 days to keep 812 GB of photos.',
     action: { label: 'Remind me tomorrow', kind: 'connect-drive' },
   },
-  cfa: {
-    id: 'cfa', severity: 'warning', platforms: ['windows'],
-    title: 'Windows Security blocked a restore to Documents',
-    detail: 'Controlled folder access protects Documents from unknown apps. Allow Glaze, or restore to Downloads instead.',
-    action: { label: 'Allow Glaze…', kind: 'grant-access' },
-  },
-  perms: {
-    id: 'perms', severity: 'warning', platforms: ['linux'],
-    title: 'Glaze can’t read 212 files',
-    detail: 'They belong to root or a container. Give your user read access, or exclude the folder.',
+  locked: {
+    id: 'locked', severity: 'warning',
+    title: '3 files couldn’t be read',
+    detail: 'Another app had them open. Glaze will try again when they close.',
     action: { label: 'Show files', kind: 'view-files' },
-  },
-  inotify: {
-    id: 'inotify', severity: 'warning', platforms: ['linux'],
-    title: 'Too many folders to watch',
-    detail: 'Linux limits how many folders one app can watch. Glaze checks the rest every hour until the limit is raised.',
-    action: { label: 'Raise limit…', kind: 'open-settings' },
   },
 };
 
@@ -195,46 +150,3 @@ export const activity = (): ActivityEvent[] => [
   { id: 'a4', at: ago(26 * HOUR), kind: 'drive', title: 'Photos SSD connected', detail: '1,204 new photos queued' },
   { id: 'a5', at: ago(3 * DAY), kind: 'settings', title: 'Excluded “Disk images”', detail: 'Saves 22 GB' },
 ];
-
-const backblaze: Destination = {
-  kind: 'backblaze', name: 'Backblaze', factors: ['sms', 'totp'], accountLinks: true,
-  // Glaze uploads can't be restored from Backblaze until the engine uses its key scheme.
-  restore: 'unavailable', licencePerBackup: true, adoptBackup: true, readsPaths: true,
-  accountUrl: 'https://www.backblaze.com/',
-};
-
-const homeServer: Destination = {
-  kind: 'glaze', name: 'Home server', url: 'https://backup.example.com', factors: ['totp'], accountLinks: false,
-  restore: 'direct', licencePerBackup: false, adoptBackup: false, readsPaths: false,
-  mode: 'owner', version: '0.9.2',
-};
-
-/** A fresh copy of a destination, with optional overrides (a connected server's own name and address). */
-export const destination = (kind: DestinationKind, overrides: Partial<Destination> = {}): Destination => ({
-  ...(kind === 'backblaze' ? backblaze : homeServer),
-  ...overrides,
-});
-
-/** Backups the account already has, so naming this computer can offer to continue one. */
-export const existingBackups = (kind: DestinationKind): string[] =>
-  kind === 'backblaze'
-    ? ['Alex’s MacBook Pro', 'ALEX-LAPTOP', 'thinkpad', 'Studio iMac', 'Living Room PC', 'homelab']
-    : ['Studio iMac', 'homelab'];
-
-/** Issues that only exist for one destination. */
-export const destinationIssues = (name: string): Record<string, Issue> => ({
-  'server-unreachable': {
-    id: 'server-unreachable', severity: 'warning', destination: 'glaze',
-    title: `Can’t reach ${name}`,
-    detail: 'Your internet connection is fine, but the server isn’t answering. Backups resume when it’s back.',
-    action: { label: 'Try again', kind: 'retry' },
-  },
-  'cert-changed': {
-    id: 'cert-changed', severity: 'error', destination: 'glaze',
-    title: `${name}’s identity changed`,
-    detail: 'Its certificate no longer matches the one you trusted, so uploads are stopped. This can be a renewed certificate, or someone intercepting the connection.',
-    action: { label: 'Review certificate…', kind: 'open-settings' },
-  },
-});
-
-export const SELF_SIGNED_FINGERPRINT = '3A:9F:C2:71:0B:5E:D8:44:A6:19:E3:7C:52:B0:8D:F1:26:C4:9A:37:6E:01:BB:58:D2:4F:93:AC:15:E7:60:2D';

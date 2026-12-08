@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Badge, Button, Callout, Group, Row, TextField, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
-  import { homePath, label, rulePattern, usePlatform } from '../../model/platform';
+  import { homePath, rulePattern, usePlatform } from '../../model/platform';
   import * as f from '../../model/format';
   import PaneHeader from './PaneHeader.svelte';
 
@@ -32,7 +32,7 @@
 </Group>
 
 <Group title="Rules" footer="Built-in rules skip things that can be re-downloaded or rebuilt. You can turn any of them off.">
-  {#snippet trailing()}<Button small icon="plus" variant="plain">{label(p, 'Add rule…')}</Button>{/snippet}
+  {#snippet trailing()}<Button small icon="plus" variant="plain">Add rule…</Button>{/snippet}
   {#each store.rules as r (r.id)}
     <Row title={r.label} subtitle="{rulePattern(p, r.pattern)} · saves {f.bytes(r.bytes)}">
       {#snippet trailing()}

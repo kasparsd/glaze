@@ -23,8 +23,3 @@
 .tone-warn { --tone: var(--warn); }
 .tone-error { --tone: var(--error); }
 .tone-muted { --tone: var(--muted); }
-
-/* Keyboard focus: visible everywhere, in each platform's idiom. */
-.p-root :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; border-radius: var(--r-sm); }
-.p-windows :focus-visible { outline: 2px solid var(--text); outline-offset: 1px; box-shadow: 0 0 0 3px var(--bg-content); }
-.p-linux :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }

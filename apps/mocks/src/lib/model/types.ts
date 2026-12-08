@@ -55,12 +55,7 @@ export interface Computer {
 
 export interface BackupSource {
   id: string;
-  /**
-   * 'cloud': iCloud Drive / iCloud Photos, whose files may be placeholders that
-   * must be downloaded (within a local disk budget) before they can be read.
-   * 'device-backup': encrypted iPhone/iPad backups the OS writes to this computer.
-   */
-  kind: 'home' | 'drive' | 'cloud' | 'device-backup';
+  kind: 'home' | 'drive';
   /** Display label, e.g. "Home" or "Photos SSD". */
   label: string;
   /** Segments under the user's home ('home') or the volume name ('drive'). */
@@ -69,10 +64,6 @@ export interface BackupSource {
   files: number;
   included: boolean;
   connected: boolean;
-  /** Only offered on these platforms (iCloud sources need macOS or iCloud for Windows). */
-  platforms?: Platform[];
-  /** One line on how this source is handled, shown under its name. */
-  note?: string;
   /** For drives: last time the engine saw it mounted. */
   lastSeen: Date | null;
 }
@@ -98,8 +89,6 @@ export type IssueAction =
 
 export interface Issue {
   id: string;
-  /** Set when the issue belongs to one destination and goes away with it. */
-  destination?: DestinationKind;
   severity: 'warning' | 'error' | 'info';
   title: string;
   detail: string;
@@ -156,77 +145,4 @@ export interface FileNode {
   children?: FileNode[];
   /** Deleted locally, still restorable from the backup. */
   deleted?: boolean;
-}
-
-/**
- * A prepared restore, as listed by `restoreinfo` on the client token.
- * Creating one is a website action today; downloading is all client API.
- */
-export interface PreparedRestore {
-  id: string;
-  name: string;
-  bytes: number;
-  files: number;
-  requested: Date;
-  state: 'preparing' | 'ready' | 'downloading' | 'done';
-  /** 0–100 while downloading. */
-  progress: number;
-  /** Accounts with a private passphrase get an encrypted zip unwrapped locally. */
-  encrypted: boolean;
-}
-
-/** The iPhone backing up its own photos and chosen folders (experimental). */
-export interface PhoneBackup {
-  enabled: boolean;
-  photos: boolean;
-  /** Folders picked in the Files app, e.g. from iCloud Drive or a USB drive. */
-  folders: string[];
-  lastRun: Date | null;
-  pending: number;
-  /** A "Back Up Now" run is in progress. */
-  running: boolean;
-  /** 0–100 while running. */
-  progress: number;
-}
-
-export type DestinationKind = 'glaze' | 'backblaze';
-export type SecondFactor = 'totp' | 'sms';
-
-/**
- * Where backups go. Screens read these capabilities and never test "is this
- * Backblaze?" (docs/apps/destinations.md). Fields after `readsPaths` are
- * presentation details, not capabilities.
- */
-export interface Destination {
-  kind: DestinationKind;
-  /** "Home server", "Backblaze". */
-  name: string;
-  /** Glaze servers only. */
-  url?: string;
-  factors: SecondFactor[];
-  /** Create account / forgot password live on the provider's website. */
-  accountLinks: boolean;
-  restore: 'direct' | 'web-request' | 'unavailable';
-  licencePerBackup: boolean;
-  /** Continue an old computer's backup. */
-  adoptBackup: boolean;
-  /** Does the server see file names. */
-  readsPaths: boolean;
-  /** Where "Create account" and "Forgot password" go, when accountLinks. */
-  accountUrl?: string;
-  /** Glaze servers: owner = exactly one account; replica = admin-provisioned. */
-  mode?: 'owner' | 'replica';
-  version?: string;
-  /** SHA-256 of a self-signed certificate the person chose to trust. */
-  fingerprint?: string;
-}
-
-/** What `GET /glaze/v1/info` answered, shown before anything secret is asked. */
-export interface ServerInfo {
-  url: string;
-  name: string;
-  version: string;
-  fingerprint?: string;
-  /** Plain http on localhost or a private network. */
-  insecure?: boolean;
 }

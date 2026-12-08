@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Choice, Group, Row, Select, Sparkline, Toggle } from '../../ui';
+  import { Group, Row, Segmented, Select, Sparkline, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { usePlatform } from '../../model/platform';
   import PaneHeader from './PaneHeader.svelte';
@@ -27,7 +27,7 @@
 <Group title="Speed" footer={blurb[s.performance]}>
   <Row title="When uploading" icon="gauge">
     {#snippet trailing()}
-      <Choice value={s.performance} onchange={(v) => (s.performance = v)} options={[
+      <Segmented value={s.performance} onchange={(v) => (s.performance = v)} options={[
         { value: 'gentle', label: 'Gentle' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' },
       ]} />
     {/snippet}
@@ -42,7 +42,7 @@
 </Group>
 
 <Group title="Pause automatically">
-    <Row title={p === 'windows' ? 'When Energy saver is on' : p === 'linux' ? 'On battery or in Power Saver' : 'On battery power'} subtitle="Resumes when you plug in." icon="battery">
+    <Row title="On battery power" subtitle="Resumes when you plug in." icon="battery">
       {#snippet trailing()}<Toggle checked={s.pauseOnBattery} onchange={(v) => (s.pauseOnBattery = v)} />{/snippet}
     </Row>
   <Row title={p === 'macos' ? 'On Low Data Mode networks' : 'On metered connections'} subtitle="Phone hotspots and capped plans." icon="wifi">

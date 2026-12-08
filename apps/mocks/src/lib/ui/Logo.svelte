@@ -1,26 +1,22 @@
 <script lang="ts">
-  // The Glaze mark: a glazed doughnut seen from above. The ring reads as a
-  // continuous backup loop and stays legible at menu-bar size. Colour variant
-  // for app icons and windows; `mono` is the template glyph for status items.
+  // Placeholder mark: a glazed pane over a cloud. Not affiliated with Backblaze.
   let { size = 32, mono = false }: { size?: number; mono?: boolean } = $props();
   const id = `lg${Math.random().toString(36).slice(2, 7)}`;
 </script>
 
 <svg width={size} height={size} viewBox="0 0 32 32" aria-label="Glaze">
   {#if mono}
-    <!-- One solid glaze ring with a wavy edge and two drips (bottom-left, clear of the status badge). -->
-    <path fill-rule="evenodd" fill="currentColor" d="M27.11 14.40 L27.27 14.99 L27.34 15.59 L27.31 16.19 L27.18 16.78 L26.95 17.33 L26.64 17.86 L26.27 18.34 L25.86 18.79 L25.45 19.22 L25.06 19.63 L24.70 20.05 L24.37 20.48 L24.09 20.95 L23.82 21.44 L23.56 21.96 L23.29 22.49 L22.98 23.02 L22.62 23.51 L22.20 23.95 L21.72 24.31 L21.19 24.59 L20.62 24.77 L20.02 24.86 L19.41 24.88 L18.80 24.86 L18.21 24.80 L17.64 24.75 L17.09 24.72 L16.54 24.74 L16.00 24.79 L15.45 24.89 L14.89 25.01 L14.30 25.13 L13.70 25.22 L13.09 25.26 L12.49 25.21 L11.90 25.08 L11.35 24.85 L10.84 24.53 L10.38 24.13 L9.98 23.67 L9.62 23.18 L9.29 22.68 L8.98 22.20 L8.65 21.75 L8.31 21.33 L7.93 20.93 L7.52 20.56 L7.08 20.20 L6.62 19.82 L6.17 19.41 L5.75 18.96 L5.40 18.47 L5.12 17.93 L4.95 17.36 L4.87 16.77 L4.88 16.16 L4.98 15.56 L5.13 14.97 L5.31 14.40 L5.50 13.85 L5.66 13.31 L5.78 12.78 L5.85 12.24 L5.89 11.69 L5.90 11.12 L5.91 10.53 L5.95 9.92 L6.03 9.32 L6.18 8.73 L6.42 8.18 L6.74 7.67 L7.14 7.23 L7.62 6.86 L8.15 6.55 L8.70 6.29 L9.26 6.07 L9.80 5.87 L10.33 5.67 L10.82 5.43 L11.29 5.16 L11.75 4.85 L12.20 4.51 L12.67 4.15 L13.16 3.80 L13.68 3.48 L14.23 3.22 L14.81 3.04 L15.40 2.97 L16.00 2.99 L16.59 3.12 L17.16 3.33 L17.71 3.60 L18.23 3.89 L18.73 4.20 L19.22 4.48 L19.71 4.73 L20.21 4.94 L20.74 5.10 L21.28 5.25 L21.85 5.39 L22.43 5.54 L23.01 5.74 L23.56 6.00 L24.07 6.33 L24.51 6.74 L24.87 7.21 L25.15 7.75 L25.36 8.32 L25.50 8.92 L25.59 9.51 L25.67 10.09 L25.75 10.66 L25.86 11.20 L26.00 11.72 L26.19 12.23 L26.42 12.75 L26.66 13.28 L26.90 13.83ZM16 9.7a4.7 4.7 0 1 0 0 9.4a4.7 4.7 0 1 0 0 -9.4Z"/>
-    <path fill="currentColor" d="M9.30 21.90V27.00a1.40 1.40 0 0 0 2.80 0V21.90ZM13.06 21.90V25.40a1.20 1.20 0 0 0 2.40 0V21.90Z"/>
+    <path d="M23.5 23H9.5a5.5 5.5 0 1 1 1-10.9A7 7 0 0 1 24 14a4.5 4.5 0 0 1-.5 9Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+    <path d="M13 18.5l2.4 2.4 4.6-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
   {:else}
     <defs>
-    <linearGradient id="{id}b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff4e2"/><stop offset="1" stop-color="#ffd2b0"/></linearGradient>
-    <linearGradient id="{id}d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e7a85a"/><stop offset="1" stop-color="#b9702f"/></linearGradient>
-    <linearGradient id="{id}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7db2ff"/><stop offset="1" stop-color="#3a6ff0"/></linearGradient>
+      <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#6ee7f9" /><stop offset=".55" stop-color="#3b82f6" /><stop offset="1" stop-color="#6d28d9" />
+      </linearGradient>
     </defs>
-    <rect width="32" height="32" rx="8" fill="url(#{id}b)"/>
-    <path fill-rule="evenodd" fill="url(#{id}d)" d="M16 4.6a11.4 11.4 0 1 0 0 22.8a11.4 11.4 0 1 0 0-22.8ZM16 12.2a3.8 3.8 0 1 0 0 7.6a3.8 3.8 0 1 0 0-7.6Z"/>
-    <path fill-rule="evenodd" fill="url(#{id}g)" d="M25.2 16C25.2 16.5 25.2 17 25.1 17.4C24.9 17.9 24.8 18.4 24.6 18.8C24.4 19.2 24.1 19.6 23.9 20C23.6 20.4 23.3 20.7 23 21.1C22.8 21.5 22.5 21.8 22.2 22.2C22 22.6 21.8 23.2 21.5 23.6C21.2 23.9 20.7 24.2 20.2 24.3C19.8 24.4 19.2 24.3 18.7 24.4C18.3 24.5 17.8 24.6 17.4 24.8C16.9 25 16.5 25.5 16 25.7C15.5 25.9 14.9 26.2 14.4 26.1C13.9 26.1 13.4 25.5 13 25.2C12.6 24.9 12.3 24.4 11.8 24.3C11.3 24.1 10.6 24.3 10.1 24.1C9.6 23.9 9 23.8 8.7 23.3C8.4 22.9 8.4 22.1 8.3 21.6C8.2 21 8.1 20.6 8 20.1C7.9 19.6 7.8 19.1 7.7 18.7C7.7 18.2 7.7 17.8 7.6 17.3C7.6 16.9 7.6 16.4 7.6 16C7.6 15.6 7.6 15.1 7.7 14.7C7.7 14.2 7.7 13.8 7.8 13.3C7.9 12.9 8 12.4 8.2 12C8.3 11.6 8.5 11.2 8.8 10.8C9 10.4 9.4 10 9.7 9.7C10 9.4 10.4 9.1 10.8 8.8C11.1 8.5 11.6 8.3 12 8.1C12.4 7.9 12.8 7.7 13.2 7.5C13.7 7.4 14.1 7.2 14.6 7.1C15.1 7 15.5 7 16 7C16.5 7 17 7 17.4 7.1C17.9 7.2 18.3 7.4 18.7 7.6C19.2 7.8 19.6 8 19.9 8.3C20.3 8.6 20.6 8.9 21 9.2C21.3 9.5 21.6 9.8 21.9 10.1C22.2 10.4 22.5 10.7 22.8 11.1C23.1 11.4 23.4 11.7 23.7 12.1C24 12.5 24.2 12.8 24.5 13.2C24.7 13.7 24.9 14.1 25 14.6C25.2 15 25.2 15.5 25.2 16ZM16 11.4a4.6 4.6 0 1 0 0 9.2a4.6 4.6 0 1 0 0-9.2Z"/>
-    <path d="M9.6 14A6.9 6.9 0 0 1 14 9.6" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="1.6" stroke-linecap="round"/>
-    <g fill="#fff" fill-opacity=".85"><circle cx="20.6" cy="9.6" r=".7"/><circle cx="22.4" cy="14.6" r=".7"/><circle cx="10" cy="19" r=".7"/><circle cx="17.8" cy="22.6" r=".7"/></g>
+    <rect width="32" height="32" rx="8" fill="url(#{id})" />
+    <rect x="1" y="1" width="30" height="15" rx="7.5" fill="#fff" opacity=".18" />
+    <path d="M23 22.5H10a5 5 0 1 1 .9-9.9A6.5 6.5 0 0 1 23.5 14a4.3 4.3 0 0 1-.5 8.5Z" fill="#fff" />
+    <path d="M13.2 18l2.2 2.2 4.3-4.6" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
   {/if}
 </svg>

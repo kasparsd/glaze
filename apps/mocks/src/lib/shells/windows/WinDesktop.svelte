@@ -4,16 +4,14 @@
   import TrayIcon from '../TrayIcon.svelte';
   import type { Status } from '../../model/status';
 
-  let { status, open = false, ontray, onmenu, popover, overlay, children }: {
-    status: Status; open?: boolean; ontray?: () => void; onmenu?: () => void; popover?: Snippet;
-    overlay?: Snippet; children?: Snippet;
+  let { status, open = false, ontray, popover, children }: {
+    status: Status; open?: boolean; ontray?: () => void; popover?: Snippet; children?: Snippet;
   } = $props();
 </script>
 
 <div class="win-desktop">
   {#if children}<div class="stage">{@render children()}</div>{/if}
   {#if popover && open}<div class="flyout">{@render popover()}</div>{/if}
-  {#if overlay}{@render overlay()}{/if}
   <div class="taskbar">
     <div class="center">
       <span class="start"><i></i><i></i><i></i><i></i></span>
@@ -23,7 +21,7 @@
     </div>
     <div class="tray">
       <span class="tb small"><Icon name="chevron-down" size={14} class="up" /></span>
-      <button class="tb small" class:open onclick={ontray} oncontextmenu={(e) => { e.preventDefault(); onmenu?.(); }} title="Glaze: {status.headline}" aria-label="Glaze: {status.headline}"><TrayIcon {status} size={16} /></button>
+      <button class="tb small" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} /></button>
       <span class="tb sys"><Icon name="wifi" size={15} /><Icon name="battery" size={17} /></span>
       <span class="clock"><span>14:02</span><span>08/12/2026</span></span>
     </div>

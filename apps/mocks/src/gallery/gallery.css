@@ -4,14 +4,13 @@ body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-se
 @media (prefers-color-scheme: dark) { body { background: #131316; color: #e8e8ea; } }
 
 .gallery { min-height: 100%; display: flex; flex-direction: column; }
-.bar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 20px; background: color-mix(in srgb, Canvas 85%, transparent); backdrop-filter: blur(16px); border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent); }
-.brand { display: inline-flex; align-items: center; gap: 7px; color: inherit; text-decoration: none; font-size: 15px; white-space: nowrap; }
+.bar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 20px; padding: 10px 20px; background: color-mix(in srgb, Canvas 85%, transparent); backdrop-filter: blur(16px); border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent); }
+.brand { color: inherit; text-decoration: none; font-size: 15px; white-space: nowrap; }
 .brand span { opacity: .55; }
 .views { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: color-mix(in srgb, CanvasText 7%, transparent); }
-.views button { white-space: nowrap; }
-.views button, .gallery-tabs button, .theme { border: 0; background: none; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; color: inherit; cursor: pointer; }
-.views button.on, .gallery-tabs button.on { background: Canvas; box-shadow: 0 1px 2px rgba(0,0,0,.15); font-weight: 600; }
-.controls { margin-left: auto; flex-wrap: wrap; display: flex; align-items: center; gap: 12px; }
+.views button, .tabs button, .theme { border: 0; background: none; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; color: inherit; cursor: pointer; }
+.views button.on, .tabs button.on { background: Canvas; box-shadow: 0 1px 2px rgba(0,0,0,.15); font-weight: 600; }
+.controls { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 .controls label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .controls label span { opacity: .6; }
 .controls select { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 7px; border: 1px solid color-mix(in srgb, CanvasText 18%, transparent); background: Canvas; color: inherit; }
@@ -32,15 +31,7 @@ body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-se
 .focus { flex: 1; display: grid; grid-template-columns: 1fr 300px; gap: 20px; padding: 14px 20px 20px; min-height: 0; }
 .focus-stage { height: calc(100vh - 120px); min-height: 480px; }
 .side { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.5; }
-.gallery-tabs { display: flex; flex-direction: column; gap: 2px; padding: 3px; border-radius: 9px; background: color-mix(in srgb, CanvasText 7%, transparent); }
-.gallery-tabs button { text-align: left; }
+.tabs { display: flex; flex-direction: column; gap: 2px; padding: 3px; border-radius: 9px; background: color-mix(in srgb, CanvasText 7%, transparent); }
+.tabs button { text-align: left; }
 .side h3 { margin: 10px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .55; }
 .side ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
-
-.cell .plat { display: none; }
-@media (max-width: 900px) {
-  .matrix { grid-template-columns: 1fr 1fr; }
-  .col-head { display: none; }
-  .cell .plat { display: inline; }
-  .focus { grid-template-columns: 1fr; }
-}

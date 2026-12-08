@@ -11,9 +11,8 @@
   import { homePath, terms, usePlatform } from '../model/platform';
   import * as f from '../model/format';
   import { HOUR } from '../model/fixtures';
-  import type { Target } from './settings/panes';
 
-  let { onopen }: { onopen?: (t: Target) => void } = $props();
+  let { onopen }: { onopen?: (pane: string) => void } = $props();
 
   const p = usePlatform();
   const t = terms[p];
@@ -21,7 +20,6 @@
   const issues = $derived(store.issuesOn(p));
   const run = $derived(store.engine.run);
   const cpu = $derived(store.engine.cpu.at(-1) ?? 0);
-  const ready = $derived(store.readyRestores);
 </script>
 
 <div class="menu">
@@ -55,18 +53,6 @@
     </ul>
   {/if}
 
-  {#if store.signedIn && store.destination.restore === 'unavailable'}
-    <p class="note"><Icon name="info" size={14} /><span>Restores from {store.destination.name} aren’t available yet.</span></p>
-  {/if}
-
-  {#if ready}
-    <button class="ready" onclick={() => onopen?.('restore')}>
-      <Icon name="download" size={14} />
-      <span>{ready === 1 ? 'A restore is' : `${ready} restores are`} ready to download</span>
-      <Icon name="chevron-right" size={12} />
-    </button>
-  {/if}
-
   <div class="actions">
     {#if !store.signedIn}
       <Button variant="primary" full onclick={() => onopen?.('account')}>Sign in…</Button>
@@ -75,7 +61,7 @@
     {:else if store.engine.phase === 'offline'}
       <Button icon="refresh" full onclick={() => store.goOnline()}>Try again</Button>
     {:else if issues.length}
-      <Button variant="primary" full onclick={() => onopen?.('overview')}>Review issues</Button>
+      <Button variant="primary" full onclick={() => onopen?.('activity')}>Review issues</Button>
       <Button icon="pause" onclick={() => store.pause('user', HOUR)}>Pause</Button>
     {:else if store.engine.phase === 'uploading'}
       <Button icon="pause" full onclick={() => store.pause('user', HOUR)}>Pause for 1 hour</Button>
@@ -86,8 +72,8 @@
 
   {#if store.signedIn}
     <div class="stats">
-      <div><strong>{f.bytes(store.bytesOn(p))}</strong><span>protected</span></div>
-      <div><strong>{f.count(store.filesOn(p))}</strong><span>files</span></div>
+      <div><strong>{f.bytes(store.protectedBytes)}</strong><span>protected</span></div>
+      <div><strong>{f.count(store.protectedFiles)}</strong><span>files</span></div>
       <div class="cpu" title="Glaze engine CPU use, last 40 seconds">
         <Sparkline values={store.engine.cpu} max={25} width={64} height={20} />
         <span>{cpu.toFixed(1)}% CPU</span>
@@ -96,7 +82,6 @@
   {/if}
 
   <nav>
-    <button onclick={() => onopen?.('overview')}><Icon name="shield-check" size={15} />Open Glaze</button>
     <button onclick={() => onopen?.('restore')}><Icon name="history" size={15} />Restore files…</button>
     <button onclick={() => onopen?.('general')}><Icon name="settings" size={15} />{t.settings}</button>
     <hr />
@@ -117,11 +102,7 @@
   .issues li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-small); }
   .issues li :global(.g-icon) { color: var(--tone); margin-top: 1px; }
   .issues .more { color: var(--text-2); padding-left: 22px; }
-  .note { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-small); color: var(--text-2); }
-  .note :global(.g-icon) { margin-top: 1px; color: var(--warn); }
   .actions { display: flex; gap: 8px; }
-  .ready { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-small); font-weight: 600; text-align: left; cursor: default; }
-  .ready span { flex: 1; }
   .stats { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; padding: 10px 0 0; border-top: 1px solid var(--separator); }
   .stats div { display: flex; flex-direction: column; gap: 1px; }
   .stats strong { font-weight: 600; font-variant-numeric: tabular-nums; }
