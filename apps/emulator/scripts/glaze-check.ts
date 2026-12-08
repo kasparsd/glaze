@@ -116,11 +116,12 @@ try {
   const upload = (entries: Bzmany2Entry[]) => fetch(`${url}/api/upload_batch_of_files`, {
     method: 'POST', headers: { authorization: tA, 'content-type': 'text/xml' }, body: encodeBzmany2(fguid, entries),
   });
-  const getChunk = (entry: Bzmany2Entry) => fetch(`${url}/glaze/v1/get_chunk`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ hguid: hA, fileId: entry.fileId.toString(16).padStart(16, '0'), authToken: tA }),
-  });
   const timestamp = '20261207225836';
+  // A stored chunk is keyed by its fileId and the upload's timestamp (the header's 14 digits).
+  const getChunk = (entry: Bzmany2Entry, stamp: string | null = timestamp) => fetch(`${url}/glaze/v1/get_chunk`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hguid: hA, fileId: entry.fileId.toString(16).padStart(16, '0'), timestamp: stamp ?? undefined, authToken: tA }),
+  });
   const inner = Buffer.from('emulator chunk fixture\0qbzend');
   const native = buildNativeBzffChunk({ typeDigit: 0, hguid: hA, fileId: 1n, timestamp }, inner, registrationKeys.publicKey);
   const iv = crypto.randomBytes(16);
@@ -165,6 +166,28 @@ try {
   check(r.status === 200 && j.hguid === hA && j.maxFileId === '0000000000000002' && j.chunks === 2, 'max-file-id (session token) returns the highest stored fileId', JSON.stringify(j));
   r = await maxFileId(hA, tA);
   check(r.status === 200 && ((await r.json()) as J).maxFileId === '0000000000000002', 'max-file-id (the host’s own write token)');
+
+  // A fileId belongs to a path for life, so a later version reuses it under a new timestamp.
+  const laterStamp = '20261208090000';
+  const v2 = buildBzffChunk({
+    typeDigit: 0, hguid: hA, fileId: 2n, timestamp: laterStamp, payload: Buffer.concat([opaque, Buffer.from('second version'), Buffer.from([BZFF_PAYLOAD_TERMINATOR])]),
+  });
+  const reused = await upload([v2]);
+  check(reused.status === 200 && /result="true"/.test(await reused.text()), 'the same fileId under a new timestamp is a new chunk, accepted');
+  check((await bytesOf(await getChunk(v2, laterStamp))).equals(v2.chunk), 'get_chunk by fileId and the new timestamp returns the new version');
+  check((await bytesOf(await getChunk(glaze))).equals(glaze.chunk), 'get_chunk by fileId and the old timestamp still returns the old version');
+  const sameStamp = buildBzffChunk({
+    typeDigit: 0, hguid: hA, fileId: 2n, timestamp: laterStamp, payload: Buffer.concat([opaque, Buffer.from('another'), Buffer.from([BZFF_PAYLOAD_TERMINATOR])]),
+  });
+  const clash2 = await upload([sameStamp]);
+  check(clash2.status === 409 && /chunk 0000000000000002 at 20261208090000/.test(await clash2.text()), 'the same fileId and timestamp with other content is still a conflict');
+  check((await upload([v2])).status === 200, 'repeating the new version is idempotent');
+  check((await getChunk(glaze, null)).status === 404, 'a request without a timestamp finds no chunk stored under one');
+  check((await getChunk(glaze, '20250101000000')).status === 404, 'an unknown timestamp finds nothing');
+  check((await getChunk(glaze, 'yesterday')).status === 400, 'a malformed timestamp is a bad request');
+  r = await maxFileId(hA, sess.session);
+  j = (await r.json()) as J;
+  check(j.maxFileId === '0000000000000002' && j.chunks === 3, 'max-file-id is unchanged by a reused fileId; chunks counts every stored version', JSON.stringify(j));
   r = await maxFileId(hB, sess.session);
   j = (await r.json()) as J;
   check(r.status === 200 && j.maxFileId === null && j.chunks === 0, 'max-file-id for a host without chunks is null', JSON.stringify(j));

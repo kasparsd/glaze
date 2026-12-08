@@ -67,8 +67,11 @@ Server blob `catalog/<drive id>`:
   `drive.root` joined with `p`. When the indexed path isn't lexically under the root, `p` is the
   absolute path instead (macOS firmlinks: `/Users/…` lives on the volume mounted at
   `/System/Volumes/Data`).
-- `next_file_id` is the index's counter, so a recovered backup never reuses a fileId (the server
-  stores chunks by `(hguid, fileId)`).
+- `next_file_id` is the index's counter, so a recovered backup never hands out a fileId twice
+  for a new path. A new version of a path reuses its fileId on purpose; the server stores chunks
+  by `(hguid, fileId, stamp)`, where the stamp is the upload's 14-digit timestamp.
+- A chunk entry carries `ts`, the stamp, when it has one. Entries from before the stamp have none
+  and are fetched without a timestamp.
 - A segment always lists its whole drive (the format has no deltas), but a publication rewrites
   only the drives that changed; see "Publication" below. Because clean drives keep the
   `next_file_id` they were published with, a segment's value can be older than the index's.
@@ -136,10 +139,15 @@ unsupported, and the client says so.
 | `GET /glaze/v1/hosts` | `Authorization: <signed-in session authToken>` (unexpired) | `{hosts:[{hguid,nqhost,registeredAt,lastSync,hasEnvelope,meta}]}` for the session's account |
 | `GET /glaze/v1/hosts/<hguid>/max-file-id` | session authToken of the owning account, or the host's own write token | `{hguid,maxFileId,chunks}`; `maxFileId` is the highest stored chunk fileId (16 lowercase hex) or `null`. A client taking over an identity on a new machine picks ids above it. 404 for an unknown host or another account's, 401 without a token |
 
-Chunk ids are never overwritten with different content: `upload_batch_of_files` re-sends of an
-identical chunk (same size and SHA-1) are accepted, but a batch that carries a `(hguid, fileId)`
-already stored with different content is refused whole, HTTP 409 `reason="conflict"` with the
-offending ids in `glaze_detail` (nothing in the batch is stored). Details and durability:
+`POST /glaze/v1/get_chunk` takes `{hguid, fileId, timestamp, authToken}`. `timestamp` is the
+14-digit stamp of the chunk's header. Without it the server reads the chunk stored before stamps
+existed. A malformed one is HTTP 400.
+
+A stored chunk is never overwritten with different content: `upload_batch_of_files` re-sends of an
+identical chunk (same size and SHA-1) are accepted, but a batch that carries a
+`(hguid, fileId, stamp)` already stored with different content is refused whole, HTTP 409
+`reason="conflict"` with the offending ids and stamps in `glaze_detail` (nothing in the batch is
+stored). The same fileId under a new stamp is a new version and is accepted. Details and durability:
 [apps/server.md](../apps/server.md).
 
 Blob names match `^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`. Blobs are scoped to

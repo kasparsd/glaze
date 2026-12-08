@@ -25,7 +25,6 @@ use bzengine::service::{self, ServiceSpec};
 use bzengine::upload::{self, UploadOptions};
 use bzengine::watch::WatchEvent;
 use bzkit::crypto;
-use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -312,9 +311,6 @@ struct UploadArgs {
     /// Plan and report what would be uploaded; touch nothing remote.
     #[arg(long)]
     dry_run: bool,
-    /// Batch byte budget (bz_many_files_2 body size).
-    #[arg(long, default_value_t = DEFAULT_MAX_BATCH_BYTES)]
-    max_batch_bytes: usize,
     /// Stop a pass after this many consecutive refused batches.
     #[arg(long, default_value_t = 3)]
     max_failures: usize,
@@ -1517,10 +1513,8 @@ fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
 /// One upload pass. `catalog_interval` throttles catalog publication (watch and daemon pass the
 /// configured interval); one-off commands pass zero, so the backup is recoverable when they end.
 fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> AnyResult<()> {
-    let opts = UploadOptions {
-        chunk_plaintext: CHUNK_PLAINTEXT_DEFAULT,
-        max_batch_bytes: args.max_batch_bytes,
-    };
+    // Chunk and batch sizing is the official client's, not a setting.
+    let opts = UploadOptions::default();
     // One pass at a time across prefixes (see `Ctx::pass_lock`); a poisoned lock is harmless.
     let _guard = ctx
         .pass_lock

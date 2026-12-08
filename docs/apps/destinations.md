@@ -240,8 +240,8 @@ Future (not built, not in the mocks yet):
   destination as private as on a Glaze server.
 - **Version ageing on Backblaze.** The client's author says Backblaze builds a file's
   history from uploads that share its fileId, and ages out old versions when a fileId's
-  contents are replaced. Glaze's Backblaze uploads now reuse each path's fileIds, as the
-  stock client does. Pruning also reads the uploaded `bz_done`, which Glaze doesn't
+  contents are replaced. Glaze's uploads now reuse each path's fileIds and are planned as
+  the stock client plans them (whole small files batched, 10 MiB parts), on both destinations. Pruning also reads the uploaded `bz_done`, which Glaze doesn't
   publish, so older versions may still never expire there. Until that is settled the
   local index keeps them, since restore may still need them. The takeover verification checks
   this ([version ageing](../approach/backblaze-takeover-verification.md#stage-2-full-matrix-only-after-outcome-a)).

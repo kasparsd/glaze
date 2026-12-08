@@ -30,7 +30,7 @@ fn scan_then_dry_run_backup_without_signing_in() {
     let state = tempfile::tempdir().unwrap();
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
-    std::fs::write(tree.path().join("b.bin"), vec![0u8; 200_000]).unwrap(); // 4 chunks
+    std::fs::write(tree.path().join("b.bin"), vec![0u8; 200_000]).unwrap(); // a small file: one chunk
     std::fs::create_dir(tree.path().join("node_modules")).unwrap();
     std::fs::write(tree.path().join("node_modules/x.js"), b"x").unwrap();
 
@@ -50,7 +50,7 @@ fn scan_then_dry_run_backup_without_signing_in() {
         "rescan must not re-queue:\n{s}"
     );
     assert!(
-        s.contains("would upload 2 file(s), 200005 bytes → 5 chunk(s) in 1 batch(es)"),
+        s.contains("would upload 2 file(s), 200005 bytes → 2 chunk(s) in 1 batch(es)"),
         "{s}"
     );
 
@@ -624,6 +624,7 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
             content_sha1: vec![0; 20],
             batch_fguid: "fg".into(),
             cvt: "c000_v0000001_t0001".into(),
+            stamp: String::new(),
             uploaded_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();
@@ -723,6 +724,7 @@ fn status_check_ignores_single_acknowledged_chunk_of_incomplete_file() {
             content_sha1: vec![0; 20],
             batch_fguid: "fg".into(),
             cvt: "c000_v0000001_t0001".into(),
+            stamp: String::new(),
             uploaded_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();

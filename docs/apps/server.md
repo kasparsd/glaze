@@ -47,14 +47,16 @@ Do not copy `live.db` with `cp` while the server runs: use the backup command be
 
 ## No silent overwrites
 
-Chunks are keyed by `(hguid, fileId)`. A re-upload with the same size and SHA-1 is an idempotent
-success. A chunk id that already holds different content is refused: the **whole batch** is
+Chunks are keyed by `(hguid, fileId, stamp)`, where the stamp is the 14-digit timestamp in the
+chunk header. A new version of a file reuses its fileId under a new stamp. A re-upload with the
+same size and SHA-1 is an idempotent success. A chunk that already holds different content is
+refused: the **whole batch** is
 rejected with nothing stored, HTTP 409, `result="false" reason="conflict"`, and a `glaze_detail`
-attribute naming the offending `fileId`s. (The pod acknowledges whole batches, so the batch is
+attribute naming the offending `fileId`s and stamps. (The pod acknowledges whole batches, so the batch is
 the unit of rejection; accepting the rest would make the client believe the conflicting chunk
 was stored.) The Rust client shows it as a refused batch: `HTTP 409 conflict (chunk …)`.
 
-The Rust engine reserves fileIds permanently when it plans a file (`allocate_file_ids` in `index.rs`), so a lost acknowledgment makes it re-plan the file with new ids on the next pass; a 409 from its own retry cannot loop.
+The Rust engine takes each path's fileIds from its index (`path_file_ids` in `index.rs`) and a fresh upload stamp for every planned version (`next_upload_stamp`, strictly rising). A lost acknowledgment makes it re-plan the file under a new stamp on the next pass, so a 409 from its own retry cannot loop.
 
 This happens when two machines use one identity (a cloned disk, a restored backup of the client's
 state) and both hand out the same file ids. To take over an identity safely, ask the server

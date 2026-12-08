@@ -1,10 +1,14 @@
 //! The upload pipeline: plan → seal → (caller uploads) → commit/reject.
 //!
 //! * **Plan** ([`UploadJob::plan`], [`UploadJob::plan_backblaze`]): read pending files from the
-//!   index, assign fileIds, and pack chunks into budgeted batches. Self-hosted jobs reserve
-//!   fresh consecutive fileIds; Backblaze jobs reuse each path's fileIds, as the stock client
-//!   does, so the server can build its version history. Each file version has a fresh AES-128
-//!   key and a random opaque version tag for the index.
+//!   index, cut them into chunks the way the official client does ([`Sizing`]: small files whole
+//!   and batched, medium files whole, large files in 10 MiB parts), assign fileIds, and pack the
+//!   chunks into batches. Both destinations plan the same way: every path keeps one fileId for
+//!   life, plus a chunk-specific id per part of a large file (`Index::path_file_ids`), so every
+//!   version of a path reuses its ids. Each file version has a fresh AES-128 key and a random
+//!   opaque version tag for the index. The job stamps its chunk headers with one timestamp,
+//!   different from every earlier pass of the index; a self-hosted server keys a stored chunk
+//!   by fileId plus that timestamp.
 //! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then
 //!   compress, encrypt and frame them in parallel (CPU, rayon). Both destinations get the
 //!   official envelope, `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))` (docs/protocol/spec.md §4),
@@ -12,13 +16,29 @@
 //!   (`0x7d ‖ IV ‖ AES-CBC(data)`, file key sealed in the index) is read on restore only.
 //!   Each file's stat is re-checked before every read:
 //!   a file that changes mid-job is dropped from the job and stays queued for the next pass,
-//!   rather than being uploaded torn. Memory is bounded to one batch (~576 KiB) per sealer.
+//!   rather than being uploaded torn.
+//! * **Memory.** A batch is read into memory whole, and a medium file is one batch, as in the
+//!   official client (its author says files under 100 MB are read into RAM once). The largest
+//!   batch is therefore [`Sizing::large_min`] bytes of plaintext (100 MiB), and sealing it holds
+//!   about four copies at its peak: the plaintext, the zlib stream, the ciphertext and the
+//!   framed chunk. The bound is the number of batches in flight times the largest batch. The
+//!   pipeline ([`crate::app::seal_pipeline`]) lets at most one batch seal while one uploads and
+//!   a queue of one or two wait between them. [`UploadJob::max_batch_wire_len`] sizes that queue: two
+//!   when every batch is small, one when a batch can be large. So 100 MiB files cost about
+//!   `4 + 1 + 1 + 1` batch sizes at worst, around 700 MiB, and a pass over small files and 10 MiB
+//!   parts stays under 100 MiB. Small and large files never reach the worst case.
 //! * **Commit / reject** ([`commit_batch`], [`reject_batch`]): record accepted chunks; a file is
 //!   marked uploaded only when *all* of its chunks — possibly spread over several batches — were
 //!   accepted. A [`SealedBatch`] is self-contained, so sealing can run on a worker thread ahead
 //!   of the network while the caller commits on its own thread.
 //!
 //! The engine never talks to the network: the caller (bzclient) uploads each sealed batch.
+//!
+//! Step 3 of docs/approach/protocol-parity.md hooks in here: [`commit_batch`] is where a `bz_done`
+//! `+` line is written for each completed file, and where a `!` reassembly record (`k1_n<count>`)
+//! is written when the last `k5` part of a large file is accepted. The file's own fileId for
+//! that line is slot 0 of `Index::path_file_ids`, and the part's `cf<16hex>` is the chunk's
+//! `file_id`.
 
 use crate::drives::DriveCache;
 use crate::error::{Error, Result};
@@ -26,7 +46,7 @@ use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
 use bzkit::crypto;
 use bzkit::livewire::{Bzmany2Entry, AES_BLOCK};
 use bzkit::native;
-use bzkit::pack::{self, BatchPlan, ChunkSpec, CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
+use bzkit::pack::{self, BatchPlan, ChunkSpec, Sizing};
 use rayon::prelude::*;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::{Digest, Sha1};
@@ -34,20 +54,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug)]
-pub struct UploadOptions {
-    pub chunk_plaintext: usize,
-    pub max_batch_bytes: usize,
-}
-
-impl Default for UploadOptions {
-    fn default() -> Self {
-        UploadOptions {
-            chunk_plaintext: CHUNK_PLAINTEXT_DEFAULT,
-            max_batch_bytes: DEFAULT_MAX_BATCH_BYTES,
-        }
-    }
-}
+/// Chunk and batch sizing. The default is the official client's (see [`Sizing`] for the
+/// evidence behind each figure); tests shrink it to exercise every tier on small files.
+pub type UploadOptions = Sizing;
 
 #[derive(Clone, Debug)]
 pub struct PendingFile {
@@ -71,7 +80,8 @@ pub struct CompletedFile {
 #[derive(Clone, Debug)]
 pub struct SealedBatch {
     pub batch: usize,
-    /// Completed files of this batch belong in the encrypted catalog (self-hosted uploads).
+    /// Completed files of this batch belong in the encrypted catalog. True for a self-hosted
+    /// destination, false for Backblaze: the job's destination decides it.
     pub catalog: bool,
     pub entries: Vec<Bzmany2Entry>,
     /// Parallel to `entries`: the source index of each chunk.
@@ -103,14 +113,6 @@ pub struct Preview {
     pub plaintext_bytes: u64,
     /// An upper bound: compression makes the real size smaller.
     pub wire_bytes: u64,
-}
-
-fn chunk_count(size: u64, chunk_plaintext: usize) -> u64 {
-    if size == 0 {
-        1
-    } else {
-        size.div_ceil(chunk_plaintext as u64)
-    }
 }
 
 /// Plan the pending files without side effects.
@@ -181,12 +183,7 @@ fn pending_files(index: &Index, backblaze: bool) -> Result<Vec<(String, Stat)>> 
 
 /// Chunks are compressed, so batches are planned against the writer's worst-case size.
 fn plan_batches(sizes: &[u64], opts: &UploadOptions) -> Result<Vec<BatchPlan>> {
-    Ok(pack::plan_native_upload(
-        sizes,
-        0,
-        opts.chunk_plaintext,
-        opts.max_batch_bytes,
-    )?)
+    Ok(pack::plan_official(sizes, opts)?)
 }
 
 pub struct UploadJob {
@@ -194,7 +191,8 @@ pub struct UploadJob {
     plan: Vec<BatchPlan>,
     n_chunks: Vec<u64>,
     public_key: RsaPublicKey,
-    /// Whether this job feeds the encrypted catalog (self-hosted) rather than Backblaze.
+    /// Whether this job feeds the encrypted catalog (self-hosted destination) rather than
+    /// Backblaze. An index belongs to one destination, so the profile's destination decides.
     catalog: bool,
     keys: Vec<[u8; AES_BLOCK]>,
     /// Opaque random tags, one per file version. They name the version in the index.
@@ -220,8 +218,9 @@ impl UploadJob {
         Self::plan_format(index, hguid, public_key, opts, false)
     }
 
-    /// Plan Backblaze uploads. Same envelope as [`UploadJob::plan`], but each path keeps its
-    /// fileIds across versions. A pod acknowledgement records local transport progress only.
+    /// Plan Backblaze uploads. Same chunking, fileIds and envelope as [`UploadJob::plan`]; the
+    /// difference is the destination: nothing is catalogued, and legacy Glaze-payload versions
+    /// are queued again. A pod acknowledgement records local transport progress only.
     pub fn plan_backblaze(
         index: &Index,
         hguid: &str,
@@ -247,29 +246,21 @@ impl UploadJob {
         }
         let sizes: Vec<u64> = files.iter().map(|f| f.stat.size).collect();
         let mut plan = plan_batches(&sizes, opts)?;
-        let n_chunks: Vec<u64> = sizes
+        let n_chunks: Vec<u64> = sizes.iter().map(|&size| opts.chunk_count(size)).collect();
+        // One fileId per path for life on both destinations, plus a chunk id per large-file
+        // part. Backblaze builds version history from the shared fileId; a self-hosted server
+        // keys each stored version by fileId and timestamp (docs/protocol/spec.md §1).
+        let wanted: Vec<(&str, u64)> = files
             .iter()
-            .map(|&size| chunk_count(size, opts.chunk_plaintext))
+            .zip(&sizes)
+            .map(|(f, &size)| (f.path.as_str(), opts.id_slots(size)))
             .collect();
-        if backblaze {
-            // Backblaze keys version history on the fileId, so every version of a path reuses
-            // the path's fileIds (docs/protocol/spec.md §1).
-            let wanted: Vec<(&str, u64)> = files
-                .iter()
-                .zip(&n_chunks)
-                .map(|(f, &n)| (f.path.as_str(), n))
-                .collect();
-            let ids = index.backblaze_file_ids(&wanted)?;
-            for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
-                chunk.file_id = ids[chunk.source][chunk.chunk_index as usize];
-            }
-        } else {
-            // Self-hosted restores fetch chunks by fileId, so each upload takes fresh ones.
-            let first = index.allocate_file_ids(n_chunks.iter().sum())?;
-            for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
-                chunk.file_id += first;
-            }
+        let ids = index.path_file_ids(&wanted)?;
+        for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
+            chunk.file_id =
+                ids[chunk.source][usize::try_from(chunk.id_slot()).unwrap_or(usize::MAX)];
         }
+        let timestamp = index.next_upload_stamp(chrono::Utc::now().timestamp())?;
         let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
         let version_keys = files
             .iter()
@@ -284,11 +275,18 @@ impl UploadJob {
             keys,
             version_keys,
             hguid: hguid.to_string(),
-            timestamp: chrono::Utc::now().format("%Y%m%d%H%M%S").to_string(),
+            timestamp,
             hashers: HashMap::new(),
             changed: HashSet::new(),
             reader: None,
         }))
+    }
+
+    /// The largest planned batch on the wire (an upper bound). The seal pipeline sizes its queue
+    /// from it, to keep memory bounded when a batch is a whole medium file.
+    #[must_use]
+    pub fn max_batch_wire_len(&self) -> usize {
+        self.plan.iter().map(|b| b.encoded_len).max().unwrap_or(0)
     }
 
     #[must_use]
@@ -382,6 +380,7 @@ impl UploadJob {
                 batch_fguid: String::new(),
                 cvt: String::new(),
                 uploaded_at: 0,
+                stamp: self.timestamp.clone(),
             });
             sources.push(spec.source);
             if u64::from(spec.chunk_index) + 1 == self.n_chunks[spec.source] {

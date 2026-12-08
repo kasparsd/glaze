@@ -31,10 +31,15 @@ records, catalog publication, and restore of a Glaze upload remain unverified. [
 
 ## Uploading
 
-- fileIds are reserved persistently from a monotonic counter. Self-hosted uploads
-  take fresh ones each time. Backblaze uploads reuse each path's fileIds (the
-  index's `file_ids` table, like the stock client's `bzfileids.dat`), because
-  Backblaze ties a file's versions together by fileId.
+- fileIds are reserved persistently from a monotonic counter. Both destinations reuse
+  each path's fileIds (the index's `file_ids` table, like the stock client's
+  `bzfileids.dat`), because Backblaze ties a file's versions together by fileId. A
+  large file's parts each keep their own id. The self-hosted server keys a stored chunk
+  by fileId plus the upload's timestamp, so a new version of a path does not clash.
+- Files are planned as the official client does: small files whole and batched, medium
+  files whole, large files in 10 MiB parts (`pack::plan_official`). The sealer's memory
+  is at most queue depth times the largest batch (about 700 MiB at worst); the depth is
+  2, or 1 when a batch could pass 16 MiB.
 - Chunks are planned, sealed and batched into `bz_many_files_2`; sealing is
   pipelined (a producer thread feeds a bounded channel) so hashing/encryption
   overlap network I/O.

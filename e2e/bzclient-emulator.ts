@@ -6,6 +6,8 @@
 //   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
 //   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
 //   The production encoder also sends native envelopes to this loopback server for offline verification.
+//   A last backup covers every size tier (small batched, medium whole, large in 10 MiB parts) and a
+//   second version of a file, which reuses its fileId under a new timestamp.
 //   Then `bzclient daemon` against the server: an event-driven pass uploads a new file (watched
 //   through `status --all --json`), `pause` holds the next one back, `resume` uploads it, SIGTERM stops it.
 //
@@ -130,7 +132,15 @@ async function writeToken(id: TestIdentity): Promise<string> {
   return /bz_auth_token="([^"]+)"/.exec(await res.text())?.[1] ?? '';
 }
 
-/** The fileIds the server holds for a host, from its metadata database (chunks live in pack files). */
+/** The chunks the server holds for a host, from its metadata database (chunks live in pack files). */
+function chunkRows(hguid: string): Array<{ file_id: string; stamp: string; size: number }> {
+  const db = new DatabaseSync(path.join(dataDir, 'live.db'), { readOnly: true });
+  try {
+    return db.prepare('SELECT file_id, stamp, size FROM chunks WHERE hguid=? ORDER BY file_id, stamp').all(hguid) as Array<{ file_id: string; stamp: string; size: number }>;
+  } finally { db.close(); }
+}
+
+/** The distinct fileIds the server holds for a host. */
 function chunkIds(hguid: string): string[] {
   const db = new DatabaseSync(path.join(dataDir, 'live.db'), { readOnly: true });
   try {
@@ -161,24 +171,31 @@ async function checkNativeUpload(): Promise<void> {
   const id = { ...current, hguid, endpoints: { ...current.endpoints, cluster_hosts: true } };
   fs.writeFileSync(path.join(prefix, 'live-identity.json'), JSON.stringify(id), { mode: 0o600 });
   const source = path.join(tmp, 'native-multichunk.bin');
-  const input = crypto.randomBytes(150_000);
+  // 3 MiB is a medium file: one chunk, one batch (small files are below 2.5 MiB, large above 100 MiB).
+  const input = crypto.randomBytes(3 * 1024 * 1024);
   fs.writeFileSync(source, input);
   const upload = bz(['push', source], {}, nativeData);
   check(upload.ok && upload.out.includes('experimental') && upload.out.includes('0 refused'), 'Rust CLI uploads native envelopes to the local pod', upload.out);
   if (!upload.ok) return;
 
   const fileIds = chunkIds(hguid);
-  check(fileIds.length === 3, 'native upload wrote three chunks');
+  check(fileIds.length === 1, 'native upload sent the medium file whole, as one chunk');
   const token = await writeToken(id);
   const slices: Buffer[] = [];
   const keys = new Set<string>();
   const ivs = new Set<string>();
   for (const fileId of fileIds) {
+    const [{ stamp }] = chunkRows(hguid).filter((c) => c.file_id === fileId) as [{ stamp: string }];
     const response = await fetch(`${URL_}/glaze/v1/get_chunk`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hguid, fileId, timestamp: stamp, authToken: token }),
+    });
+    check(response.ok, 'native chunk is available from the local pod by fileId and timestamp', `HTTP ${response.status}`);
+    const noStamp = await fetch(`${URL_}/glaze/v1/get_chunk`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ hguid, fileId, authToken: token }),
     });
-    check(response.ok, 'native chunk is available from the local pod', `HTTP ${response.status}`);
+    check(noStamp.status === 404, 'a request without the timestamp finds no chunk stored under one', `HTTP ${noStamp.status}`);
     if (!response.ok) return;
     const chunk = Buffer.from(await response.arrayBuffer());
     check(chunk.subarray(-10, -4).toString('ascii') === 'qbzend'
@@ -193,8 +210,8 @@ async function checkNativeUpload(): Promise<void> {
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
     slices.push(inflateSync(Buffer.concat([decipher.update(chunk.subarray(336, -10)), decipher.final()])));
   }
-  check(keys.size === 1 && ivs.size === 3 && Buffer.concat(slices).equals(input),
-    'Node decrypts the Rust chunks byte-exact with a shared file key and fresh IVs');
+  check(keys.size === 1 && ivs.size === 1 && Buffer.concat(slices).equals(input),
+    'Node decrypts the Rust chunk byte-exact');
 }
 
 type SigninEvent = { event: string; [k: string]: unknown };
@@ -464,6 +481,58 @@ async function checkMissingSource(): Promise<void> {
   daemon = null;
 }
 
+/** Every size tier through a self-hosted backup, then a second version that reuses its fileId. */
+async function checkSizes(): Promise<void> {
+  const dir = path.join(tmp, 'sizes');
+  fs.mkdirSync(dir, { recursive: true });
+  const small = path.join(dir, 'small.txt');
+  const medium = path.join(dir, 'medium.bin');
+  const large = path.join(dir, 'large.bin');
+  fs.writeFileSync(small, 'a small file, batched\n');
+  fs.writeFileSync(medium, crypto.randomBytes(3 * 1024 * 1024)); // 2.5 MiB up to 100 MiB: whole
+  // Just over 100 MiB, so it is large: eleven parts of 10 MiB (the last is 1 MiB + 1 byte).
+  // A repeating block keeps it quick to compress.
+  fs.writeFileSync(large, Buffer.alloc(100 * 1024 * 1024 + 1).fill(crypto.randomBytes(4096)));
+  let r = bz(['--prefix', 'sizes', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  check(r.ok, 'sizes: backup registers', r.out);
+  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  // One batch for the small file, one for the medium file, one per large-file part.
+  check(r.ok && /13 batch\(es\) accepted .* 0 refused/.test(r.out), 'sizes: small, medium and 11 large parts go up as 13 batches', r.out);
+  const hguid = identity('sizes').hguid;
+  let rows = chunkRows(hguid);
+  check(rows.length === 13 && new Set(rows.map((c) => c.file_id)).size === 13, 'sizes: the server holds 13 chunks under 13 fileIds', JSON.stringify(rows.map((c) => c.size)));
+  check(rows.filter((c) => c.size > 3 * 1024 * 1024).length === 1, 'sizes: the medium file is one chunk, whole');
+  for (const [f, name] of [[small, 'small'], [medium, 'medium'], [large, 'large']] as const) {
+    const out = path.join(tmp, `sizes-restored-${name}`);
+    r = bz(['--prefix', 'sizes', 'restore', f, '--to', out]);
+    check(r.ok && sameBytes(out, f), `sizes: ${name} file restores byte-exact`, r.out);
+  }
+
+  // A second version of the medium file reuses its fileId under a new timestamp.
+  const v1 = fs.readFileSync(medium);
+  fs.writeFileSync(medium, crypto.randomBytes(3 * 1024 * 1024));
+  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'sizes: only the changed file uploads again', r.out);
+  rows = chunkRows(hguid);
+  const ids = new Set(rows.map((c) => c.file_id));
+  const reused = [...ids].filter((id) => rows.filter((c) => c.file_id === id).length === 2);
+  check(rows.length === 14 && ids.size === 13 && reused.length === 1
+    && new Set(rows.filter((c) => c.file_id === reused[0]).map((c) => c.stamp)).size === 2,
+  'sizes: the new version reuses the file’s fileId under a new timestamp', JSON.stringify(rows));
+  const out2 = path.join(tmp, 'sizes-restored-medium-v2');
+  r = bz(['--prefix', 'sizes', 'restore', medium, '--to', out2]);
+  check(r.ok && sameBytes(out2, medium), 'sizes: the new version restores', r.out);
+  r = bz(['ls', '--backup', 'sizes', '--json']);
+  interface LsFile { path: string; versions: Array<{ uploaded_at: number }> }
+  const entry = (JSON.parse(r.out) as { files: LsFile[] }).files.find((f) => f.path.endsWith('/medium.bin'));
+  check(r.ok && entry?.versions.length === 2, 'sizes: ls lists both versions of the file', r.out);
+  if (entry) {
+    const outOld = path.join(tmp, 'sizes-restored-medium-v1');
+    r = bz(['--prefix', 'sizes', 'restore', '--version', String(entry.versions[entry.versions.length - 1]!.uploaded_at), medium, '--to', outOld]);
+    check(r.ok && fs.readFileSync(outOld).equals(v1), 'sizes: the old version still restores, from the same fileId', r.out);
+  }
+}
+
 try {
   await startServer();
 
@@ -548,11 +617,11 @@ try {
   // --- isolation + refusals -------------------------------------------------
   const tokA = await writeToken(identity('default'));
   check(tokA.startsWith('1_'), 'sync_host_info mints a write token');
-  const st = await (await fetch(`${URL_}/debug/state`)).json() as { live: { chunks: Array<{ hguid: string; fileId: string }> } };
+  const st = await (await fetch(`${URL_}/debug/state`)).json() as { live: { chunks: Array<{ hguid: string; fileId: string; stamp: string }> } };
   const photoChunk = st.live.chunks.find((c) => c.hguid === identity('photos').hguid)!;
   const cross = await fetch(`${URL_}/glaze/v1/get_chunk`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ hguid: photoChunk.hguid, fileId: photoChunk.fileId, authToken: tokA }),
+    body: JSON.stringify({ hguid: photoChunk.hguid, fileId: photoChunk.fileId, timestamp: photoChunk.stamp, authToken: tokA }),
   });
   check(cross.status === 401, "a host's token cannot read another host's chunks", `HTTP ${cross.status}`);
 
@@ -616,6 +685,7 @@ try {
   await checkDaemon();
   await checkMissingSource();
   await checkSigninJson();
+  await checkSizes();
 } finally {
   daemon?.kill('SIGKILL');
   await stopServer();

@@ -120,7 +120,7 @@ r.post('/api2/get_b1_upload_urls', (req: Request, res: Response) => {
 const sha1 = (b: Buffer): Buffer => createHash('sha1').update(b).digest();
 
 /** Returns why a batch would be refused, or null if the pod would accept it. */
-function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: Array<{ fileId: string; bytes: Buffer; sha1: string }> } {
+function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
   if (body.length < 15 + 1 + 83 + 4 + 8 + 20) return { reason: 'batch too short' };
   let dec;
   try { dec = decodeBzmany2(body); } catch (e) { return { reason: (e as Error).message }; }
@@ -131,7 +131,7 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
   if (dec.entries.length === 0) return { reason: 'empty batch' };
 
   let end = 0;
-  const chunks: Array<{ fileId: string; bytes: Buffer; sha1: string }> = [];
+  const chunks: live.IncomingChunk[] = [];
   for (const [pos, e] of dec.entries.entries()) {
     end += e.chunk.length;
     const fileId = e.fileId.toString(16).padStart(16, '0');
@@ -147,7 +147,10 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
     if (!hasBzffPayloadTerminator(c.payload)) {
       return { reason: `chunk ${fileId}: payload missing the 0x71 terminator` };
     }
-    chunks.push({ fileId, bytes: Buffer.from(e.chunk), sha1: e.contentSha1.toString('hex') });
+    // A fileId is not unique to an upload: the client reuses one per path for life. The stored
+    // chunk is keyed by the fileId plus this timestamp (the fguid's date and time).
+    if (!/^[0-9]{14}$/.test(c.timestamp)) return { reason: `chunk ${fileId}: header timestamp is not 14 digits` };
+    chunks.push({ fileId, stamp: c.timestamp, bytes: Buffer.from(e.chunk), sha1: e.contentSha1.toString('hex') });
   }
   const indexEnd = body.length - end;
   if (indexEnd !== 15 + 1 + 83 + 4 + 8 + 44 * dec.entries.length + 20) return { reason: 'chunk lengths do not match the body' };
@@ -168,11 +171,12 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
   }
   const stored = live.storeChunks(t.hguid, v.fguid, v.chunks);
   if (!stored.ok) {
-    // A chunk id that already holds different content is refused, whole batch, nothing stored.
-    // The pod's acknowledgement unit is the batch, so this is the protocol's per-item
-    // rejection: HTTP 409, reason="conflict", glaze_detail naming each offending fileId. The
-    // client reports it as a refused batch with that text (bzkit: `HTTP 409 conflict (…)`).
-    const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId}: ${c.reason}`).join('; ')
+    // A (fileId, timestamp) that already holds different content is refused, whole batch,
+    // nothing stored. The pod's acknowledgement unit is the batch, so this is the protocol's
+    // per-item rejection: HTTP 409, reason="conflict", glaze_detail naming each offending
+    // fileId. The client reports it as a refused batch with that text (bzkit: `HTTP 409
+    // conflict (…)`).
+    const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId} at ${c.stamp}: ${c.reason}`).join('; ')
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
     return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
   }
@@ -184,11 +188,14 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
 // ---------------------------------------------------------------------------
 
 r.post('/glaze/v1/get_chunk', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { hguid?: string; fileId?: string; authToken?: string };
+  const b = (req.body ?? {}) as { hguid?: string; fileId?: string; timestamp?: string; authToken?: string };
   const t = live.writeToken(b.authToken);
   if (!t || t.hguid !== b.hguid) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired bz_auth_token');
   if (!b.fileId || !/^[0-9a-f]{16}$/.test(b.fileId)) return b2Error(res, 400, 'bad_request', 'fileId must be 16 lowercase hex');
-  const bytes = live.readChunk(t.hguid, b.fileId);
+  // `timestamp` is the chunk header's 14 digits; a version of a path is told apart by it. A
+  // request without one names a chunk stored before chunks were keyed by timestamp.
+  if (b.timestamp !== undefined && !/^[0-9]{14}$/.test(b.timestamp)) return b2Error(res, 400, 'bad_request', 'timestamp must be 14 digits (YYYYMMDDHHMMSS)');
+  const bytes = live.readChunk(t.hguid, b.fileId, b.timestamp ?? '');
   if (!bytes) return b2Error(res, 404, 'not_found', 'no such chunk for this host');
   res.type('application/octet-stream').send(bytes);
 });

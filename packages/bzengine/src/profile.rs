@@ -1224,7 +1224,7 @@ pub fn restore(
         std::fs::File::create(&tmp).map_err(io_ctx("cannot create the restore output", &tmp))?,
     );
     let fetch = |c: &crate::index::ChunkRecord| {
-        rt.block_on(live.fetch_chunk(&hs, c.file_id))
+        rt.block_on(live.fetch_chunk(&hs, c.file_id, &c.stamp))
             .map_err(|e| err(e.to_string()))
     };
     let r = match &chosen {
@@ -1340,6 +1340,7 @@ mod tests {
                     fg: "fg".into(),
                     cvt: "cvt".into(),
                     at,
+                    ts: String::new(),
                 }],
             }],
         }
@@ -1424,6 +1425,7 @@ mod tests {
             batch_fguid: "fg".into(),
             cvt: "cvt".into(),
             uploaded_at: at,
+            stamp: String::new(),
         };
         assert!(ix
             .import_uploaded("/p", &st, &[2; 20], &[chunk(b"v2", 2, 200)])

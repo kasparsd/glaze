@@ -17,7 +17,7 @@ client and verified against production. That makes it a server you can run yours
 | session | `POST /api/sync_host_info` (multipart) → `bz_auth_token`, `bz_upload_url`, `bz_cvt` |
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
 | upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
-| restore | `POST /glaze/v1/get_chunk` (**glaze extension**, not Backblaze; see below) |
+| restore | `POST /glaze/v1/get_chunk` with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without `timestamp` reads a chunk stored before stamps existed |
 | blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
 | hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
 | max id | `GET /glaze/v1/hosts/<hguid>/max-file-id` (**glaze extension**; session authToken of the owning account, or the host's own write token) → `{hguid,maxFileId,chunks}` |
@@ -30,14 +30,16 @@ The blob and hosts endpoints support recoverable backups; see
   hguid and cvt binding, and the payload's `0x71`. Failures answer `reason="interrupted"`, as
   Backblaze does, plus a `glaze_detail` attribute naming the check that failed.
 - **Tenancy.** Hosts belong to one account; a write token is bound to one host; chunks are
-  indexed per `(hguid, fileId)`; the bytes are one pack file per batch under `$BZ_DATA_DIR/live-vault/<hguid>/packs/`. A token can only read or write
+  indexed per `(hguid, fileId, stamp)`, the stamp being the header's 14-digit timestamp; the bytes are one pack file per batch under `$BZ_DATA_DIR/live-vault/<hguid>/packs/`. A token can only read or write
   its own host's chunks. Metadata is SQLite (`$BZ_DATA_DIR/live.db`, WAL, `synchronous=FULL`):
   one transaction per upload batch, bytes fsynced and renamed before their row commits, so an
   acknowledged batch survives power loss. An old `live.json` is imported on first start and kept
   as `live.json.migrated`.
-- **No silent overwrite.** A chunk id re-sent with identical content is accepted; one that
-  already holds different content refuses the whole batch (409, `reason="conflict"`, the
-  offending ids in `glaze_detail`). `GET /glaze/v1/hosts/<hguid>/max-file-id` returns the highest
+- **No silent overwrite.** A chunk re-sent with identical content is accepted; a `(fileId, stamp)`
+  that already holds different content refuses the whole batch (409, `reason="conflict"`, the
+  offending ids in `glaze_detail`). The same fileId under a new stamp is a new version and is
+  accepted. Rows from before stamps existed (stamp empty) stay readable by a `get_chunk` with no
+  `timestamp`. `GET /glaze/v1/hosts/<hguid>/max-file-id` returns the highest
   stored id so a client taking over an identity can pick safe ones.
 - **Accounts.** `BZ_AUTH_MODE=owner` (default): one account, the owner. Set
   `BZ_OWNER_PASSWORD` (or `_FILE`), or let the first start generate one and print it once.

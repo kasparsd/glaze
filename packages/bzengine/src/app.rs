@@ -466,7 +466,12 @@ pub fn human_age(secs: i64) -> String {
 
 pub type PassEvent = Result<SealedBatch>;
 
-/// Seal at most two batches ahead of the consumer. Dropping the receiver stops the producer.
+/// Batches up to this size queue two deep; a larger batch (a whole medium file) queues one deep,
+/// so the bytes in flight stay bounded (see the memory note in [`crate::upload`]).
+const DEEP_QUEUE_MAX_BATCH: usize = 16 << 20;
+
+/// Seal ahead of the consumer: two batches when every batch is small, one when a batch can be
+/// a whole medium file. Dropping the receiver stops the producer.
 pub fn seal_pipeline(
     mut job: UploadJob,
     failed: Arc<Mutex<HashSet<usize>>>,
@@ -474,7 +479,12 @@ pub fn seal_pipeline(
     tokio::sync::mpsc::Receiver<PassEvent>,
     std::thread::JoinHandle<()>,
 ) {
-    let (tx, rx) = tokio::sync::mpsc::channel(2);
+    let depth = if job.max_batch_wire_len() <= DEEP_QUEUE_MAX_BATCH {
+        2
+    } else {
+        1
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(depth);
     let producer = std::thread::spawn(move || {
         for batch in 0..job.batch_count() {
             if tx.is_closed() {
@@ -589,6 +599,7 @@ mod tests {
             batch_fguid: "fg".into(),
             cvt: "cvt".into(),
             uploaded_at: at,
+            stamp: String::new(),
         })
         .unwrap();
     }

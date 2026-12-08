@@ -87,8 +87,9 @@ const HGUID_RE = /^[0-9a-f]{24}$/;
 
 /**
  * The highest fileId the server holds for a host, so a client taking over an identity on a new
- * machine can choose ids that cannot collide with stored chunks (a colliding id with different
- * content is refused with 409 conflict). `maxFileId` is 16 lowercase hex, or null for a host
+ * machine can choose ids for new paths above every stored chunk. Chunks are keyed by fileId plus
+ * stamp, so a reused id under a new stamp is a new version; only the same id and stamp with
+ * different content is refused with 409 conflict. `maxFileId` is 16 lowercase hex, or null for a host
  * with no chunks. Callable with the account's session token or the host's own write token.
  */
 router.get('/glaze/v1/hosts/:hguid/max-file-id', (req: Request, res: Response) => {

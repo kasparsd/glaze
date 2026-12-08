@@ -225,7 +225,7 @@ pub async fn upload_pass(
             ));
         }
 
-        // Producer: seal batches on a worker thread, at most 2 ahead of the uploader.
+        // Producer: seal batches on a worker thread, ahead of the uploader by a bounded queue.
         let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
         let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed));
 
@@ -439,6 +439,7 @@ mod tests {
                     batch_fguid: "fg".into(),
                     cvt: "cvt".into(),
                     uploaded_at: 100,
+                    stamp: String::new(),
                 })
                 .unwrap();
             self.next_id += 1;
@@ -645,6 +646,7 @@ mod tests {
                 batch_fguid: "fg".into(),
                 cvt: "cvt".into(),
                 uploaded_at: 200,
+                stamp: String::new(),
             })
             .unwrap();
         fx.ix.mark_catalog_dirty(&[DRIVE_B]).unwrap();

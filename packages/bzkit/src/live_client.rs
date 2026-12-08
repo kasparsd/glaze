@@ -603,8 +603,18 @@ impl LiveClient {
 
     /// Fetch a stored chunk from a self-hosted glaze server. The host's `bz_auth_token` authorizes
     /// reading the exact bzff32x bytes for the client to verify and decrypt locally.
-    /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), authToken}` → bytes.
-    pub async fn fetch_chunk(&self, hs: &HostSession, file_id: u64) -> Result<Vec<u8>> {
+    ///
+    /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), timestamp (14 digits),
+    /// authToken}` → bytes. The server keys a stored chunk by fileId plus the upload's
+    /// timestamp (the chunk header's `YYYYMMDDHHMMSS`), the way an fguid does, because every
+    /// version of a path reuses its fileIds. `stamp` is empty for a chunk stored before that
+    /// keying (the request then omits `timestamp` and the server answers with the legacy row).
+    pub async fn fetch_chunk(
+        &self,
+        hs: &HostSession,
+        file_id: u64,
+        stamp: &str,
+    ) -> Result<Vec<u8>> {
         let id = self.require_identity()?;
         if id.endpoints.cluster_hosts {
             return Err(BzError::Api(
@@ -612,7 +622,10 @@ impl LiveClient {
             ));
         }
         let url = join(&id.endpoints.b2_api_url, "glaze/v1/get_chunk");
-        let body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "authToken": hs.bz_auth_token});
+        let mut body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "authToken": hs.bz_auth_token});
+        if !stamp.is_empty() {
+            body["timestamp"] = json!(stamp);
+        }
         let (status, data) = self
             .send(
                 &url,
@@ -625,7 +638,7 @@ impl LiveClient {
             .await?;
         if status != 200 {
             return Err(BzError::Api(format!(
-                "get_chunk {file_id:x} HTTP {status}: {}",
+                "get_chunk {file_id:x} {stamp} HTTP {status}: {}",
                 String::from_utf8_lossy(&data)
                     .chars()
                     .take(200)

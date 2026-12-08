@@ -122,6 +122,8 @@ export function framePayload(flag: number, ciphertext: Buffer): Buffer {
  * Model the chunk boundaries for a large file of `plaintextSize` bytes, given the plaintext
  * chunk size (default ≈ the observed 62112-ct chunk, i.e. 62112 − 16 pad = 62096). Returns
  * the plaintext length of each chunk; the last is the remainder. Reassembly is by order.
+ * This is the older Glaze model. Clients now plan as the official one does (small files whole,
+ * 10 MiB parts above 100 MiB): see packages/bzkit/src/pack.rs `plan_official`.
  */
 export function planChunks(plaintextSize: number, chunkPlaintext = STD_CHUNK_CIPHERTEXT - AES_BLOCK): number[] {
   if (plaintextSize <= chunkPlaintext) return [plaintextSize];

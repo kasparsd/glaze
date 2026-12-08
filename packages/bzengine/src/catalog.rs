@@ -55,6 +55,11 @@ pub struct ChunkEntry {
     pub fg: String,
     pub cvt: String,
     pub at: i64,
+    /// The chunk header's 14-digit timestamp, which the server keys the chunk by (with the
+    /// fileId). Absent in segments published before fileIds were shared across versions: those
+    /// chunks are fetched by fileId alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ts: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +234,7 @@ fn stream_drive(
                 fg: c.batch_fguid,
                 cvt: c.cvt,
                 at: c.uploaded_at,
+                ts: c.stamp,
             });
         }
         Ok(())
@@ -424,6 +430,7 @@ pub fn import(index: &Index, seg: &Segment) -> Result<usize> {
                     batch_fguid: c.fg.clone(),
                     cvt: c.cvt.clone(),
                     uploaded_at: c.at,
+                    stamp: c.ts.clone(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -479,6 +486,7 @@ mod tests {
             batch_fguid: "fg".into(),
             cvt: "cvt".into(),
             uploaded_at: 42,
+            stamp: "20261208120000".into(),
         }
     }
 

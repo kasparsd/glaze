@@ -4,8 +4,14 @@
 // stand-in surface can be deleted without touching this.
 //
 // Multi-tenant by construction: every host (hguid) belongs to one account, every write token is
-// bound to one host, and stored chunks are keyed by (hguid, fileId) — a token can only ever
-// write or read its own host's chunks.
+// bound to one host, and stored chunks are keyed by (hguid, fileId, stamp) — a token can only
+// ever write or read its own host's chunks.
+//
+// Chunk keys. The official client reuses one fileId per path for life, so every version of a
+// file arrives under the same fileId. A stored chunk is therefore keyed by the fileId plus the
+// upload's date and time, the way an fguid is: `stamp` is the chunk header's 14-digit
+// YYYYMMDDHHMMSS timestamp. Rows stored before that keying have the empty stamp (they were
+// keyed by fileId alone) and stay readable by a request that names no timestamp.
 //
 // Storage: metadata lives in SQLite ($BZ_DATA_DIR/live.db, node:sqlite, WAL), bytes live as
 // files under $BZ_DATA_DIR/live-vault. Durability rules (docs/apps/server.md):
@@ -36,11 +42,11 @@ export interface LiveHost {
   privateKey: string; version: string; registeredAt: number; lastSync: number | null;
 }
 export interface WriteToken { token: string; hguid: string; accountId: string; cvt: string; expiresAt: number }
-export interface ChunkRecord { hguid: string; fileId: string; size: number; sha1: string; batchFguid: string; storedAt: number }
+export interface ChunkRecord { hguid: string; fileId: string; stamp: string; size: number; sha1: string; batchFguid: string; storedAt: number }
 
 export interface BlobRecord { hguid: string; name: string; size: number; sha256: string; updatedAt: number }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -54,10 +60,12 @@ CREATE TABLE IF NOT EXISTS write_tokens (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS write_tokens_by_expiry ON write_tokens (expires_at);
 CREATE TABLE IF NOT EXISTS chunks (
-  hguid TEXT NOT NULL, file_id TEXT NOT NULL, size INTEGER NOT NULL, sha1 TEXT NOT NULL,
+  hguid TEXT NOT NULL, file_id TEXT NOT NULL,
+  stamp TEXT NOT NULL DEFAULT '',  -- chunk header YYYYMMDDHHMMSS; '' = stored before stamps keyed chunks
+  size INTEGER NOT NULL, sha1 TEXT NOT NULL,
   batch_fguid TEXT NOT NULL, stored_at INTEGER NOT NULL,
   pack TEXT, off INTEGER,  -- NULL pack: legacy one-file-per-chunk <fileId>.bzff
-  PRIMARY KEY (hguid, file_id)
+  PRIMARY KEY (hguid, file_id, stamp)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS blobs (
   hguid TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -113,6 +121,7 @@ export function init(): void {
   const cols = (d.prepare('PRAGMA table_info(chunks)').all() as Array<{ name: string }>).map(c => c.name);
   if (!cols.includes('pack')) d.exec('ALTER TABLE chunks ADD COLUMN pack TEXT');
   if (!cols.includes('off')) d.exec('ALTER TABLE chunks ADD COLUMN off INTEGER');
+  migrateChunkKeys(d, cols);
   const p = (sql: string): StatementSync => d.prepare(sql);
   st = {
     getMeta: p('SELECT value FROM meta WHERE key = ?'),
@@ -127,12 +136,12 @@ export function init(): void {
     purgeTokens: p('DELETE FROM write_tokens WHERE expires_at < ?'),
     insertToken: p('INSERT INTO write_tokens (token, hguid, account_id, cvt, expires_at) VALUES (?, ?, ?, ?, ?)'),
     getToken: p('SELECT * FROM write_tokens WHERE token = ?'),
-    getChunk: p('SELECT size, sha1, pack, off FROM chunks WHERE hguid = ? AND file_id = ?'),
-    upsertChunk: p(`INSERT INTO chunks (hguid, file_id, size, sha1, batch_fguid, stored_at, pack, off) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (hguid, file_id) DO UPDATE SET pack = excluded.pack, off = excluded.off, batch_fguid = excluded.batch_fguid, stored_at = excluded.stored_at`),
-    chunksForHost: p('SELECT * FROM chunks WHERE hguid = ? ORDER BY file_id'),
-    // file_id is fixed-width lowercase hex, so text order is numeric order and the primary key
-    // index answers this without a scan.
+    getChunk: p('SELECT size, sha1, pack, off FROM chunks WHERE hguid = ? AND file_id = ? AND stamp = ?'),
+    upsertChunk: p(`INSERT INTO chunks (hguid, file_id, stamp, size, sha1, batch_fguid, stored_at, pack, off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (hguid, file_id, stamp) DO UPDATE SET pack = excluded.pack, off = excluded.off, batch_fguid = excluded.batch_fguid, stored_at = excluded.stored_at`),
+    chunksForHost: p('SELECT * FROM chunks WHERE hguid = ? ORDER BY file_id, stamp'),
+    // file_id is fixed-width lowercase hex, so text order is numeric order, and the primary key
+    // index (hguid, file_id, stamp) answers this without a scan.
     maxFileId: p('SELECT MAX(file_id) AS m FROM chunks WHERE hguid = ?'),
     countChunks: p('SELECT COUNT(*) AS n FROM chunks WHERE hguid = ?'),
     getBlob: p('SELECT * FROM blobs WHERE hguid = ? AND name = ?'),
@@ -148,6 +157,33 @@ export function init(): void {
   cvtVersion = c ? Number(c.value) : 1;
   if (!c) st.setMeta.run('cvt_version', String(cvtVersion));
   migrateLegacyJson();
+}
+
+/**
+ * Schema 1 keyed a chunk by (hguid, file_id). Rebuild the table keyed by (hguid, file_id, stamp),
+ * with every existing row kept under the empty stamp: those chunks were stored by fileId alone,
+ * and a get_chunk request that names no timestamp still finds them. One transaction; the pack
+ * and legacy chunk files on disk are untouched.
+ */
+function migrateChunkKeys(d: DatabaseSync, cols: string[]): void {
+  if (cols.includes('stamp')) return;
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    d.exec(`ALTER TABLE chunks RENAME TO chunks_v1;
+      CREATE TABLE chunks (
+        hguid TEXT NOT NULL, file_id TEXT NOT NULL, stamp TEXT NOT NULL DEFAULT '',
+        size INTEGER NOT NULL, sha1 TEXT NOT NULL, batch_fguid TEXT NOT NULL, stored_at INTEGER NOT NULL,
+        pack TEXT, off INTEGER,
+        PRIMARY KEY (hguid, file_id, stamp)
+      ) WITHOUT ROWID;
+      INSERT INTO chunks (hguid, file_id, stamp, size, sha1, batch_fguid, stored_at, pack, off)
+        SELECT hguid, file_id, '', size, sha1, batch_fguid, stored_at, pack, off FROM chunks_v1;
+      DROP TABLE chunks_v1;`);
+    d.exec('COMMIT');
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw e;
+  }
 }
 
 /** Close the database (checkpoints the WAL). The server never needs this; tests and tools do. */
@@ -319,33 +355,39 @@ function mkdirDurable(dir: string): void {
 
 export type StoreResult =
   | { ok: true; stored: number; duplicates: number }
-  | { ok: false; conflicts: Array<{ fileId: string; reason: string }> };
+  | { ok: false; conflicts: Array<{ fileId: string; stamp: string; reason: string }> };
+
+/** One chunk of a batch: its fileId, the header's 14-digit timestamp, its bytes and whole-chunk SHA-1. */
+export interface IncomingChunk { fileId: string; stamp: string; bytes: Buffer; sha1: string }
 
 /**
- * Store a validated batch as one unit. A chunk whose (hguid, fileId) already exists with the
- * same size and SHA-1 is an idempotent re-upload and is accepted; one that exists with different
- * content is a conflict (two machines sharing an identity, or a client reusing ids), and the
- * WHOLE batch is refused with nothing stored: the protocol's unit of acknowledgement is the
- * batch, so a partial accept would make the client believe the conflicting chunk was stored.
+ * Store a validated batch as one unit. A chunk is keyed by (hguid, fileId, stamp): the fileId
+ * plus the upload's timestamp, so every version of a path can reuse its fileId. A chunk whose
+ * key already exists with the same size and SHA-1 is an idempotent re-upload and is accepted;
+ * one that exists with different content is a conflict (two machines sharing an identity, or a
+ * client reusing a timestamp), and the WHOLE batch is refused with nothing stored: the protocol's
+ * unit of acknowledgement is the batch, so a partial accept would make the client believe the
+ * conflicting chunk was stored.
  */
-export function storeChunks(hguid: string, batchFguid: string, chunks: Array<{ fileId: string; bytes: Buffer; sha1: string }>): StoreResult {
+export function storeChunks(hguid: string, batchFguid: string, chunks: IncomingChunk[]): StoreResult {
   const { st: s } = conn();
-  const conflicts: Array<{ fileId: string; reason: string }> = [];
+  const conflicts: Array<{ fileId: string; stamp: string; reason: string }> = [];
   const seen = new Map<string, { size: number; sha1: string }>();
-  const fresh: typeof chunks = [];
+  const fresh: IncomingChunk[] = [];
   let duplicates = 0;
   for (const c of chunks) {
-    const prior = seen.get(c.fileId);
+    const key = `${c.fileId}:${c.stamp}`;
+    const prior = seen.get(key);
     if (prior) {
-      if (prior.size !== c.bytes.length || prior.sha1 !== c.sha1) conflicts.push({ fileId: c.fileId, reason: 'repeated within the batch with different content' });
+      if (prior.size !== c.bytes.length || prior.sha1 !== c.sha1) conflicts.push({ fileId: c.fileId, stamp: c.stamp, reason: 'repeated within the batch with different content' });
       else duplicates++;
       continue;
     }
-    seen.set(c.fileId, { size: c.bytes.length, sha1: c.sha1 });
-    const ex = s.getChunk.get(hguid, c.fileId) as { size: number; sha1: string; pack: string | null; off: number | null } | undefined;
+    seen.set(key, { size: c.bytes.length, sha1: c.sha1 });
+    const ex = s.getChunk.get(hguid, c.fileId, c.stamp) as { size: number; sha1: string; pack: string | null; off: number | null } | undefined;
     if (!ex) { fresh.push(c); continue; }
     if (Number(ex.size) !== c.bytes.length || ex.sha1 !== c.sha1) {
-      conflicts.push({ fileId: c.fileId, reason: `already stored with different content (stored ${ex.size} bytes sha1 ${ex.sha1.slice(0, 12)}, sent ${c.bytes.length} bytes sha1 ${c.sha1.slice(0, 12)})` });
+      conflicts.push({ fileId: c.fileId, stamp: c.stamp, reason: `already stored with different content (stored ${ex.size} bytes sha1 ${ex.sha1.slice(0, 12)}, sent ${c.bytes.length} bytes sha1 ${c.sha1.slice(0, 12)})` });
       continue;
     }
     duplicates++;
@@ -373,7 +415,7 @@ export function storeChunks(hguid: string, batchFguid: string, chunks: Array<{ f
     fsyncDir(packs); // the rename must be durable before a row points at the pack
     const now = Date.now();
     tx(() => {
-      for (const [i, c] of fresh.entries()) s.upsertChunk.run(hguid, c.fileId, c.bytes.length, c.sha1, batchFguid, now, pack, offsets[i] ?? 0);
+      for (const [i, c] of fresh.entries()) s.upsertChunk.run(hguid, c.fileId, c.stamp, c.bytes.length, c.sha1, batchFguid, now, pack, offsets[i] ?? 0);
     });
   } catch (e) {
     fs.rmSync(tmp, { force: true });
@@ -382,8 +424,9 @@ export function storeChunks(hguid: string, batchFguid: string, chunks: Array<{ f
   return { ok: true, stored: fresh.length, duplicates };
 }
 
-export function readChunk(hguid: string, fileId: string): Buffer | null {
-  const r = conn().st.getChunk.get(hguid, fileId) as { size: number; pack: string | null; off: number | null } | undefined;
+/** `stamp` is the chunk header's 14-digit timestamp, or '' for a chunk stored before stamps keyed chunks. */
+export function readChunk(hguid: string, fileId: string, stamp = ''): Buffer | null {
+  const r = conn().st.getChunk.get(hguid, fileId, stamp) as { size: number; pack: string | null; off: number | null } | undefined;
   if (!r) return null;
   try {
     if (r.pack === null) return fs.readFileSync(legacyChunkPath(hguid, fileId));
@@ -395,8 +438,8 @@ export function readChunk(hguid: string, fileId: string): Buffer | null {
   } catch { return null; }
 }
 
-function toChunk(r: { hguid: string; file_id: string; size: number; sha1: string; batch_fguid: string; stored_at: number }): ChunkRecord {
-  return { hguid: r.hguid, fileId: r.file_id, size: Number(r.size), sha1: r.sha1, batchFguid: r.batch_fguid, storedAt: Number(r.stored_at) };
+function toChunk(r: { hguid: string; file_id: string; stamp: string; size: number; sha1: string; batch_fguid: string; stored_at: number }): ChunkRecord {
+  return { hguid: r.hguid, fileId: r.file_id, stamp: r.stamp, size: Number(r.size), sha1: r.sha1, batchFguid: r.batch_fguid, storedAt: Number(r.stored_at) };
 }
 
 export function chunksForHost(hguid: string): ChunkRecord[] {
@@ -458,7 +501,7 @@ export function deleteBlob(hguid: string, name: string): boolean {
 export function snapshot(): unknown {
   const { db: d } = conn();
   const hosts = d.prepare('SELECT hguid, account_id, last_sync FROM hosts').all() as unknown as Array<{ hguid: string; account_id: string; last_sync: number | null }>;
-  const chunks = d.prepare('SELECT hguid, file_id, size, sha1, batch_fguid, stored_at FROM chunks ORDER BY hguid, file_id LIMIT 1000').all() as unknown as Parameters<typeof toChunk>[0][];
+  const chunks = d.prepare('SELECT hguid, file_id, stamp, size, sha1, batch_fguid, stored_at FROM chunks ORDER BY hguid, file_id, stamp LIMIT 1000').all() as unknown as Parameters<typeof toChunk>[0][];
   const total = (d.prepare('SELECT COUNT(*) AS n FROM chunks').get() as { n: number }).n;
   return {
     hosts: hosts.map(h => ({ hguid: h.hguid, accountId: h.account_id, lastSync: h.last_sync === null ? null : Number(h.last_sync) })),

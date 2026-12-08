@@ -38,8 +38,9 @@ bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
-defaults to cores − 1. Upload verbs take `--dry-run`, `--max-batch-bytes` and
-`--max-failures`.
+defaults to cores − 1. Upload verbs take `--dry-run` and `--max-failures`. Chunk and batch sizing
+is the official client's (small files batched, medium files whole, large files in 10 MiB
+parts); it is not a setting.
 
 ## Prefixes (multiple backups, one destination)
 

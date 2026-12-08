@@ -46,13 +46,15 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   (REPORTED, see §4 server-side consumers). Glaze's Backblaze uploads follow
   this. The index keeps a `file_ids` table, its `bzfileids.dat`, mapping each
   path and chunk position to one fileId for life, and every later version of the
-  path reuses it. Self-hosted uploads still take fresh fileIds per upload, because
-  the Glaze server fetches chunks by fileId alone; closing that is step 2 of
-  [protocol-parity.md](../approach/protocol-parity.md). Whether Backblaze actually links
-  and ages out Glaze versions is unverified: its pruning reads the uploaded
-  `bz_done`, which Glaze doesn't publish, and Glaze splits files into 62,096-byte
-  chunks rather than the stock client's whole files and 10 MB parts
-  ([destinations open questions](../apps/destinations.md#open-questions)).
+  path reuses it, on both destinations. A whole file's chunk uses the path's id. Part `i` of
+  a large file uses its own stable id (ASSUMED: no capture shows whether a part's header
+  carries the file's id or its own `cf` id). The Glaze server stores a chunk by fileId plus
+  the header's 14-digit timestamp, so a new version reuses the id. Whether Backblaze actually
+  links and ages out Glaze versions is unverified: its pruning reads the uploaded `bz_done`,
+  which Glaze doesn't publish
+  ([destinations open questions](../apps/destinations.md#open-questions)). Glaze now splits
+  files as the stock client does (below); versions uploaded earlier used 62,096-byte chunks
+  and stay readable.
 
 ## 2. `bz_many_files_2` batch
 
@@ -148,6 +150,17 @@ The payload is immediately followed by the chunk's `qbzend` end marker (§3).
 [Capture evidence](capture-log.md#encryption-key-backblazes-own-format--recovered-a-per-chunk-rsa-sealed-fek-solved)
 
 ### Official-client sizing, `bz_done` v5, and `bz_comb` catalog
+
+**What Glaze uses (step 2 of [protocol-parity.md](../approach/protocol-parity.md)).** Files
+under **2.5 MiB** go whole, one chunk each (`k0_n00000`), batched up to 999 files or 2.5 MiB of
+plaintext per POST. Files from 2.5 MiB to **100 MiB** go whole, one per POST. Files over
+**100 MiB** go in **10 MiB** parts, one part per POST. The figures are the newest explicit ones
+(2.5 MiB from May 2022; 100 MiB and 10 MiB from 2019 to 2025 and the 2020 notes), REPORTED and
+never seen on the wire. The older 15 MB and 30 MB figures below are not used. Open question:
+capture the 10.0.4 client to confirm them, and whether a batch's limit counts plaintext
+(ASSUMED) or compressed bytes. The constants are in `packages/bzkit/src/pack.rs`, one comment
+each. The sealer's memory is bounded by the pipeline depth times the largest batch (at most
+one 100 MiB file), about 700 MiB at worst.
 
 The 2020 client architecture notes (`ski-epic.com`) describe historical
 upload sizing and catalog behavior. Current production enforcement of these

@@ -20,12 +20,16 @@ fn keys() -> &'static KeyPair {
     K.get_or_init(|| crypto::generate_rsa_keypair(2048).unwrap())
 }
 
-/// Small chunks + a small budget so a few KB of files exercise multi-chunk, multi-batch paths.
+/// The official tiers scaled down so a few KB of files exercise every one of them: under 100
+/// bytes is small (three to a batch, 150 bytes in all), up to 3,000 is medium, and anything
+/// larger is split into 1,024-byte parts.
 fn opts() -> UploadOptions {
-    let chunk = 1024;
     UploadOptions {
-        chunk_plaintext: chunk,
-        max_batch_bytes: bzkit::pack::batch_wire_len([bzkit::pack::chunk_wire_len(chunk); 3]),
+        small_max: 100,
+        batch_max_files: 3,
+        batch_max_bytes: 150,
+        large_min: 3000,
+        part_bytes: 1024,
     }
 }
 
@@ -56,11 +60,19 @@ fn key(p: &Path) -> String {
     p.to_str().unwrap().to_string()
 }
 
-/// A fake pod: validates each batch like the real one and stores chunks by fileId.
+/// A fake pod: validates each batch like the real one and stores chunks by fileId plus the
+/// chunk header's timestamp, as a self-hosted server does. Chunks stored before that keying sit
+/// under an empty timestamp.
 #[derive(Default)]
 struct Pod {
-    store: HashMap<u64, Vec<u8>>,
+    store: HashMap<(u64, String), Vec<u8>>,
     batches: usize,
+}
+
+impl Pod {
+    fn chunk(&self, c: &bzengine::index::ChunkRecord) -> Vec<u8> {
+        self.store[&(c.file_id, c.stamp.clone())].clone()
+    }
 }
 
 impl Pod {
@@ -80,8 +92,10 @@ impl Pod {
                 u8::from(pos != 0)
             );
             assert!(
-                self.store.insert(e.file_id, e.chunk.clone()).is_none(),
-                "fileIds never reused"
+                self.store
+                    .insert((e.file_id, c.timestamp.clone()), e.chunk.clone())
+                    .is_none(),
+                "a fileId repeats only under a new timestamp"
             );
         }
         self.batches += 1;
@@ -103,7 +117,7 @@ fn upload_pass(ix: &Index, pod: &mut Pod, refuse: impl Fn(usize) -> bool) -> (us
         let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
         let body = livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap();
         assert_eq!(body.len(), sealed.wire_len());
-        assert!(body.len() <= opts().max_batch_bytes);
+        assert!(body.len() <= job.plan_of(b).encoded_len);
         if refuse(b) {
             failed.extend(reject_batch(ix, &sealed, "interrupted").unwrap());
             bad += 1;
@@ -120,7 +134,7 @@ fn upload_pass(ix: &Index, pod: &mut Pod, refuse: impl Fn(usize) -> bool) -> (us
 fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
     let t = tree();
     let ix = Index::open_in_memory().unwrap();
-    let chunk = bzkit::pack::CHUNK_PLAINTEXT_DEFAULT;
+    let chunk = 62_096;
     let mut random = 0x8946_e572u32;
     let data: Vec<u8> = (0..2 * chunk)
         .map(|_| {
@@ -134,12 +148,16 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
     std::fs::write(&path, data).unwrap();
     scan_paths(&ix, &[path], &excludes()).unwrap();
 
-    let native_bound = bzkit::native::chunk_wire_len_bound(chunk).unwrap();
-    let max_batch_bytes = bzkit::pack::batch_wire_len([native_bound]);
+    // The file is large for this sizing, so it goes up in two parts, one per batch.
     let opts = UploadOptions {
-        chunk_plaintext: chunk,
-        max_batch_bytes,
+        small_max: 1000,
+        batch_max_bytes: 1000,
+        large_min: chunk as u64,
+        part_bytes: chunk,
+        ..UploadOptions::default()
     };
+    let max_batch_bytes =
+        bzkit::pack::batch_wire_len([bzkit::native::chunk_wire_len_bound(chunk).unwrap()]);
     let preview = bzengine::upload::preview_backblaze(&ix, &opts).unwrap();
     assert_eq!((preview.files, preview.chunks, preview.batches), (1, 2, 2));
     assert_eq!(preview.wire_bytes, 2 * max_batch_bytes as u64);
@@ -202,7 +220,8 @@ fn legacy_upload_pass(ix: &Index, pod: &mut Pod) {
             let end = spec.offset as usize + spec.len;
             let plain = &data[spec.offset as usize..end];
             let e = bzkit::pack::seal_chunk(spec, plain, &fek, pos.min(1), HGUID, TS).unwrap();
-            pod.store.insert(spec.file_id, e.chunk.clone());
+            pod.store
+                .insert((spec.file_id, String::new()), e.chunk.clone());
             ix.record_chunk(&bzengine::index::ChunkRecord {
                 file_id: spec.file_id,
                 path: path.clone(),
@@ -214,6 +233,7 @@ fn legacy_upload_pass(ix: &Index, pod: &mut Pod) {
                 batch_fguid: "legacy".into(),
                 cvt: CVT.into(),
                 uploaded_at: 1,
+                stamp: String::new(),
             })
             .unwrap();
         }
@@ -230,7 +250,7 @@ fn self_hosted_upload_writes_the_official_envelope() {
     let mut pod = Pod::default();
     upload_pass(&ix, &mut pod, |_| false);
 
-    // Chunking and fileIds are unchanged: one fresh id per chunk, never shared.
+    // empty, notes and small are whole files; large.bin (3500 bytes) is four parts.
     assert_eq!(pod.store.len(), 1 + 1 + 4 + 1);
 
     for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
@@ -240,7 +260,7 @@ fn self_hosted_upload_writes_the_official_envelope() {
         assert_eq!(chunks[0].sealed_key.len(), 16, "{f}");
         let mut plain = Vec::new();
         for c in &chunks {
-            let bytes = &pod.store[&c.file_id];
+            let bytes = &pod.chunk(c);
             let decoded = livewire::decode_bzff_chunk(bytes).unwrap();
             // sealed_FEK(256) ‖ AES-128-CBC(zlib(data)) ‖ q
             assert!(livewire::payload_is_terminated(&decoded.payload));
@@ -307,7 +327,7 @@ fn old_glaze_payload_versions_still_restore_next_to_new_ones() {
         &small,
         older,
         &[keys().private_key.clone()],
-        |c| Ok(pod.store[&c.file_id].clone()),
+        |c| Ok(pod.chunk(c)),
         &mut out,
     )
     .unwrap();
@@ -349,7 +369,15 @@ fn a_fresh_machine_restores_a_new_envelope_file_from_the_catalog() {
         let p = t.root.join(f);
         assert_eq!(restore(&fresh, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
     }
-    // Recovered rows are plain self-hosted rows: a later upload takes fresh fileIds.
+    // A recovered index keeps each whole file's fileId (it seeds the path map from the chunk it
+    // recovered), and the recovered chunks carry the timestamp the server keys them by.
+    let small = key(&t.root.join("small.txt"));
+    let id = ix.latest_version(&small).unwrap()[0].file_id;
+    assert_eq!(
+        fresh.path_file_ids(&[(small.as_str(), 1)]).unwrap()[0][0],
+        id
+    );
+    assert!(!fresh.latest_version(&small).unwrap()[0].stamp.is_empty());
     assert!(fresh.allocate_file_ids(1).unwrap() > ix.max_chunk_file_id().unwrap().unwrap());
 }
 
@@ -401,49 +429,207 @@ fn native_upload_requeues_an_unchanged_legacy_version_once() {
     );
 }
 
-fn native_upload_pass(ix: &Index, opts: &UploadOptions) -> Vec<u64> {
-    let mut job = UploadJob::plan_backblaze(ix, HGUID, &keys().public_key, opts)
-        .unwrap()
-        .unwrap();
+/// One upload pass to a pod that accepts everything. `backblaze` picks the planner; both
+/// destinations plan alike.
+fn native_upload_pass(
+    ix: &Index,
+    opts: &UploadOptions,
+    backblaze: bool,
+    pod: &mut Pod,
+) -> Vec<u64> {
+    let plan = if backblaze {
+        UploadJob::plan_backblaze
+    } else {
+        UploadJob::plan
+    };
+    let mut job = plan(ix, HGUID, &keys().public_key, opts).unwrap().unwrap();
     let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
     let mut ids = Vec::new();
     for batch in 0..job.batch_count() {
         let sealed = job.seal(batch, &HashSet::new()).unwrap();
         ids.extend(sealed.records.iter().map(|r| r.file_id));
+        pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
         commit_batch(ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
     }
     ids
 }
 
-#[test]
-fn native_versions_of_a_path_reuse_its_file_ids() {
-    let t = tree();
-    let ix = Index::open_in_memory().unwrap();
-    let path = t.root.join("grows.bin");
-    let opts = UploadOptions {
-        chunk_plaintext: 16,
-        ..UploadOptions::default()
-    };
-    std::fs::write(&path, [1u8; 20]).unwrap();
-    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
-    let first = native_upload_pass(&ix, &opts);
-    assert_eq!(first.len(), 2);
-
-    std::fs::write(&path, [2u8; 40]).unwrap();
-    let later = SystemTime::now() + Duration::from_secs(5);
+fn touch_later(path: &Path, secs: u64) {
+    let later = SystemTime::now() + Duration::from_secs(secs);
     std::fs::File::options()
         .write(true)
-        .open(&path)
+        .open(path)
         .unwrap()
         .set_modified(later)
         .unwrap();
-    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
-    let second = native_upload_pass(&ix, &opts);
-    assert_eq!(second.len(), 3);
-    assert_eq!(second[..2], first[..], "the same path keeps its fileIds");
-    assert!(!first.contains(&second[2]));
-    assert_eq!(ix.counts_backblaze().unwrap().uploaded, 1);
-    assert_eq!(ix.latest_version(&key(&path)).unwrap().len(), 3);
+}
+
+#[test]
+fn versions_of_a_path_reuse_its_file_ids_on_both_destinations() {
+    for backblaze in [true, false] {
+        let t = tree();
+        let ix = Index::open_in_memory().unwrap();
+        let mut pod = Pod::default();
+        let path = t.root.join("grows.bin");
+        // Large from 17 bytes up, in 16-byte parts: 20 bytes is two parts, 40 bytes is three.
+        let opts = UploadOptions {
+            small_max: 8,
+            batch_max_bytes: 8,
+            large_min: 16,
+            part_bytes: 16,
+            ..UploadOptions::default()
+        };
+        std::fs::write(&path, [1u8; 20]).unwrap();
+        scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
+        let first = native_upload_pass(&ix, &opts, backblaze, &mut pod);
+        assert_eq!(first.len(), 2);
+        let first_stamp = ix.latest_version(&key(&path)).unwrap()[0].stamp.clone();
+        assert_eq!(first_stamp.len(), 14);
+        let file_id = ix.path_file_ids(&[(&key(&path), 1)]).unwrap()[0][0];
+        assert!(
+            !first.contains(&file_id),
+            "a large file's header carries part ids"
+        );
+
+        std::fs::write(&path, [2u8; 40]).unwrap();
+        touch_later(&path, 5);
+        scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
+        let second = native_upload_pass(&ix, &opts, backblaze, &mut pod);
+        assert_eq!(second.len(), 3);
+        assert_eq!(second[..2], first[..], "the same path keeps its fileIds");
+        assert!(!first.contains(&second[2]));
+        assert_eq!(
+            ix.path_file_ids(&[(&key(&path), 1)]).unwrap()[0][0],
+            file_id,
+            "and its own fileId"
+        );
+        let versions = ix.versions(&key(&path)).unwrap();
+        assert_eq!(versions.len(), 2);
+        let stamps: HashSet<String> = ix
+            .chunks_of_version(&key(&path), &versions[1].key)
+            .unwrap()
+            .iter()
+            .chain(&ix.chunks_of_version(&key(&path), &versions[0].key).unwrap())
+            .map(|c| c.stamp.clone())
+            .collect();
+        assert_eq!(stamps.len(), 2, "each version has its own timestamp");
+        assert_eq!(ix.latest_version(&key(&path)).unwrap().len(), 3);
+        // Both versions restore from a store keyed by fileId and timestamp.
+        assert_eq!(restore(&ix, &pod, &path), vec![2u8; 40]);
+        let mut old = Vec::new();
+        bzengine::upload::restore_file_version(
+            &ix,
+            &key(&path),
+            &versions[1],
+            &[keys().private_key.clone()],
+            |c| Ok(pod.chunk(c)),
+            &mut old,
+        )
+        .unwrap();
+        assert_eq!(old, vec![1u8; 20]);
+    }
+}
+
+#[test]
+fn small_medium_and_large_files_are_planned_and_batched_with_the_tier_cutoffs() {
+    for backblaze in [true, false] {
+        let t = tree();
+        let ix = Index::open_in_memory().unwrap();
+        let mut pod = Pod::default();
+        // 40, 60 and 90 bytes are small; 500 is medium; 3,500 is large (four parts).
+        let files = [
+            ("a.small", 40usize),
+            ("b.small", 60),
+            ("c.medium", 500),
+            ("d.large", 3500),
+            ("e.small", 90),
+        ];
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .map(|(name, len)| {
+                let p = t.root.join(name);
+                let data: Vec<u8> = (0..*len as u32).map(|i| (i * 13 % 251) as u8).collect();
+                std::fs::write(&p, data).unwrap();
+                p
+            })
+            .collect();
+        scan_paths(&ix, &paths, &excludes()).unwrap();
+        let plan = if backblaze {
+            UploadJob::plan_backblaze
+        } else {
+            UploadJob::plan
+        };
+        let mut job = plan(&ix, HGUID, &keys().public_key, &opts())
+            .unwrap()
+            .unwrap();
+        // The queue is smallest first: 40, 60 (150 bytes would pass with 90, so 90 starts a new
+        // batch), 90, 500, then the four parts of the large file.
+        let shapes: Vec<Vec<(String, u32, usize)>> = (0..job.batch_count())
+            .map(|b| {
+                job.plan_of(b)
+                    .chunks
+                    .iter()
+                    .map(|c| {
+                        let name = Path::new(&job.files()[c.source].path)
+                            .file_name()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .to_string();
+                        (name, c.chunk_index, c.len)
+                    })
+                    .collect()
+            })
+            .collect();
+        let named = |n: &str, i: u32, l: usize| (n.to_string(), i, l);
+        assert_eq!(
+            shapes,
+            vec![
+                vec![named("a.small", 0, 40), named("b.small", 0, 60)],
+                vec![named("e.small", 0, 90)],
+                vec![named("c.medium", 0, 500)],
+                vec![named("d.large", 0, 1024)],
+                vec![named("d.large", 1, 1024)],
+                vec![named("d.large", 2, 1024)],
+                vec![named("d.large", 3, 428)],
+            ]
+        );
+        let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+        let mut ids = Vec::new();
+        for b in 0..job.batch_count() {
+            let sealed = job.seal(b, &HashSet::new()).unwrap();
+            ids.extend(sealed.records.iter().map(|r| r.file_id));
+            pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
+            commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+        }
+        assert_eq!(ids.len(), 8);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 8, "{ids:?}");
+        // Whole files carry the path's fileId (slot 0); a large file's parts carry their own.
+        for (name, _) in &files[..3] {
+            let key = key(&t.root.join(name));
+            let id = ix.latest_version(&key).unwrap()[0].file_id;
+            assert_eq!(ix.path_file_ids(&[(&key, 1)]).unwrap()[0][0], id, "{name}");
+        }
+        let large = key(&t.root.join("d.large"));
+        let slots = ix.path_file_ids(&[(&large, 5)]).unwrap();
+        let parts: Vec<u64> = ix
+            .latest_version(&large)
+            .unwrap()
+            .iter()
+            .map(|c| c.file_id)
+            .collect();
+        assert_eq!(parts, slots[0][1..]);
+        // Each file restores byte-exact, large parts in order.
+        for p in &paths {
+            assert_eq!(restore(&ix, &pod, p), std::fs::read(p).unwrap());
+        }
+        let c = if backblaze {
+            ix.counts_backblaze().unwrap()
+        } else {
+            ix.counts().unwrap()
+        };
+        assert_eq!((c.uploaded, c.pending, c.chunks), (5, 0, 8));
+    }
 }
 
 fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
@@ -452,7 +638,7 @@ fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
         ix,
         &key(path),
         &[keys().private_key.clone()],
-        |c| Ok(pod.store[&c.file_id].clone()),
+        |c| Ok(pod.chunk(c)),
         &mut out,
     )
     .unwrap();
@@ -618,8 +804,8 @@ fn upload_orders_smallest_first_with_drive_leads() {
     std::fs::write(&tiny, b"hi").unwrap();
     scan_paths(&ix, std::slice::from_ref(&tiny), &excludes()).unwrap();
 
-    // Every pass restarts pending files at byte 0 with fresh fileIds, so the next pass is purely
-    // smallest-first again: no mid-file resumption is claimed or scheduled.
+    // Every pass restarts pending files at byte 0 (on the same fileIds), so the next pass is
+    // purely smallest-first again: no mid-file resumption is claimed or scheduled.
     let next_job = UploadJob::plan(&ix, HGUID, &keys().public_key, &opts())
         .unwrap()
         .unwrap();
