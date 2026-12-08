@@ -17,8 +17,9 @@ use bzkit::livewire;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, Parser, Subcommand};
 use rsa::RsaPublicKey;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,9 +33,18 @@ type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sy
     about = "Low-CPU Backblaze personal-backup client (Windows/macOS/Linux)"
 )]
 struct Cli {
-    /// Local state directory (identity, keys, index).
+    /// Local state directory (holds one subdirectory per backup prefix).
     #[arg(long, global = true, env = "BZCLIENT_DATA")]
     data: Option<PathBuf>,
+    /// Backup prefix: an isolated backup (own identity, key and index) under --data.
+    /// Many prefixes can target one destination; see `bzclient prefix`.
+    #[arg(
+        long,
+        global = true,
+        env = "BZCLIENT_PREFIX",
+        default_value = "default"
+    )]
+    prefix: String,
     /// Worker threads for hashing/encryption (default: all cores but one).
     #[arg(long, global = true)]
     threads: Option<usize>,
@@ -95,6 +105,44 @@ enum Cmd {
     },
     /// Show identity and index state.
     Status,
+    /// Manage backup prefixes (isolated backups under --data).
+    #[command(subcommand)]
+    Prefix(PrefixCmd),
+}
+
+#[derive(Subcommand)]
+enum PrefixCmd {
+    /// Create a new prefix (own identity, key and index).
+    Add {
+        /// Prefix name (letters, digits, '.', '_', '-').
+        name: String,
+        /// Default source path to record for this prefix (repeatable).
+        #[arg(long = "source")]
+        sources: Vec<PathBuf>,
+        /// Default exclude glob to record for this prefix (repeatable).
+        #[arg(long = "exclude")]
+        excludes: Vec<String>,
+    },
+    /// List prefixes under --data.
+    List,
+    /// Show one prefix's identity, sources and index state.
+    Show {
+        /// Prefix name (default: the --prefix selection).
+        name: Option<String>,
+    },
+    /// Delete a prefix and all its local state.
+    Remove { name: String },
+}
+
+/// Per-prefix metadata (`prefix.json`). The identity/key/index live beside it.
+#[derive(Serialize, Deserialize, Default)]
+struct PrefixMeta {
+    name: String,
+    created: String,
+    #[serde(default)]
+    sources: Vec<String>,
+    #[serde(default)]
+    excludes: Vec<String>,
 }
 
 #[derive(Args)]
@@ -118,7 +166,11 @@ struct UploadArgs {
 }
 
 struct Ctx {
+    /// The --data root (holds `prefixes/<name>/` directories).
+    data_root: PathBuf,
+    /// The active prefix's directory (`data_root/prefixes/<prefix>`).
     root: PathBuf,
+    prefix: String,
     rt: tokio::runtime::Runtime,
 }
 
@@ -143,9 +195,10 @@ impl Ctx {
         )?))
     }
     fn excludes(&self, f: &Filters) -> AnyResult<Excludes> {
+        // Never back up the client's own state (any prefix under --data).
         Ok(Excludes::with_defaults(
             &f.excludes,
-            &[self.root.as_path()],
+            &[self.data_root.as_path()],
         )?)
     }
 }
@@ -170,17 +223,33 @@ fn run(cli: Cli) -> AnyResult<()> {
         .num_threads(threads)
         .build_global()?;
 
-    let root = cli.data.unwrap_or_else(|| {
+    let data_root = cli.data.unwrap_or_else(|| {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".bzclient")
     });
+    std::fs::create_dir_all(&data_root)?;
+    if migrate_flat_layout(&data_root)? {
+        eprintln!("note: migrated existing backup state into prefixes/default");
+    }
+
+    // `prefix` manages the set of prefixes; it doesn't need an active prefix selected.
+    if let Cmd::Prefix(sub) = &cli.cmd {
+        return prefix_cmd(&data_root, &cli.prefix, sub);
+    }
+
+    let root = resolve_prefix_root(&data_root, &cli.prefix)?;
     std::fs::create_dir_all(root.join("keys"))?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let ctx = Ctx { root, rt };
+    let ctx = Ctx {
+        data_root,
+        root,
+        prefix: cli.prefix.clone(),
+        rt,
+    };
 
     match cli.cmd {
         Cmd::Signin {
@@ -219,7 +288,206 @@ fn run(cli: Cli) -> AnyResult<()> {
             debounce_ms,
         } => watch(&ctx, &absolute(&paths)?, &filters, upload, debounce_ms),
         Cmd::Status => status(&ctx),
+        Cmd::Prefix(_) => unreachable!("handled before the active prefix is resolved"),
     }
+}
+
+// ============================================================================
+// prefixes
+// ============================================================================
+
+/// A prefix name is one path segment of a conservative character set.
+fn valid_prefix_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn prefixes_dir(data_root: &Path) -> PathBuf {
+    data_root.join("prefixes")
+}
+
+/// Resolve the active prefix's directory, creating `default` on demand but refusing an unknown
+/// named prefix (so a typo doesn't silently start a new, empty backup).
+fn resolve_prefix_root(data_root: &Path, name: &str) -> AnyResult<PathBuf> {
+    if !valid_prefix_name(name) {
+        return Err(format!("invalid prefix name {name:?}").into());
+    }
+    let dir = prefixes_dir(data_root).join(name);
+    if !dir.exists() {
+        if name == "default" {
+            create_prefix(data_root, name, &[], &[])?;
+        } else {
+            return Err(format!(
+                "unknown prefix {name:?} — create it with `bzclient prefix add {name}`"
+            )
+            .into());
+        }
+    }
+    Ok(dir)
+}
+
+/// Create a prefix directory with its keys/ subdir and a `prefix.json`.
+fn create_prefix(
+    data_root: &Path,
+    name: &str,
+    sources: &[PathBuf],
+    excludes: &[String],
+) -> AnyResult<PathBuf> {
+    if !valid_prefix_name(name) {
+        return Err(format!("invalid prefix name {name:?}").into());
+    }
+    let dir = prefixes_dir(data_root).join(name);
+    if dir.exists() {
+        return Err(format!("prefix {name:?} already exists").into());
+    }
+    std::fs::create_dir_all(dir.join("keys"))?;
+    let meta = PrefixMeta {
+        name: name.to_string(),
+        created: chrono::Utc::now().to_rfc3339(),
+        sources: sources.iter().map(|p| p.display().to_string()).collect(),
+        excludes: excludes.to_vec(),
+    };
+    std::fs::write(dir.join("prefix.json"), serde_json::to_vec_pretty(&meta)?)?;
+    Ok(dir)
+}
+
+fn list_prefix_names(data_root: &Path) -> AnyResult<Vec<String>> {
+    let dir = prefixes_dir(data_root);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            if let Some(n) = entry.file_name().to_str() {
+                names.push(n.to_string());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn prefix_cmd(data_root: &Path, active: &str, sub: &PrefixCmd) -> AnyResult<()> {
+    match sub {
+        PrefixCmd::Add {
+            name,
+            sources,
+            excludes,
+        } => {
+            create_prefix(data_root, name, sources, excludes)?;
+            println!("created prefix {name:?}");
+            Ok(())
+        }
+        PrefixCmd::List => {
+            let names = list_prefix_names(data_root)?;
+            if names.is_empty() {
+                println!("no prefixes yet — create one with `bzclient prefix add <name>`");
+                return Ok(());
+            }
+            for n in names {
+                let dir = prefixes_dir(data_root).join(&n);
+                let registered = dir.join("live-identity.json").exists();
+                let mark = if n == active { "*" } else { " " };
+                println!(
+                    "{mark} {n}  ({})",
+                    if registered {
+                        "registered"
+                    } else {
+                        "not registered"
+                    }
+                );
+            }
+            Ok(())
+        }
+        PrefixCmd::Show { name } => {
+            let name = name.as_deref().unwrap_or(active);
+            let dir = prefixes_dir(data_root).join(name);
+            if !dir.exists() {
+                return Err(format!("unknown prefix {name:?}").into());
+            }
+            let meta: PrefixMeta = match std::fs::read(dir.join("prefix.json")) {
+                Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+                Err(_) => PrefixMeta::default(),
+            };
+            println!("prefix: {name}");
+            if !meta.created.is_empty() {
+                println!("created: {}", meta.created);
+            }
+            match std::fs::read(dir.join("live-identity.json")) {
+                Ok(b) => {
+                    let id: LiveIdentity = serde_json::from_slice(&b)?;
+                    println!(
+                        "identity: account={} cluster={} hguid={}",
+                        id.account_id, id.cluster_num, id.hguid
+                    );
+                }
+                Err(_) => println!("identity: not registered"),
+            }
+            if !meta.sources.is_empty() {
+                println!("sources: {}", meta.sources.join(", "));
+            }
+            if !meta.excludes.is_empty() {
+                println!("excludes: {}", meta.excludes.join(", "));
+            }
+            if dir.join("index.sqlite").exists() {
+                let c = Index::open(&dir.join("index.sqlite"))?.counts()?;
+                println!(
+                    "index: {} files — {} uploaded, {} pending, {} rejected",
+                    c.total, c.uploaded, c.pending, c.rejected
+                );
+            }
+            println!("state: {}", dir.display());
+            Ok(())
+        }
+        PrefixCmd::Remove { name } => {
+            let dir = prefixes_dir(data_root).join(name);
+            if !valid_prefix_name(name) || !dir.exists() {
+                return Err(format!("unknown prefix {name:?}").into());
+            }
+            std::fs::remove_dir_all(&dir)?;
+            println!("removed prefix {name:?}");
+            Ok(())
+        }
+    }
+}
+
+/// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
+/// `prefixes/default/`, once. Returns whether anything was moved.
+fn migrate_flat_layout(data_root: &Path) -> std::io::Result<bool> {
+    let prefixes = prefixes_dir(data_root);
+    if prefixes.exists() {
+        return Ok(false); // already on the prefix layout (or nothing to do)
+    }
+    let keys = data_root.join("keys");
+    let flat_files = [
+        "live-identity.json",
+        "index.sqlite",
+        "index.sqlite-wal",
+        "index.sqlite-shm",
+        "prefix.json",
+    ];
+    let has_flat = keys.exists() || flat_files.iter().any(|f| data_root.join(f).exists());
+    if !has_flat {
+        return Ok(false);
+    }
+    let dst = prefixes.join("default");
+    std::fs::create_dir_all(&dst)?;
+    for f in flat_files {
+        let src = data_root.join(f);
+        if src.exists() {
+            std::fs::rename(&src, dst.join(f))?;
+        }
+    }
+    if keys.exists() {
+        std::fs::rename(&keys, dst.join("keys"))?;
+    }
+    Ok(true)
 }
 
 fn absolute(paths: &[PathBuf]) -> AnyResult<Vec<PathBuf>> {
@@ -301,7 +569,8 @@ fn signin(
         id.license.as_deref().unwrap_or("-")
     );
     println!(
-        "state in {} (keep keys/pek_private.der safe: it unlocks restores)",
+        "prefix {:?}: state in {} (keep keys/pek_private.der safe: it unlocks restores)",
+        ctx.prefix,
         ctx.root.display()
     );
     Ok(())
@@ -518,6 +787,6 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
     for (p, why) in ix.rejected(10)? {
         println!("  rejected: {p} — {why}");
     }
-    println!("state: {}", ctx.root.display());
+    println!("prefix: {} (state: {})", ctx.prefix, ctx.root.display());
     Ok(())
 }

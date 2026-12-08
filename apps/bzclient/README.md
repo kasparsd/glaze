@@ -17,7 +17,7 @@ cargo build --release -p bzclient --target x86_64-pc-windows-gnu
 ## Commands
 
 ```
-bzclient [--data <dir>] [--threads <n>] <command>
+bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
 
   signin   register a host / refresh a session (--env production)
   scan     walk paths, update the dirty-gate index, queue changed files
@@ -25,11 +25,34 @@ bzclient [--data <dir>] [--threads <n>] <command>
   watch    event-driven backup: native watcher drives incremental uploads
   push     upload specific files
   status   index summary (tracked, pending, uploaded, rejected)
+  prefix   manage backup prefixes: add | list | show | remove
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
 defaults to cores − 1. Upload verbs take `--dry-run`, `--max-batch-bytes` and
 `--max-failures`.
+
+## Prefixes (multiple backups, one destination)
+
+A **prefix** is an isolated backup — its own identity (hguid), client-held key,
+and SQLite index — living under `--data/prefixes/<name>/`. Many prefixes can
+target the same destination; on the server each is namespaced by its hguid, so
+they can't read or correlate each other. This supports both one install driving
+several backups and many installs each with one.
+
+```
+bzclient prefix add photos --source ~/Photos      # create an isolated backup
+bzclient --prefix photos signin --email you@...    # register it
+bzclient --prefix photos backup ~/Photos           # back it up
+bzclient prefix list                               # '*' marks the active prefix
+bzclient --prefix photos status
+```
+
+`--prefix` (or `BZCLIENT_PREFIX`) selects the active prefix; it defaults to
+`default`, which is created on demand, so single-backup use needs no prefix
+flags at all. A named prefix must be created with `prefix add` first (a typo
+won't silently start a new empty backup). An older flat `--data` layout is
+migrated into `prefixes/default/` automatically on first run.
 
 ## Notes
 

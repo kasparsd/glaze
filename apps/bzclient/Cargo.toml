@@ -17,6 +17,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 rayon = "1"
 rsa = "0.9"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rpassword = "7"
 dirs = "5"

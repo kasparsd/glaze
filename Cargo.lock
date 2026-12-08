@@ -216,6 +216,7 @@ dependencies = [
  "rayon",
  "rpassword",
  "rsa",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
