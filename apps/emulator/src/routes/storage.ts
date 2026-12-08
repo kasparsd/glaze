@@ -8,15 +8,29 @@ import { principal } from '../lib/auth.ts';
 
 const r: Router = Router();
 
-// POST /api/filecheck — "is this file already stored?" (dedup / skip)
+// POST /api/filecheck — backup-state health check, NOT upload dedup (docs/protocol/spec.md §5).
+// The real client sends values from its local stats file (numbytesbzcf, numbytesorig, …) and the
+// server answers with file_check_is_clean / failure_reason plus optional bzcomb_shrunk and
+// remove_from_all_bzdone lines that drive the client's self-heal. Only those attribute and line
+// names are known (from the client binary); the exact request fields and line layout are not.
+// The emulator models one check: the client reports fewer catalog bytes than the server holds
+// for the host. A content SHA-1 in the request is ignored, so nobody can use this as a dedup probe.
 r.post('/api/filecheck', async (req: Request, res: Response) => {
   if (!(await principal(req))) return res.status(401).json({ result: 'fail' });
   const b = (req.body ?? {}) as Record<string, string>;
-  const sha1 = b.sha1 || b.fileSHA1;
-  const clean = sha1 ? store.hasFileSha1(sha1) : false;
+  const hostGuid = (req.get('x-bz-host') || b.hguid || b.hostGuid) as string | undefined;
+  if (!hostGuid) return res.status(400).json({ result: 'fail', reason: 'missing hguid' });
+  const serverBytes = store.combBytesForHost(hostGuid);
+  const reported = b.numbytesbzcf ?? b.numBytesBzcf;
+  const clientBytes = reported === undefined || reported === '' ? null : Number(reported);
+  const shrunk = clientBytes !== null && Number.isFinite(clientBytes) && clientBytes < serverBytes;
+  const lines = shrunk
+    ? `\n  <bzcomb_shrunk ca_numbytes_bzcomb="${serverBytes}" client_numbytes_bzcomb="${clientBytes}" />`
+    : '';
   res.type('application/xml').send(
     `<?xml version="1.0" encoding="UTF-8"?>
-<filecheck file_check_is_clean="${clean ? 'TRUE' : 'FALSE'}" failure_reason="" />`
+<filecheck file_check_is_clean="${shrunk ? 'FALSE' : 'TRUE'}" failure_reason="${shrunk ? 'bzcomb_shrunk' : ''}">${lines}
+</filecheck>`
   );
 });
 
@@ -54,8 +68,8 @@ async function ingestBzcomb(req: Request, res: Response, chosenVault: boolean): 
       info = { parseError: String((e as Error).message) };
     }
     const bodySha1 = bzffSha1(entry.bzff);
-    // The plaintext content SHA-1 is carried in the fguid (chars 41..80),
-    // which is also the key `filecheck` dedups on. Index by that.
+    // The emulator's stand-in fguid carries the plaintext content SHA-1 (chars 41..80).
+    // Index by that so restores and inventory can find it.
     const contentSha1 = entry.fguid.substring(41, 81);
     store.storeBzff(entry.fguid, entry.bzff, {
       hostGuid, sha1: contentSha1, bodySha1, size: entry.bzff.length,

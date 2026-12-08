@@ -116,7 +116,7 @@ fn is_lower_hex(s: &str) -> bool {
 
 /// The real 83-char fguid (CONFIRMED layout):
 ///   `4_h<24hex hguid>_f<16hex fileid>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`
-/// The batch header uses fileid 0. It carries NO content SHA-1; dedup is a separate call.
+/// The batch header uses fileid 0. It carries NO content SHA-1; dedup is client-side (`filecheck` is a state check, spec §5).
 pub fn fguid(hguid: &str, file_id: u64, cvt: &str, date: DateTime<Utc>) -> Result<String> {
     if hguid.len() != 24 || !is_lower_hex(hguid) {
         return Err(BzError::Format("hguid must be 24 lowercase hex".into()));

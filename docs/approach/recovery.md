@@ -205,3 +205,15 @@ the token's host; a token never reaches another host's blobs.
 - Passphrase-derived keys (Argon2id). The random recovery key is stronger and needs no KDF
   tuning. A passphrase option can wrap the same envelope later.
 - Path remapping on recovery (`--map old=new`); restore takes the original path for now.
+- **Rolled-back index detection (planned).** If the index is restored from a Time Machine
+  snapshot or a disk clone, its catalog revision is older than the one already published.
+  Publishing from it would drop every file uploaded since the snapshot.
+  - **Planned rule:** before publishing, compare the local revision with the published
+    `meta`. If the server is ahead, refuse to publish, raise a health condition, and offer
+    `recover`.
+  - **Pruning:** once index retention lands ([#1](https://github.com/kasparsd/glaze/issues/1)),
+    a deliberate prune also shrinks the catalog. The prune must advance the revision, so
+    the check compares revisions, never file counts.
+  - **Precedent:** Backblaze's client handles the same case with Safety Freeze. It freezes
+    a backup when its append-only log shrinks
+    ([spec §4](../protocol/spec.md#server-side-consumers-of-the-catalog-reported)).

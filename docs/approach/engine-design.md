@@ -50,4 +50,136 @@ destination or lifecycle. Evidence, mapping and the proposed index and catalog c
 ## Restore
 
 Restore re-downloads, unseals the per-file key, decrypts and verifies against the
-stored SHA-1 before writing.
+stored SHA-1 before writing. Decryption happens on the user's machine. That is the
+privacy gain over Backblaze's web, ZIP and USB restores, which by design need the
+private key on Backblaze's servers ([author](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzp27m7/)).
+
+## Lessons from the official client
+
+Brian Wilson (`u/brianwski`) wrote most of the Backblaze client, starting in 2007.
+He explained its design on r/backblaze until 2026. His knowledge stops around 2023,
+when he retired, so treat these as *reported*, not observed. Wire-level constraints
+are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-reported).
+
+**What the stock client does, and why it costs so much:**
+
+- **Hourly log replay.** `bz_done` is an append-only log and also the local
+  database. Once an hour the client rebuilds an in-RAM set of
+  (8-byte fileId, mtime) pairs by replaying the whole history. That set takes about
+  16 MB per million files. A 25 GB history means 25 GB read every hour
+  ([source](https://www.reddit.com/r/backblaze/comments/1hbatqq/_/m1i33o7/)).
+  The SQLite dirty gate above replaces this.
+- **State that only grows.** RAM use and disk I/O rise with history. A fresh
+  backup without Inherit is the only way to shrink `bzdata`
+  ([source](https://www.reddit.com/r/backblaze/comments/1kuh3f1/_/mu2izto/)).
+  Glaze's index should compact deleted and superseded rows, so no user has to
+  "repush to fix it".
+- **Dedupe table in RAM.** The main process keeps every SHA-1 it has ever sent in a
+  RAM hash table, about 1.5 GB on big backups
+  ([source](https://www.reddit.com/r/backblaze/comments/sy7jft/_/hy2nnqi/)).
+  Keep dedupe lookups in the indexed store.
+- **One large file at a time.** Files over 100 MB are split into 10 MB chunks sent
+  in parallel. The next large file waits until the last chunk of the current one
+  finishes, so bandwidth "sawtooths" at the end of every file. The author's
+  unshipped fix was to prepare the next file early and overlap two or three large
+  files. He expected that to roughly double throughput
+  ([source](https://www.reddit.com/r/backblaze/comments/rclm1l/_/hny7cpq/),
+  [source](https://www.reddit.com/r/backblaze/comments/opeahi/_/h695gy8/)).
+  The bounded sealing channel should keep chunks of more than one file in flight.
+- **Workers are processes.** Each worker is a renamed copy of the executable
+  (`bztrans_thread07`), about 30 MB each. They hand data over through shared memory
+  and coordinate through polled files
+  ([source](https://www.reddit.com/r/backblaze/comments/nqhccc/_/h0efl25/)).
+  Glaze uses threads in one process.
+
+- **No idea of a rename.** Renaming a folder of 100,000 files looks like 100,000
+  new files. Each is read in full, then deduped at the last moment by SHA-1, so no
+  bandwidth is spent but every byte is read
+  ([source](https://www.reddit.com/r/backblaze/comments/o9imsw/_/h3oo9oo/)).
+  The watcher sees renames as events. Glaze can carry the index row across instead
+  of re-hashing, as long as the stat matches.
+- **One reading thread.** File contents are read in one main thread, and only
+  `bzfilelist` is deliberately throttled. If a full listing hasn't finished in a few
+  days, it removes its own throttle
+  ([source](https://www.reddit.com/r/backblaze/comments/w5reim/_/ihbd1le/)).
+
+**What to keep:**
+
+- **Files that change during upload.** Hash every 10 MB chunk before uploading,
+  then re-hash each chunk just before sending it. If any chunk changed, drop the
+  partial upload and treat the file as volatile next time: snapshot it, then send
+  the snapshot. Otherwise a restore can return a file mixed from several moments
+  (Outlook `.pst` is the classic case)
+  ([source](https://www.reddit.com/r/backblaze/comments/ofl3el/_/h8jdp7s/)).
+- **Smallest files first.** Each small file costs an HTTPS round trip and a disk
+  seek on the server. Sending them first gets the most files protected soonest,
+  and throughput climbs as the files get larger.
+- **Many parallel connections.** The server's vault acknowledges only after all
+  20 shards are written, so one connection tops out around 10 Mbit/s. Uploads
+  scale by parallelism, not by connection speed
+  ([source](https://www.reddit.com/r/backblaze/comments/sbl40u/_/hu1hfoc/)).
+  On slow links, keep each connection at roughly 500 kbit/s or more so uploads
+  don't time out ([source](https://www.reddit.com/r/backblaze/comments/18fjjhj/_/kcxga92/)).
+- **Scan gently.** `bzfilelist` sleeps every few thousand files, because reading
+  file contents, not listing them, takes ~99% of the I/O
+  ([source](https://www.reddit.com/r/backblaze/comments/w5reim/_/ihcnn8y/)).
+  The watcher already removes most rescans. Reconcile passes should still yield.
+- **Pause cleanly.** State should be durable within a second of Pause, and a killed
+  process must recover. In the stock client, recovering after a kill costs more
+  RAM and time than pausing does
+  ([source](https://www.reddit.com/r/backblaze/comments/16iokyb/_/k0mzwy4/)).
+
+- **Portable by default.** The author kept settings in files rather than the
+  Windows registry, and avoided resource forks and other platform-only features, so
+  one code path runs everywhere. That is also why hard links get no special handling
+  ([source](https://www.reddit.com/r/backblaze/comments/nqhccc/_/h0ftc6f/)).
+- **A background service that runs without a signed-in user.** `bzserv` runs as
+  SYSTEM or root and reads config files the GUI writes. The author says backups run
+  best with nobody signed in, because no app is holding files open
+  ([source](https://www.reddit.com/r/backblaze/comments/p8srvj/_/h9t582g/),
+  [source](https://www.reddit.com/r/backblaze/comments/njkxdh/_/gz8dqnt/)).
+  That matches the daemon plus app split.
+- **Exclusions in two tiers.** The *mandatory* rules cover what the OS can rebuild.
+  The *editable* rules are defaults the user owns. Deleting either file restores it
+  from the client's built-in copy
+  ([source](https://www.reddit.com/r/backblaze/comments/1lyh3tf/_/n2uupfl/),
+  [source](https://www.reddit.com/r/backblaze/comments/qqafqs/_/hz6g1rs/)).
+  `excludes.rs` mirrors these rules. Keep the split visible, so a user can tell
+  "Glaze refuses" apart from "Glaze suggests".
+
+**Ideas the author had that Glaze can build:**
+
+- **Silent-corruption check.** Re-hash files the backup already holds and compare
+  with the stored SHA-1. A mismatch with an unchanged mtime means bit rot, or an
+  edit that kept the timestamp. Either way it is actionable: back up the new
+  content, or restore the old
+  ([source](https://www.reddit.com/r/backblaze/comments/1imvg0p/_/mc84m8y/)).
+  `bzclient verify --check-sha1` already does the comparison. Scheduling it and
+  telling the two cases apart is the missing part.
+- **Locked files without VSS.** Backblaze never used Volume Shadow Copy because
+  of its complexity, its performance cost, and the risk that Microsoft drops it.
+  The author preferred other ways to read locked files
+  ([source](https://www.reddit.com/r/backblaze/comments/ppjrpu/_/hd5y1ha/)).
+  APFS snapshots are the macOS equivalent, and the same question is open there.
+
+**Policies of the stock client that Glaze doesn't have to copy:**
+
+- **Symlinks and reparse points are never followed or stored.** The rule started
+  as a business decision against network mounts. It now also guards against
+  junction loops and library-hijack exploits. The author admits that not even
+  recording the link itself was never thought through
+  ([source](https://www.reddit.com/r/backblaze/comments/oaihpo/_/h3ss7cz/),
+  [source](https://www.reddit.com/r/backblaze/comments/1br6pvo/_/n39gjxg/)).
+  Glaze can record a link as a link without following it. Today the scan skips
+  links (`walkdir` with `follow_links(false)`), the same as the official client.
+  Recording them is an open decision.
+- **Change detection before sending.** Glaze re-checks each file's stat before every
+  read. The official client goes further and compares each chunk's SHA-1 with the
+  hash taken at planning. Adopting that is part of resumable uploads
+  ([#2](https://github.com/kasparsd/glaze/issues/2)), which needs saved chunk hashes
+  anyway.
+- **No Linux client.** That was a pricing decision (Linux users store more than
+  the ~1.3–1.5 TB break-even). The Linux build itself works and runs in the
+  datacenter ([source](https://www.reddit.com/r/backblaze/comments/jsrqoz/_/gc1peyh/)).
+  That pricing reason doesn't apply to a Glaze server. It still applies when the
+  destination is a Backblaze account.

@@ -97,9 +97,12 @@ public final class DatacenterClient {
 
     // MARK: B2 storage tier
 
-    /// POST /api/filecheck — dedup probe. Returns true if the DC already has it.
-    public func fileCheckClean(sha1: String) async throws -> Bool {
-        let (_, data) = try await post(endpoints.b2BaseURL, "api/filecheck", json: ["sha1": sha1])
+    /// POST /api/filecheck — backup-state health check, not upload dedup (docs/protocol/spec.md §5).
+    /// Reports the client's catalog size; returns true when the server calls the state clean.
+    /// Never use a clean answer to skip uploading a file.
+    public func fileCheckStateIsClean(numBytesBzcf: Int) async throws -> Bool {
+        let (_, data) = try await post(endpoints.b2BaseURL, "api/filecheck",
+            json: ["hguid": identity?.hostGuid ?? "", "numbytesbzcf": String(numBytesBzcf)])
         return (String(data: data, encoding: .utf8) ?? "").contains("file_check_is_clean=\"TRUE\"")
     }
 

@@ -50,7 +50,7 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 
 | Endpoint / step | Status |
 |---|---|
-| `filecheck` (server-side dedup gate) | **CAPTURED** |
+| `filecheck` (backup-state health check and self-heal; not dedup, see [spec §5](spec.md#5-control-plane-summary)) | **CAPTURED** |
 | `upload_batch_of_files` (pod upload) | **LIVE** through pod acknowledgement |
 | `bz_comb_inventory` (catalog list) | **LIVE** |
 | `upload_bzcomb` / `upload_backup_state_extras` / `ul_backup_state_extras` | **CAPTURED** |

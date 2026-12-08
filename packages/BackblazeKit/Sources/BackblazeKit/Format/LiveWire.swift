@@ -47,7 +47,7 @@ public enum LiveWire {
     /// The real 83-char fguid (CONFIRMED layout):
     ///   4_h<24hex hguid>_f<16hex fileid>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>
     /// The batch header uses fileid 0. It carries NO content SHA-1 (unlike the emulator's
-    /// stand-in `Bzcomb.makeFguid`); dedup is a separate `filecheck` call.
+    /// stand-in `Bzcomb.makeFguid`); there is no server-side dedup call (`filecheck` is a state check, spec §5).
     public static func fguid(hguid: String, fileId: UInt64 = 0, cvt: String, date: Date = Date()) throws -> String {
         guard hguid.count == 24, hguid.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else {
             throw BZError.format("hguid must be 24 lowercase hex")

@@ -43,6 +43,7 @@ the Backblaze app, repeat with a richer tree in `~/glaze-verify` and record a ro
 | Names | non-ASCII (`Ģimene ģ.txt`, emoji), spaces, very long name | names restore unchanged |
 | Changed file | edit a file, run backup, wait a cycle | the newest version restores; the dashboard shows both versions if it offers history |
 | Deleted file | delete one, run backup, wait a cycle | it is still restorable inside Backblaze's retention window |
+| Version ageing | after the 30-day recheck, look at the history of the "Changed file" case | record whether the older version is gone or still listed. Glaze uploads each version under fresh fileIds, and Backblaze is reported to age versions out by fileId ([spec §4](../protocol/spec.md#server-side-consumers-of-the-catalog-reported)). Neither result fails the check; it settles how index retention handles this destination |
 | Later pass | add files a day later | they appear without re-uploading old ones |
 | Other Mac's view | look at the family Mac's existing computer in the dashboard | untouched; nothing removed |
 

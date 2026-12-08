@@ -8,6 +8,7 @@ import { EMULATOR } from './client.ts';
 let TOKEN = 'bz_v5_' + C.randomBytes(16).toString('hex'); // replaced by a CA-minted token in bootstrap
 let AUTH: Record<string, string> = { 'x-bz-auth': TOKEN };
 const HOST_HEX40 = C.sha1Hex(Buffer.from('recon-test-mac')); // 40-hex host id for fguid composition
+let HOST_GUID = '';
 
 // Bootstrap: register on the CA control tier to get a token the B2 tier will accept
 // (the B2 tier introspects tokens against CA — the two tiers share no disk, as in prod).
@@ -20,18 +21,20 @@ async function bootstrap(): Promise<void> {
   if (!j.bz_v5_auth_token) throw new Error('CA did not mint a token: ' + JSON.stringify(j));
   TOKEN = j.bz_v5_auth_token;
   AUTH = { 'x-bz-auth': TOKEN };
+  HOST_GUID = j.hostGuid ?? '';
   console.log('CA bootstrap: token minted + host registered (hostGuid=' + j.hostGuid + ')');
 }
 
 function hr(n: number) { return n >= 1 << 20 ? (n / (1 << 20)).toFixed(2) + ' MiB' : n + ' B'; }
 
-async function filecheck(sha1: string): Promise<boolean> {
+// filecheck is a backup-state health check, not dedup (docs/protocol/spec.md §5): the client
+// reports its catalog size and the server says whether the state is clean.
+async function filecheck(numbytesbzcf: number): Promise<string> {
   const r = await fetch(`${EMULATOR.b2BaseURL}/api/filecheck`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...AUTH },
-    body: JSON.stringify({ sha1 }),
+    body: JSON.stringify({ hguid: HOST_GUID, numbytesbzcf: String(numbytesbzcf) }),
   });
-  const xml = await r.text();
-  return /file_check_is_clean="TRUE"/.test(xml);
+  return r.text();
 }
 
 async function getUploadUrl(): Promise<{ uploadUrl: string; vault: string }> {
@@ -82,9 +85,6 @@ async function main() {
       `→ bzff=${hr(bzff.length)} fguid=${fguid.slice(0, 10)}…${fguid.slice(-6)}`);
   }
 
-  console.log('\n-- step 1: filecheck (dedup) BEFORE upload --');
-  for (let i = 0; i < sha1s.length; i++) console.log(`  chunk ${i}: clean(already-stored)=${await filecheck(sha1s[i]!)}`);
-
   console.log('\n-- step 2: get upload URL + build bzcomb batch --');
   const { uploadUrl, vault } = await getUploadUrl();
   const bzcomb = F.encodeBzcomb(entries);
@@ -96,10 +96,12 @@ async function main() {
   console.log(`  server: result=${res.result} vault=${res.vault} numStored=${res.numStored}`);
   for (const s of res.stored) console.log(`    stored fguid=${String(s.fguid).slice(0, 10)}… bytes=${hr(s.bytes)} origSize=${hr(s.origSize)} encrypted=${s.encrypted}`);
 
-  console.log('\n-- step 4: filecheck AFTER upload (dedup should now hit) --');
-  for (let i = 0; i < sha1s.length; i++) console.log(`  chunk ${i}: clean(already-stored)=${await filecheck(sha1s[i]!)}`);
+  const storedBytes = entries.reduce((n, e) => n + e.bzff.length, 0);
+  console.log('\n-- step 4: filecheck state check (client reports its catalog size) --');
+  console.log(`  matching size  → ${(await filecheck(storedBytes)).match(/file_check_is_clean="\w+"/)?.[0]}`);
+  console.log(`  shrunk catalog → ${(await filecheck(0)).match(/failure_reason="\w*"/)?.[0]}`);
 
-  console.log('\n-- step 5: re-upload identical batch (dedup path) --');
+  console.log('\n-- step 5: re-upload identical batch --');
   const res2 = await uploadBzcomb(bzcomb);
   console.log(`  server: result=${res2.result} numStored=${res2.numStored} (re-ingest is idempotent by fguid)`);
 
@@ -111,6 +113,6 @@ async function main() {
   console.log(`  decoded origSize=${hr(dec.origSize)} → decrypted ${hr(plain.length)} ` +
     `sha1=${C.sha1Hex(plain).slice(0, 12)}… matches=${C.sha1Hex(plain) === sha1s[0]}`);
 
-  console.log('\n✓ chunks encrypted, batched, uploaded, stored, and de-duplicated end-to-end.');
+  console.log('\n✓ chunks encrypted, batched, uploaded, and stored end-to-end; filecheck state check answered.');
 }
 main().catch((e) => { console.error('FAILED:', e); process.exit(1); });

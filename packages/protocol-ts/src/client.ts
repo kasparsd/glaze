@@ -66,9 +66,16 @@ export class DatacenterClient {
 
   // ---- B2 storage tier ----
 
-  async fileCheckClean(sha1: string): Promise<boolean> {
-    const { text } = await this.postJSON(this.endpoints.b2BaseURL, 'api/filecheck', { sha1 });
-    return text.includes('file_check_is_clean="TRUE"');
+  /**
+   * POST /api/filecheck — backup-state health check, not upload dedup (docs/protocol/spec.md §5).
+   * Reports the client's catalog size; the reply says whether the state is clean and may carry
+   * self-heal lines. Never use a "clean" answer to skip uploading a file.
+   */
+  async fileCheck(state: { numBytesBzcf?: number } = {}): Promise<FileCheckResult> {
+    const body: Record<string, string> = { hguid: this.identity?.hostGuid ?? '' };
+    if (state.numBytesBzcf !== undefined) body.numbytesbzcf = String(state.numBytesBzcf);
+    const { text } = await this.postJSON(this.endpoints.b2BaseURL, 'api/filecheck', body);
+    return parseFileCheck(text);
   }
 
   async uploadToVault(bzcomb: Buffer): Promise<{ result: string; numStored: number }> {
@@ -95,4 +102,23 @@ export class DatacenterClient {
     if (res.status !== 200) throw new Error(`myrestore_download HTTP ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
   }
+}
+
+/** Parsed `filecheck` reply. The client binary matches these names by substring. */
+export interface FileCheckResult {
+  clean: boolean;
+  failureReason: string;
+  bzcombShrunk: boolean;
+  /** Raw `remove_from_all_bzdone` lines: self-heal instructions naming short fileIds. */
+  removeFromAllBzdone: string[];
+}
+
+export function parseFileCheck(text: string): FileCheckResult {
+  const reason = /failure_reason="([^"]*)"/.exec(text)?.[1] ?? '';
+  return {
+    clean: text.includes('file_check_is_clean="TRUE"'),
+    failureReason: reason,
+    bzcombShrunk: text.includes('bzcomb_shrunk'),
+    removeFromAllBzdone: text.split('\n').filter(l => l.includes('remove_from_all_bzdone')).map(l => l.trim())
+  };
 }

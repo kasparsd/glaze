@@ -134,6 +134,54 @@ falls back to the absolute path when the file no longer exists.
 - Errors are bzclient's own stderr text, shown in the window.
 - Folders restore one file at a time: `restore` takes one file.
 
+## Decision: one app for backup and restore
+
+**Decided 2026-12-08.** Glaze ships one app. Restore stays in Glaze.app and runs on the same
+`bzclient`/`bzengine`. There is no separate restore or downloader app.
+
+**Why Backblaze ships two.** Backblaze never says why. Since 9.0.0.742 it has shipped a
+standalone `BackblazeRestore.app` beside the backup client
+([client-revisions.md](../protocol/client-revisions.md)). It replaced the older Downloader,
+which only fetched restores created on the website over `bzftp`
+([capture-log.md](../protocol/capture-log.md) §8c, §8h). From the recovered binaries,
+the likely reasons are these:
+
+| Reason | Evidence | Relevance to Glaze |
+|---|---|---|
+| Restore covers the whole account, backup one computer | The Restore app calls `api2/list_b1_computers`, so you can pick any computer; the backup client is tied to one `hguid` | **Yes**: restoring onto a new or borrowed Mac is the main case |
+| Installing the backup client registers a computer and starts uploading | The installer calls `api2/at_install_time_add_host`; "inherit backup state" is a separate step (§8e) | **Yes**: getting files back must not turn the Mac into a backup computer |
+| Different permissions | Backup is an installer, a root daemon (`bzserv`) and Full Disk Access; Restore is a user app in a DMG | Partly: one app bundle can provide a restore-only path |
+| Different sign-in | Restore needs a `secure.backblaze.com` web session (SSO, `JSESSIONID`, Cloudflare); the client token isn't accepted (§8h) | Backblaze only, and we can't drive it (below) |
+| Different codebase and release schedule | Swift/TCA over a C++ layer shared with Windows, separate from the old `bzdesk` client | No: Glaze has one engine ([one-engine.md](one-engine.md)) |
+
+**What we take from it.** The split solves two real problems: restoring without becoming a
+backup computer, and restoring without installing the backup machinery. Glaze solves both
+inside the one app. Two apps would mean a second UI and a second mock to keep in step with
+the engine, and users would have to know which app to open.
+
+Planned:
+
+- **Restore from another computer.** The setup window gets a "Restore from another
+  computer" path: sign in, pick one of the account's backups, enter the recovery key, then
+  browse it in Restore Files. It doesn't add a computer to the account, start the daemon
+  or ask for Full Disk Access. The recovered backup stays read-only on this Mac until the
+  user chooses to continue it (`takeover`). The engine part exists:
+  `recover` rebuilds the index on a fresh machine, verified end to end against a glaze server
+  ([recovery.md](recovery.md)). The app flow and the read-only guarantee are new. The app runs
+  without being installed, so this path also works straight from the DMG.
+- **Download Backblaze restores.** Glaze can't create Backblaze restores: the create step
+  needs the web session described above, which is behind a Cloudflare challenge from scripts (§8g, §8h).
+  It can list restores already created on the website (`restoreinfo`) and download each
+  signed `b2_url` ZIP with the client token. This was tested against production for an
+  official-client upload (§8b, §8d). Restore Files would show these under "Prepared restores",
+  with a link to create a restore on the Backblaze website. That replaces the old Downloader
+  without claiming that Backblaze can restore Glaze uploads, which is still unverified.
+
+**What would justify a second app.** Restore would need privileges the main app must not have,
+or a platform (iOS, the Mac App Store sandbox) would have to forbid the backup daemon in the same
+bundle. Even then it would be a separate target sharing `bzengine` and the same views, not a
+separate codebase.
+
 ## Honesty rule for mixed setups
 
 Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and the Backblaze setup finish says "Glaze is uploading in the background" with an info glyph. A Glaze backup that has never completed is "First backup in progress", never green.

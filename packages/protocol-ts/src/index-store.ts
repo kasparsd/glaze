@@ -61,6 +61,12 @@ export class IndexStore {
   setUploaded(path: string): void {
     this.db.prepare("UPDATE files SET state='uploaded',updated_at=? WHERE path=?").run(Date.now(), path);
   }
+  /** An uploaded row with this content, if any (client-side dedup within this backup). */
+  uploadedBySha1(contentSha1: string): FileRow | null {
+    const row = this.db.prepare("SELECT path FROM files WHERE content_sha1=? AND state='uploaded' LIMIT 1")
+      .get(contentSha1) as { path: string } | undefined;
+    return row ? this.getFile(row.path) : null;
+  }
   remove(path: string): void { this.db.prepare('DELETE FROM files WHERE path=?').run(path); }
 
   pending(limit: number): FileRow[] {

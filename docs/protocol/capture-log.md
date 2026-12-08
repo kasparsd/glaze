@@ -138,8 +138,8 @@ backup pass gets fresh targets with a primary + fallback.
 | Endpoint | Purpose |
 |---|---|
 | `POST api000…/api/bz_comb_inventory` `{accountId,hguid}` | reconcile combs already stored (500 when `accountId` empty) |
-| `POST ca000…/api/host_testimony` (multipart) | host heartbeat / liveness attestation |
-| `POST ca000…/api/filecheck` (multipart) | server-side dedup check before upload |
+| `POST ca000…/api/host_testimony` (multipart) | progress report: feeds the dashboard's "Latest File Uploaded" and support's view of RAM and OS version; the client also writes `bzreports/bzhost_testimony_x.xml` and `_i.txt` (REPORTED, [source](https://www.reddit.com/r/backblaze/comments/pvt1n9/_/hed49ca/)) |
+| `POST ca000…/api/filecheck` (multipart) | backup-state health check; the reply can tell the client to self-heal its `bz_done` state. Not upload dedup ([spec §5](spec.md#5-control-plane-summary)) |
 | `POST ca000…/api/upload_backup_state_extras` (multipart, `bzdata=bzdataz.zip`) | ships client state blob |
 | `POST ca000…/api/upload_bzcomb` | alternate comb-upload path (control cluster) |
 
@@ -258,7 +258,7 @@ b2_create_session → b2_present_credentials ×2 (password, sms)
   → at_install_time_add_host (client hguid + escrowed RSA key → license)   [REGISTER]
   → sync_host_info (→ bz_upload_url, bz_auth_token, bz_cvt)                 [SESSION]
   → get_b1_upload_urls (→ rotating pod targets)
-  → filecheck (dedup) / bz_comb_inventory / host_testimony
+  → filecheck (state check / self-heal) / bz_comb_inventory / host_testimony
   → POST pod…/api/upload_batch_of_files  (bz_many_files_2 batch)  result=true  [STORE]
 ```
 
