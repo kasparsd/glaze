@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node (protocol-ts + emulator)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run verify:protocol
+      - run: npm run conformance
+      - name: Emulator smoke (all-in-one tier)
+        working-directory: apps/emulator
+        env:
+          BZ_TIER: all
+          PORT: "8080"
+          BZ_DATA_DIR: ${{ runner.temp }}/emulator-data
+        run: |
+          node src/server.ts &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/healthz && break
+            sleep 1
+          done
+          CA_URL=http://localhost:8080 npm run smoke
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release -p bzclient
+
+  rust-windows-cross:
+    name: Rust Windows cross-build (from Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: cargo build --release -p bzclient --target x86_64-pc-windows-gnu
+
+  swift:
+    name: Swift (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & test BackblazeKit
+        working-directory: packages/BackblazeKit
+        run: swift build && swift test
+      - name: Build Swift CLI
+        working-directory: apps/bzclient-swift
+        run: swift build
+      - name: iOS build check
+        working-directory: packages/BackblazeKit
+        run: |
+          xcodebuild build \
+            -scheme BackblazeKit \
+            -destination 'generic/platform=iOS' \
+            -skipPackagePluginValidation
