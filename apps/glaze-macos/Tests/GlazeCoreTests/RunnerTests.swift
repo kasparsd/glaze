@@ -1,0 +1,113 @@
+import XCTest
+@testable import GlazeCore
+
+final class RunnerTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("glaze-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    @discardableResult
+    func script(_ name: String, _ body: String, in d: URL? = nil) throws -> URL {
+        let url = (d ?? dir).appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    func testRunSuccessViaEnvOverride() async throws {
+        let fake = try script("bzclient", "echo '\(documentedJSON.replacingOccurrences(of: "\n", with: " "))'\necho \"args: $@ data: $BZCLIENT_DATA\" >&2")
+        let env = ["GLAZE_BZCLIENT": fake.path]
+        let runner = try XCTUnwrap(BZClientRunner.discover(environment: env))
+        XCTAssertEqual(runner.binary.path, fake.path)
+        let r = try await runner.run(["status", "--all", "--json"])
+        XCTAssertTrue(r.succeeded)
+        XCTAssertEqual(r.exitCode, 0)
+        XCTAssertEqual(try StatusReport.decode(Data(r.stdout.utf8)).backups.first?.pending, 45)
+        XCTAssertTrue(r.stderr.contains("args: status --all --json"))
+    }
+
+    func testRunFailureCapturesStderrAndExitCode() async throws {
+        let fake = try script("bzclient", "echo 'no such file' >&2\nexit 3")
+        let r = try await BZClientRunner(binary: fake).run(["restore", "/x", "--to", "/y"])
+        XCTAssertFalse(r.succeeded)
+        XCTAssertEqual(r.exitCode, 3)
+        XCTAssertEqual(r.failureMessage, "no such file")
+        XCTAssertEqual(CommandResult(stdout: "", stderr: " ", exitCode: 2).failureMessage, "bzclient exited with code 2")
+    }
+
+    func testDataDirectoryIsPassedToChild() async throws {
+        let fake = try script("bzclient", "echo \"$BZCLIENT_DATA\"")
+        let r = try await BZClientRunner(binary: fake, dataDirectory: URL(fileURLWithPath: "/tmp/glaze-data")).run(["x"])
+        XCTAssertEqual(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "/tmp/glaze-data")
+        XCTAssertEqual(BZClientRunner.defaultDataDirectory(environment: ["BZCLIENT_DATA": "/d"]).path, "/d")
+        XCTAssertTrue(BZClientRunner.defaultDataDirectory(environment: [:]).path.hasSuffix("/.bzclient"))
+    }
+
+    func testLocateOrder() throws {
+        let env = try script("env-bz", "true")
+        let res = try script("Resources/bzclient", "true")
+        let repo = dir.appendingPathComponent("repo")
+        let rel = try script("target/release/bzclient", "true", in: repo)
+        let dbg = try script("target/debug/bzclient", "true", in: repo)
+        let fallback = try script("fallback/bzclient", "true")
+        let deep = repo.appendingPathComponent("apps/glaze-macos/.build")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+
+        func locate(_ e: [String: String], resources: URL?, roots: [URL]) -> String? {
+            BZClientRunner.locate(environment: e, resourceURL: resources, searchRoots: roots,
+                                  fallbackPaths: [fallback.path])?.standardizedFileURL.path
+        }
+        let resDir = res.deletingLastPathComponent()
+        XCTAssertEqual(locate(["GLAZE_BZCLIENT": env.path], resources: resDir, roots: [deep]), env.standardizedFileURL.path)
+        XCTAssertEqual(locate([:], resources: resDir, roots: [deep]), res.standardizedFileURL.path)
+        XCTAssertEqual(locate([:], resources: nil, roots: [deep]), rel.standardizedFileURL.path)
+        try FileManager.default.removeItem(at: rel)
+        XCTAssertEqual(locate([:], resources: nil, roots: [deep]), dbg.standardizedFileURL.path)
+        try FileManager.default.removeItem(at: dbg)
+        XCTAssertEqual(locate([:], resources: nil, roots: [deep]), fallback.standardizedFileURL.path)
+        XCTAssertNil(BZClientRunner.locate(environment: ["GLAZE_BZCLIENT": "/nonexistent"], resourceURL: nil,
+                                           searchRoots: [], fallbackPaths: ["/nonexistent/bz"]))
+    }
+
+    @MainActor
+    func testStoreRefreshAndActions() async throws {
+        let log = dir.appendingPathComponent("calls.log")
+        let json = documentedJSON.replacingOccurrences(of: "\n", with: " ")
+        let fake = try script("bzclient", """
+        echo "$@" >> '\(log.path)'
+        case "$1" in
+          status) echo '\(json)' ;;
+          pause) echo 'nope' >&2; exit 1 ;;
+          *) exit 0 ;;
+        esac
+        """)
+        let store = StatusStore(runner: BZClientRunner(binary: fake), now: { Date(timeIntervalSince1970: 1765203900) })
+        await store.refresh()
+        XCTAssertEqual(store.overall, .backedUp(lastBackupAt: Date(timeIntervalSince1970: 1765203600)))
+        XCTAssertTrue(store.canAct)
+
+        await store.togglePause()
+        XCTAssertEqual(store.message, StatusStore.Message(text: "nope", isError: true))
+        await store.backUpNow()
+        XCTAssertEqual(store.message?.isError, false)
+        await store.restore(path: "/a b", to: "/c")
+        let calls = try String(contentsOf: log).split(separator: "\n").map(String.init)
+        XCTAssertTrue(calls.contains("backup --all"))
+        XCTAssertTrue(calls.contains("restore /a b --to /c"))
+    }
+
+    @MainActor
+    func testStoreReportsBrokenBinary() async throws {
+        let bad = try script("bzclient", "echo 'not json'")
+        let store = StatusStore(runner: BZClientRunner(binary: bad))
+        await store.refresh()
+        XCTAssertEqual(store.overall, .needsAttention("Unexpected output from bzclient"))
+        let none = StatusStore(runner: nil)
+        guard case .needsAttention = none.overall else { return XCTFail() }
+    }
+}

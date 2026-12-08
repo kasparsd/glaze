@@ -102,6 +102,9 @@ jobs:
       - name: Build & test BackblazeKit
         working-directory: packages/BackblazeKit
         run: swift build && swift test
+      - name: Build & test the macOS menu bar app
+        working-directory: apps/glaze-macos
+        run: swift build && swift test
       - name: iOS build check
         working-directory: packages/BackblazeKit
         run: |

@@ -1,0 +1,34 @@
+# Glaze for macOS
+
+A menu bar app that replaces the Backblaze app's UI for a non-technical user. It has **no backup
+logic**: it runs the Rust `bzclient` binary, renders the JSON from `bzclient status --all --json`,
+and sends commands (`backup --all`, `pause`/`resume`, `restore <path> --to <dest>`).
+
+Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../../docs/approach/macos-app.md).
+
+## Layout
+
+- `GlazeCore`: models, `BZClientRunner`, `StatusStore`, wording. No UI, unit tested.
+- `GlazeUI`: SwiftUI menu view and actions (open panels, logs, quit).
+- `Glaze`: the `MenuBarExtra` app (accessory app, no Dock icon).
+- `GlazeSnapshot`: renders the menu for fixture states to `snapshots/*.png`.
+
+## Build and run
+
+```sh
+swift build && swift test            # library + tests
+swift run Glaze                      # from source (finds ../../target/{release,debug}/bzclient)
+swift run GlazeSnapshot              # refresh snapshots/
+./scripts/build-app.sh               # build/Glaze.app (bundles bzclient, ad-hoc signed)
+```
+
+`bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then
+`target/release|debug/bzclient` above the working dir, then `/usr/local/bin/bzclient`.
+The data dir is `BZCLIENT_DATA` or `~/.bzclient`. Sign-in has no UI yet: the first-run hint shows
+`bzclient signin`.
+
+## Safety rule
+
+For a `backblaze` destination the app says "Running alongside Backblaze (verification pending)"
+and never suggests quitting or removing the Backblaze app. Whether Glaze uploads show up in
+Backblaze's restore tree is unverified; see the contract doc.
