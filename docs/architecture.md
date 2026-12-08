@@ -27,20 +27,24 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 
 | Capability | protocol-ts | bzkit/bzengine (Rust) | BackblazeKit (Swift) |
 |---|---|---|---|
-| `bz_many_files_2` + `bzff32x` codec | ✅ canonical | ✅ | ✅ |
+| `bz_many_files_2` + `bzff32x` framing | ✅ canonical | ✅ | ✅ |
+| Backblaze default-account envelope writer | ✅ | ✅ | ✅ |
 | Hardened/strict decoders | ✅ | ✅ | ✅ |
 | Upload payload `0x71` terminator | ✅ | ✅ | ✅ |
 | Conformance vectors | ✅ generates | ✅ checks | ✅ checks |
 | RSA/AES crypto | ✅ | ✅ | ✅ |
 | SQLite dirty-gate index | ✅ | ✅ | ✅ (library) |
 | Native filesystem watcher | inotify (demo) | ✅ notify (all 3 OS) | ✅ FSEvents (macOS) |
-| Verified restore | ✅ | ✅ | partial |
-| Live production flow | ✅ | ✅ | ✅ |
+| Glaze-format restore | ✅ | ✅ | partial |
+| Backblaze upload | experimental | experimental | experimental |
+| Backblaze restore of a Glaze upload | unverified | unverified | unverified |
 | Own-server destination (`--server`) | — | ✅ | ❌ |
 | E2E against own server (CI) | serves it | ✅ `npm run e2e` | ❌ |
 
 The emulator's all-in-one tier serves the live flow on the real codec, so "works" means the
 `e2e` CI job: the Rust client signs in, backs up and restores byte-exact against our own server.
+The same suite sends Rust's native envelope to the loopback pod and verifies its
+stored bytes with Node's crypto and zlib implementations.
 Glaze-only extensions (currently `POST /glaze/v1/get_chunk`, for own-key restore) live under
 `/glaze/` so they can't be mistaken for Backblaze protocol.
 

@@ -46,10 +46,9 @@ loopback and production install flows and persists identity.
 
 ## Production flow (per `../../docs/protocol/capture-log.md`)
 
-`API/LiveClient.swift` + `Format/LiveWire.swift` implement the personal-backup flow as
-captured from the genuine client against production. The `packages/protocol-ts/` module is canonical
-(its `bz_many_files_2`/`bzff32x` codec is byte-validated against the real captured batch);
-this Swift codec is a byte-identical port of `packages/protocol-ts/src/bzmany2.ts`:
+`API/LiveClient.swift` and `Format/LiveWire.swift` implement production
+sign-in, registration, and pod upload. The shared framing follows
+`packages/protocol-ts/src/bzmany2.ts`.
 
 ```
 b2_create_session → b2_present_credentials (password → sms)            LiveClient.signIn
@@ -64,14 +63,13 @@ b2_create_session → b2_present_credentials (password → sms)            LiveC
 `live-identity.json`; the CLI exposes it as `signin --env production` and `push --env production`.
 Real fguids (`LiveWire.fguid`) are `4_h<hguid>_f<fileid>_d<date>_m<time>_c<cluster>_v<vault>_t<target>`.
 
-The `bz_many_files_2` batch and its `bzff32x` chunk are byte-exact
-(`LiveWire.encodeBzmany2`/`decodeBzmany2`, `encodeBzffChunk`/`decodeBzffChunk`, `buildBzffChunk`,
-which computes the JAMCRC trailer and the whole-chunk SHA-1 the pod validates). An **upload payload**
-is `flag + IV(16) + AES-128-CBC ciphertext + 0x71` (`LiveWire.frameUploadPayload`): the pod checks
-only the trailing `0x71`, so payloads sealed with the client's own key are accepted and new content
-persists. The decoders are strict: they bounds-check every field and throw rather than trap on
-hostile input. Byte identity with the TS and Rust implementations is enforced by
-[`conformance/`](../../conformance) (`ConformanceTests`). `DatacenterClient` remains the emulator client.
+`Bzff32xNative.encodePayload` creates the native default-account envelope with
+zlib, AES-CBC, and RSA-2048 PKCS#1 v1.5. The experimental production push provides
+raw file bytes as the inner input. A pod acknowledgement confirms upload
+acceptance. Native inner records, catalog publication, and Backblaze restore of
+these uploads remain unverified. Shared framing is covered by
+[`conformance/`](../../conformance). The legacy `DatacenterClient` continues to
+serve the emulator path.
 
 ## Layout
 

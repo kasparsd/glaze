@@ -24,20 +24,18 @@ destination instead of hard-coding it.
 | Second factor | optional TOTP (`replica`: TOTP or SMS) | SMS or TOTP |
 | Create account, reset password | none in the app; the owner uses the server's admin CLI | links to backblaze.com |
 | Cost per backup | free | one licence per backup (computer) |
-| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`), verifies and decrypts them | web-gated: created on backblaze.com, then downloaded. **Blocked for Glaze uploads**, see below |
+| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`), verifies and decrypts them | Backblaze's web ZIP restored an official-client upload. Restore for Glaze uploads remains unverified |
 | What the server can read | file contents never; paths stay in the encrypted catalog (proposed) | contents and paths of files the official client uploads |
 | Move to a new computer | future (`adopt`) | inherit backup state |
 
-**Restore on Backblaze is the gap that matters most.** Glaze seals each file's key to its own
-host key and keeps it locally. Backblaze stores the ciphertext as an opaque blob and has neither
-the key nor a catalog, so its server-side zip restore cannot produce Glaze's files. One path may
-fix that without changing the upload format: Backblaze's standalone Restore app downloads stored
-chunks directly (`download_b1_files_from_vault`, capture-log), which is what Glaze needs to
-decrypt its own files, as it does with `get_chunk`. That flow needs a web session minted through
-a sign-in page behind Cloudflare and has not been completed yet. Until one path works end to end,
-**files Glaze backs up to Backblaze cannot be restored.** The apps offer no Backblaze restore flow
-and say so on Overview and the Restore page. The key and catalog side is specified in
-[recovery.md](../approach/recovery.md).
+**Backblaze restore for Glaze uploads remains unverified.** The recovered
+default-account envelope carries the AES key and IV encrypted to the escrowed RSA
+public key. Glaze can write that envelope, and Backblaze can read chunks written
+this way using the escrowed private key. The production integration still needs
+to establish the required inner records and catalog publication, then demonstrate
+restore-tree visibility and byte-exact download for a Glaze upload. The standalone
+Restore app's vault response also remains unverified. [Production capture and
+restore evidence](../protocol/capture-log.md#8-restore-and-download)
 
 ## Capabilities, not brand checks
 
@@ -181,8 +179,8 @@ setup.
 ## Open questions
 
 - `/glaze/v1/info`: shape, and whether it may reveal the sign-in mode. Needs a server change.
-- Backblaze restore for Glaze uploads: the Restore app's vault chunk download (needs the web
-  session behind Cloudflare), or the official key and catalog scheme. Without one, Backblaze is
-  write-only for Glaze. This decides whether Backblaze can stay the default destination.
+- Backblaze restore for Glaze uploads: determine the native inner records and
+  catalog publication, then verify restore of a single-file and a multi-chunk
+  upload. The native Restore app's response format is also open.
 - Server storage-full refusal code and a quota or free-space figure for the Destination pane.
 - Listing computers for the iOS app on a Glaze server.

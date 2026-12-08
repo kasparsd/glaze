@@ -6,6 +6,11 @@ It supersedes the earlier "registration blocked / groupToken wall" conclusion in
 `api-verification.md` §6–§7d: the personal client self-registers at install time with
 **no** groupToken.
 
+The [re-extracted official-client chunks](#backblaze-chunk-encryption) established the
+default-account encryption format. Production also accepted Glaze's experimental
+payload. The [byte-exact ZIP restore](#8b-zip-restore--official-client-file-verified)
+used an official-client upload. Restore of a Glaze upload remains unverified.
+
 ## How it was captured
 
 Real Windows client run under Wine in Docker, behind a capturing chain:
@@ -138,11 +143,12 @@ Content-Type: text/xml
 Authorization: <bz_auth_token, REDACTED>
 Content-Length: 563829
 ```
-### Batch format — fully reverse-engineered (byte-exact)
+### Batch framing
 
-The body is the `BzVaultManyUploadFormat` batch. Decoded from the captured 563829-byte
-body and re-encoded byte-for-byte by `packages/protocol-ts/src/bzmany2.ts`
-(`npm run bzmany2:verify`). All multi-byte counts/lengths are **ASCII hex**:
+The body is the `BzVaultManyUploadFormat` batch. The sample used for the 11-chunk
+round-trip was produced by Glaze, as established during the later re-extraction (§7).
+The outer layout below describes the batch. All multi-byte counts and lengths are
+**ASCII hex**.
 
 ```
 "bz_many_files_2"                      15  ASCII magic (no newline)
@@ -161,17 +167,15 @@ chunk[count] (chunkLen bytes each):
     <fileId>                           16  hex (matches index)
     <timestamp YYYYMMDDHHMMSS>         14  ASCII
     "000000" "-------" "_n___"         18  ASCII fixed fields         (header = 80 bytes)
-    <encrypted payload>        chunkLen-80-10  raw — 0x7d flag byte + IV(16) + AES-CBC ct  ✓ verified
+    <payload>                  chunkLen-80-10  raw — see §7 for official-client encryption
     "qbzend"                            6  ASCII — end marker ('q'=0x71; see §7)
     <trailer>                           4  raw — JAMCRC (~crc32) of header..qbzend, little-endian  ✓ verified
 ```
 
 fguid layout: `<ver>_h<24hex hguid>_f<16hex fileId>_d<YYYYMMDD>_m<HHMMSS>_c<cluster3>_v<vault7>_t<target4>`
 
-The captured batch carried two small files (ids `e`,`f`) plus a large file split into
-62202-byte chunks (ids `7`–`c`,`10`–`12`). **Every field is now pinned**; the TS codec
-(`packages/protocol-ts/src/bzmany2.ts`) decodes the capture and rebuilds all 11 chunks — JAMCRC trailers,
-flag bytes and both SHA-1s included — byte-for-byte (`npm run bzmany2:verify`).
+The TypeScript codec (`packages/protocol-ts/src/bzmany2.ts`) can round-trip the outer
+batch framing while treating payload bytes as opaque (`npm run bzmany2:verify`).
 
 - **4-byte trailer = JAMCRC** (CRC-32/JAMCRC = bitwise-NOT of the standard CRC-32: same poly
   `0xEDB88320`, reflected in/out, final XOR `0x00000000`) over the chunk bytes from the first
@@ -179,43 +183,14 @@ flag bytes and both SHA-1s included — byte-for-byte (`npm run bzmany2:verify`)
   11/11 chunks. In Node: `Buffer; crc = ~zlib.crc32(preTrailer) >>> 0`, write LE.
 - **`contentSha1` (index) = SHA-1 of the entire chunk** (header + payload + `qbzend` +
   trailer, i.e. the full `chunkLen` bytes) — not of the plaintext. Verified on all 11/11.
-- **payload flag byte = constant `0x7d`** on every chunk.
 
-**Server contract (what this means for an independent client).** The upload returned
-`result="true"` with these exact bytes, and the index `contentSha1` covers the whole chunk
-*including* the opaque encrypted payload. So the pod validates (a) the bz_many_files_2 framing,
-(b) `indexSha1` over the index block, and (c) each chunk's `contentSha1` over the whole chunk —
-then stores the payload as an **opaque blob**. It does not decrypt or re-derive the per-file
-key server-side. An independent client can therefore supply its *own* AES key/IV in the
-`0x7d + IV + ciphertext` payload (keeping the key for its own restore path) as long as the flag
-byte, the JAMCRC trailer and both SHA-1s are correct. The Backblaze-escrowed RSA key
-(`at_install_time_add_host`) and the `set_pek` key are a *separate* key pair each (confirmed by
-modulus comparison) and neither appears inline in the chunk; recovering Backblaze's own
-per-file key is unnecessary for building a compatible uploader.
+### Chunk sizing and ordering
 
-### Large-file chunking (from the same capture)
-
-Measured over all 11 chunks:
-
-- **Each bzff payload = `0x7d` flag byte + AES-128-CBC blob** — every payload length is
-  `≡ 1 (mod 16)` and `(payload-1)` is an exact multiple of 16 (block counts 37, 163,
-  3882 ×8, 3883 ×1). The leading 16 bytes of the blob are the CBC IV; the rest is ciphertext.
-  There is **no per-chunk sealed FEK** in the blob — a brute-force scan of every 256-byte window
-  in multiple chunks, RSA-OAEP-decrypted with *both* the escrowed key and the `set_pek` key,
-  produced zero hits (the many PKCS1v15 "hits" are padding-oracle false positives). The per-file
-  key is managed out-of-band (control-plane metadata / `bzdataz`), not shipped per chunk.
-- **Fixed large-file chunk size**: the standard chunk is `3882` AES blocks = **62112 bytes of
-  encrypted payload** (62202 total − 80 header − 6 `qbzend` − 4 trailer). Plaintext per chunk is
-  therefore ≈ 62 KB (62112 − PKCS7 pad). One chunk (`c`) is `3883` blocks (+16 bytes), i.e. a
-  chunk whose plaintext needed one extra block.
-- **The bzff header carries no offset/index/total** — `000000-------_n___` is byte-identical
-  across every chunk. So a large file is reassembled server-side by **fileId order** (the
-  monotonic `bzlastassignedfileid` counter), not by any in-chunk position field. The large
-  file's chunks here take consecutive fileIds `7`,`8`,`9`,`a`,`b`,`c`,`10`,`11`,`12`.
-- **type digit** (`bzff32`**`0`**`_` vs `bzff32`**`1`**`_`): only the batch's first entry (`e`)
-  is `0`; every other entry — including the 2698-byte *whole* small file `f` — is `1`. So the
-  digit is not "small file vs chunk"; it appears to mark the batch's lead entry. Exact
-  semantics need a second capture to confirm.
+The 11-chunk Glaze sample previously led to claims about an official-client `0x7d`
+flag, a plaintext IV, and a fixed 62,112-byte ciphertext size. Those measurements
+describe the Glaze payload. Official-client plaintext chunk size and reassembly
+rules remain open. The outer header has no explicit offset, index, or total field.
+The sample uses type digit `0` for the first entry and `1` for the other entries.
 
 Response `200` (98 bytes):
 ```xml
@@ -262,19 +237,17 @@ Driven by `packages/protocol-ts/src/prod-upload.ts` against `pod-000-*.backblaze
 
 | what was sent | result |
 |---|---|
-| chunk `e`, **original bytes**, **reusing the original fguid** | `500 interrupted` — duplicate fguid |
+| chunk `e`, **original bytes**, **reusing the original fguid** | `500 interrupted`; cause unverified |
 | chunk `e`, **original bytes**, **fresh fguid** | `200 result="true"` |
 | chunk `e`, **1 payload byte flipped** (valid JAMCRC + whole-chunk SHA-1), fresh fguid | `500 interrupted` |
 | our own file, **our own AES-128-CBC key/IV**, fresh fguid, fileId `e` | `500 interrupted` |
 | our own content to a **freshly requested** `get_b1_upload_urls` target | `500 interrupted` |
 | our own content after a **fresh `sync_host_info`** (new write token) | `500 interrupted` |
 
-> **Superseded by §7.** The "dedup / file-index" explanation below was the best fit for the
-> replay-only data available at the time. The controlled known-plaintext capture in §7 shows the
-> real rule is simpler: the pod validates **only that the chunk ends with the `qbzend` marker**
-> (the `0x71` is that marker's `q` — see §7). The `interrupted` rows below are all explained by that
-> single fact (our hand-built chunks did not carry the `q`/`qbzend` marker; the real/relocated ones
-> did). Read §7 for the correct, verified contract.
+> Later experiments in §7 isolated the `qbzend` marker for the tested payloads and
+> showed that a new chunk can receive an acknowledgement before catalog publication.
+> The earlier refusals share a generic error. They do not establish deduplication
+> or retry semantics.
 
 **What this established at the time (partially superseded — see §7).**
 
@@ -293,11 +266,10 @@ Driven by `packages/protocol-ts/src/prod-upload.ts` against `pod-000-*.backblaze
   It is a host-state attestation, **not** a per-file manifest. `bz_comb_inventory` is a query
   (returns existing combs). Neither registers new file hashes.
 
-**The one remaining frontier.** To make the pod accept genuinely *new* content, the new
-`(fileId, contentSha1)` must first enter the account's server-side file index. That index is
-populated by the backup-commit path — `upload_bzcomb` (the backup catalog) and
-`upload_backup_state_extras`. Framing, auth, session refresh and the upload call itself are
-fully solved; persisting brand-new content is gated on the commit catalog.
+**Catalog publication.** The official-client flow includes `upload_bzcomb` and
+`upload_backup_state_extras`. A pod acknowledgement can precede catalog publication
+for a Glaze upload (§7). The catalog and commit steps required for Glaze files to
+appear in the restore tree still need verification.
 
 The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
 `dstfilename=bz_comb_YYYYMMDD_1.bzcf`). Its **container framing is decoded**:
@@ -313,18 +285,13 @@ The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
                               "_n___", <encrypted payload>, "qbzend", <trailer>
 ```
 
-i.e. the catalog **records are themselves bzff-encrypted** with the same out-of-band per-file
-key. So the container is understood, but the catalog *contents* (the actual path→fileId→sha1
-table that would register new content) are encrypted with a key that is **not** recoverable
-from the capture (the escrowed `at_install` key and the `set_pek` key — distinct pairs — do not
-decrypt bzff payloads). Cracking new-content registration therefore needs a **fresh controlled
-capture**: back up a *known-plaintext* new file through the real client with response capture,
-so the new `(fileId, contentSha1)` registration call and the catalog encryption can be observed
-against known input. Everything short of persisting brand-new content is solved and prod-verified.
+The container includes encrypted `bzff` records. The later key recovery in §7
+establishes how to open the re-extracted default-account chunks. The complete
+catalog grammar, file and chunk mapping, and publication sequence remain open.
 
 ---
 
-## 7. Controlled known-plaintext capture — the real upload contract (SOLVED)
+## 7. Known-plaintext capture and pod acceptance
 
 Rebuilt the capture bridge (wildcard DNS :53 → SNI forwarder :443 → mitmdump upstream :8899 →
 agent proxy) around the Wine client, planted a **known-plaintext** file
@@ -335,10 +302,8 @@ ids → paths: `bzdata/bzbackup/bzfileids.dat`; the completed-upload record live
 `bzdata/bzbackup/bzdatacenter/bz_done_YYYYMMDD_0.dat` and carries the **plaintext** SHA-1, a
 `k0_n00000` key-slot ref, size and path.
 
-**Pipeline (confirmed):** plaintext → **compress** → **encrypt** → `bzff` chunk. The 2048-byte
-repetitive file became a 721-byte payload, so it was compressed before encryption; the payload is
-high-entropy (encrypted). The payload's **first byte varies per file** (`0x7d`, `0x77`, `0x86`
-seen) and its **last byte is a constant `0x71`** on every chunk ever captured.
+The re-extracted official-client chunks establish the encryption layout below.
+The `0x71` at the end of the earlier payload slice belongs to the `qbzend` marker.
 
 **What the pod actually validates (black-box probed against prod, each row a real POST):**
 
@@ -352,53 +317,68 @@ seen) and its **last byte is a constant `0x71`** on every chunk ever captured.
 | same but last byte `0x70` | `interrupted` |
 | our own file, our own AES-128-CBC key/IV, framed `flag + IV + ct + 0x71`, fresh fileId | **`TRUE`** |
 
-**The contract.** On `upload_batch_of_files` the pod validates the `bz_many_files_2` framing, the
-index `indexSha1`, each chunk's whole-chunk `contentSha1`, the `bzff` header + JAMCRC trailer +
-`bzend` — and of the encrypted payload **only that its last byte is `0x71`**. The flag byte, the
-length (need not be `≡1 mod 16`), and every other payload byte are **opaque**. It is **not**
-dedup, **not** fileId novelty, **not** catalog pre-registration, and it does **not** decrypt or
-verify the ciphertext. The earlier `interrupted` results (§6) were simply payloads that did not
-end in `0x71`.
+**Observed pod behavior.** With valid outer framing and checksums, the tested pod
+accepted arbitrary payload bytes, including payload lengths outside the official
+AES layout. It rejected the tested altered marker. An acknowledgement establishes
+transport acceptance. Catalog visibility, readability through Backblaze restore,
+and behavior across retries require separate evidence.
 
-**Why `0x71` — the end marker is `qbzend`, not `bzend`.** The constant trailing `0x71` is not a
-ciphertext byte or a payload terminator: it is the **`q`** of the client's 6-byte end marker
-**`qbzend`** (`71 62 7a 65 6e 64`), which this capture originally mis-split as "payload ending in
-`0x71`" + `bzend` (5). Byte-exact proof in the chunks themselves: removing the marker's `q`, the
-preceding encrypted region is block-aligned on all 11/11 — `(payloadLen − 1) % 16 == 0` (e.g.
-`721 → 720 = 16×45`), consistent with `IV(16) + AES-CBC ciphertext`; the single odd byte out is the
-marker's `q`. (The constant leading byte `0x7d`/`0x77` is a per-file format/version byte; whether
-it is a distinct flag or `IV[0]` is not independently confirmed — we never decrypted Backblaze's
-own ciphertext.) So the pod's real rule is "**the chunk ends `qbzend` before the JAMCRC trailer**";
-"last payload byte `0x71`" was the same thing seen through the wrong split. The captured bytes, the
-JAMCRC input (`header..qbzend`), and every result above are unchanged — only the boundary label is.
+**End marker.** The six bytes `qbzend` (`71 62 7a 65 6e 64`) precede JAMCRC.
+The existing codec includes the first byte, `q`, in its internal payload slice
+and writes the last five separately. On the wire all six belong to the marker
+and all six are included in JAMCRC.
 
 **Session refresh needs no 2FA.** `sync_host_info` carries no user secret (`bzchk="1234"`,
 `bzauthenticatemethod="actualkey"`); a registered `hguid` mints a fresh write-capable
 `bz_auth_token` indefinitely. Verified live days after the original capture.
 
-**Independent client — proven end-to-end.** `packages/protocol-ts/src/prod-upload.ts` (mode `file`) encrypts
-a file with **its own** AES-128-CBC key/IV, frames the chunk as `flag + IV + ciphertext` + the
-`qbzend` marker, builds the batch, refreshes a token via `sync_host_info`, and POSTs to a live pod
-→ `result="true"` (the content is opaque to Backblaze). The client then round-trips its own chunk
-back to the exact plaintext locally. So a fully independent client can use Backblaze pods as
-encrypted object storage with client-held keys: the only pod-imposed constraint on the blob is that
-it end with the `qbzend` marker before the JAMCRC trailer.
+**Glaze upload experiment.** An earlier version of `prod-upload.ts` sent Glaze's
+`flag + IV + ciphertext` payload to a production pod and received `result="true"`.
+The round-trip compared bytes decrypted locally from the client's input. The
+experiment did not retrieve the upload from Backblaze.
 
-### Encryption key (Backblaze's own format) — not recovered, and not needed
+### Backblaze chunk encryption
 
-The real client's per-file encryption key was **not** recovered: the client keeps only
-`userPub.pem` on disk (public; its pair is the escrowed `at_install` key — confirmed by modulus),
-no private or symmetric key is stored locally, and no RSA-OAEP-sealed key appears in any chunk
-payload or in the `bzcf`/`bzdataz` catalog (exhaustive offset scans with the escrow and `set_pek`
-keys yield only PKCS1v15 false positives). Reproducing Backblaze's *own* ciphertext (so their web
-restore could read it) would require that key; it is unnecessary for an independent client, which
-owns its keys and its own restore path.
+The later capture analysis re-extracted official-client upload bodies and
+decrypted them offline using the RSA private key escrowed at registration. Its
+public modulus matched `userPub.pem`. The tested account used default encryption.
 
-## 8. Restore / download — the read direction (live-verified)
+```text
+80-byte bzff32x header
+256-byte RSA-2048 PKCS#1 v1.5 envelope for AES-128 key (16 bytes) || IV (16 bytes)
+AES-128-CBC ciphertext with PKCS#7 padding
+6-byte qbzend marker
+4-byte little-endian JAMCRC
+```
 
-Backup is only half the protocol; this section covers getting data back out. There are two
-restore transports. We **live-verified the Zip restore end-to-end against production**; the
-`bzftp` downloader transport is characterised from public RE and our endpoint probing.
+The envelope starts at byte 80. The AES ciphertext starts at byte 336 and ends
+before the marker. In the official-client samples, the bytes earlier described as
+a payload flag or plaintext IV belong to the envelope.
+
+The reported checks recovered a 32-byte key and IV from each examined envelope and
+valid PKCS#7 after decrypting the ciphertext. The plaintext in `chunk13`,
+`chunkd`, and `batch3` decompressed as zlib into nested bz records containing the
+expected host and file identifiers. The `realupload_1` sample yielded readable
+structured text. Two chunks of one file shared an AES key. IV reuse, the complete
+inner record grammar, and when compression applies across record types remain open.
+The raw captures and the escrowed private key are external to this repository.
+
+The earlier OAEP scan used the wrong RSA padding for this envelope. A v1.5 call
+can also return bytes on invalid padding when implicit rejection is enabled,
+including with the OpenSSL default provider starting in 3.2. The positive
+evidence comes from recovering the key and IV and matching the decrypted records
+to the captured upload. [OpenSSL documentation](https://docs.openssl.org/3.2/man3/EVP_PKEY_decrypt/#warnings)
+
+The escrowed private key was sufficient to read the examined default-account
+chunks. Backblaze documents using a passphrase to protect its stored backup key.
+The capture does not establish which RSA key or envelope a passphrase-enabled
+client uses. [Backblaze encryption and passphrases](https://www.backblaze.com/computer-backup/docs/data-encryption-and-passphrases)
+
+## 8. Restore and download
+
+The ZIP restore was verified in production for an official-client upload. The
+`bzftp` and native Restore app transports are reconstructed from static analysis
+and endpoint observations.
 
 ### 8a. Restore auth surface (live)
 
@@ -415,9 +395,9 @@ form: version=10.0.4.1081 · hexemailaddr=<hex(email)> · bz_v5_auth_token=<5_00
 
 Verified live: the `bz_v5` session token (format `5_000-…`) minted at sign-in still authorizes
 days later; `bzsanity` for this account = `8d47`. With **no prepared restores** the body is a bare
-`result="true"`. The restorable **manifest** of backed-up files comes from `bz_comb_inventory`
-(`{accountId,hguid}` → the list of `bz_comb_*.bzcf` catalog files; the `.bzcf` framing is decoded
-in §4/§6).
+`result="true"`. The `bz_comb_inventory` request (`{accountId,hguid}`) lists catalog
+objects. Building a complete restorable-file manifest from those objects still
+requires decoding the catalog records (§6).
 
 **`restoreinfo` is also the restore poll/list (verified live).** Once restores exist, the same
 call returns one `<restore …/>` element per prepared restore, each carrying everything a client
@@ -431,12 +411,11 @@ needs to download **with no website involved**:
          bz_auth_token="1_…" baseURL="https://tree-phx1-0007.secure.backblaze.com" … />
 ```
 
-The `b2_url` download token (`3_…_dnld`) is **re-minted on every `restoreinfo` call**, so expiry
-never blocks a client. **Verified live:** took `b2_url` straight from a `restoreinfo` response and
-`GET`-ed it → `200 application/zip`, `glaze_known.txt` SHA-1 `a90cc137…` — the full
-discover→download loop runs on the client token alone, no browser.
+Repeated `restoreinfo` calls returned fresh download tokens for the available ZIP.
+Fetching the returned `b2_url` gave `200 application/zip` and the expected file hash.
+This verified discovery and download of an existing restore job with a client token.
 
-### 8b. Zip restore — SOLVED end-to-end against production
+### 8b. ZIP restore — official-client file verified
 
 The modern restore path, and the one a thin client should use:
 
@@ -462,13 +441,10 @@ The modern restore path, and the one a thin client should use:
 **Verified:** fetched the real signed URL through the proxy → `200 application/zip`, 2223 bytes.
 The zip holds `glaze_known.txt`, deflate, 2048 bytes, SHA-1
 `a90cc1378909b8558a7a5ba4a19b72f3b4961933` — **byte-exact to the planted plaintext**
-(`GLAZE%04d:known!`…). We uploaded that file **AES-encrypted** (§7); it restored as **cleartext**.
+(`GLAZE%04d:known!`…). The official Backblaze client uploaded this file in §7.
 
-**Decisive consequence — server-side decryption.** On a default account (no private encryption
-passphrase), Backblaze holds the escrowed key and decrypts server-side at restore time. So the
-Zip restore path needs **no client key and no client-side crypto** — it reduces to a signed B2
-object GET + unzip. It also confirms Backblaze can read the plaintext of a default account, which
-is exactly why the independent client (§7, client-held keys) matters for real confidentiality.
+The server decrypted this default-account backup with its escrowed key and
+returned a cleartext ZIP. Recovery of a Glaze upload through this path is open.
 
 ### 8c. `bzftp` downloader transport (public RE + our probing; not live-captured)
 
@@ -486,7 +462,7 @@ topology but did not drive it (the Zip path above supersedes it for a thin clien
 
 ### 8d. What is and isn't API-drivable (restore to a new/headless machine)
 
-Pulling an account's data down to a fresh machine purely over the API is almost entirely solved:
+Production evidence covers these restore steps for the official-client fixture.
 
 | step | API | status |
 |---|---|---|
@@ -499,19 +475,13 @@ Pulling an account's data down to a fresh machine purely over the API is almost 
 | **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ◑ **RE (restore-app 10.0.4.1082); needs the `secure.backblaze.com` web/SSO session — Cloudflare-walled from a datacenter IP** (§8h) |
 | download (app transport) | `api/download_b1_files_from_vault` → local hunk reassembly | **RE** (§8h) |
 
-The one step not reachable with the client token alone is *creating* the restore job — now
-**captured** (§8g). It is an authenticated web-session action on the tree host
-`tree-*.secure.backblaze.com` (the `baseURL`): `POST /user_restore.htm` with `restore=restore` and a
-page-scoped **Struts2 CSRF token**, authorized by the session (`JSESSIONID` + Struts token +
-Cloudflare `cf_clearance` + 2FA-verified `bz_2fv`), **not** by a bearer token. So it is HTTP-drivable
-only by replaying the full signed-in session (sign-in → 2FA → `GET` restore page to mint the token →
-`POST` the form) — not by presenting the `bz_v5` token. The desktop client never creates restores;
-it only downloads prepared ones. Everything downstream of create is client-token API, verified live.
+Web restore creation used the signed-in browser session and its page-scoped CSRF
+token (§8g). The production check verified that a client token could list and
+download the resulting ZIP. Native creation and vault download remain unverified.
 
-**Encryption on restore.** Each `<restore>` carries an `enc_pass_key` (e.g. `1D34-KCJX-1573`). On a
-default (no-passphrase) account the zip is decrypted server-side and downloads as cleartext (§8b);
-the `enc_pass_key` path is for accounts with a private encryption passphrase, where the zip stays
-encrypted and the key/passphrase unwraps it client-side (not exercised here).
+**Encryption on restore.** The default-account ZIP downloaded as cleartext even
+though its `<restore>` entry included `enc_pass_key`. The role of that field and
+the passphrase-enabled download behavior remain unverified.
 
 ### 8g. Create Restore — the web step, now CAPTURED (the last gap)
 
@@ -629,9 +599,9 @@ the vault:
    `RestoreAllDownloadedHunks` / `BlockUntilAllDownloadingHunksAreDownloaded` reassemble files from
    their hunks. Then `api2/upload_restore_stats`.
 
-So there are **three** restore transports, all ending in "your files back": web **Zip** (§8b,
-server-built ZIP → signed B2 URL), **bzftp** byte-ranged downloader (§8c), and this app's **direct
-vault chunk** download. On a default account all three get cleartext (server-side decryption, §8b).
+The app's native transport is a third path alongside web ZIP (§8b) and `bzftp`
+(§8c). The native response was unavailable in the test. Its payload could not be
+checked for the original vault bytes, decrypted data, or another representation.
 
 **Live probing (this session, datacenter IP) — login driven; create blocked at the Cloudflare SSO wall.**
 
@@ -660,21 +630,11 @@ vault chunk** download. On a default account all three get cleartext (server-sid
   by the tree endpoints, and the only thing that mints the session they need is the Cloudflare-gated
   web sign-in.
 
-**Net result of the verification.** The new app's protocol is **reversed in full, and its login was
-driven live (2FA and all)**, but a restore could **not be completed through it from here**: the
-file-tree/create/vault-download operations require a `secure.backblaze.com` web session
-(`bz_sso`/`JSESSIONID`) that the app obtains via the Cloudflare-gated `user_signin.htm` SSO page, and
-that page `403`s this datacenter IP (`cf-mitigated: challenge`). This is an **IP/edge limitation of
-this container, not a gap in the protocol** — on a residential IP (the user's own machine) the native
-app performs exactly this SSO → tree → `download_b1_files_from_vault` flow. So §8h stays **RE for the
-tree/vault transport + LIVE for the B2 login handshake**.
-
-**Net correction (restated).** Creating a restore is **session-gated**, and *every* front door — the
-web Struts form (§8g) and the native app's `api2` flow (§8h) — ultimately needs a
-`secure.backblaze.com` web session minted behind Cloudflare (`user_signin.htm` / SSO). The `api2`
-endpoints themselves are not edge-gated, but they are useless without that session. The *backup*
-client never creates restores; the dedicated *Restore* client does — after a Cloudflare-passing web
-sign-in on a real IP.
+The B2 login handshake completed with SMS. The tree and computer-list
+requests failed with the credentials tested. The binary points to a separate
+web session, and the sign-in page returned a Cloudflare challenge from the test
+network. The native session handoff, restore creation, and vault response remain
+unverified.
 
 ### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
 
@@ -689,13 +649,9 @@ So provisioning (continuity) and restore (data retrieval) are distinct mechanism
 
 ### 8f. Net result
 
-The read direction is solved for a thin independent client: `restoreinfo` (auth + list, client
-token) → signed B2 `b2_url` GET + unzip, verified live end-to-end with known plaintext, with the
-`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. Creating the restore has two
-documented front doors: the **web** Struts flow (§8g, `POST /user_restore.htm`, Cloudflare + CSRF +
-2FA — captured) and the **native Restore app's** `api2` flow (§8h, `user_b1_build_file_tree`
-AssignRestoreId + direct `download_b1_files_from_vault` — RE from the 10.0.4.1082 binary). Live
-probing shows the `api2` path is **not** Cloudflare-gated (reachable headless from a datacenter IP)
-but is **session-gated**: it needs the app's `b2_present_credentials` session, not the bare `bz_v5`
-token. So the whole restore lifecycle is documented end to end; the one piece still to drive live is
-the app's session handshake to reach a `200` on the `api2` create/download ops.
+The official-client fixture was backed up, selected in the web restore interface,
+and downloaded byte-for-byte through `restoreinfo` and its signed B2 URL.
+Glaze still needs to demonstrate that a new file uploaded with the recovered
+chunk envelope appears in the Backblaze restore tree and can be retrieved on a
+clean machine. The test must also establish the inner records and catalog steps
+needed for a single-file and a multi-chunk restore.

@@ -21,9 +21,9 @@ bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
 
   signin   sign in and register this host with a destination:
            --server <url> (your own server) or --server production (Backblaze)
-  restore  restore a file's last uploaded version, verified, to --to <file>
+  restore  verify and restore a file from a Glaze destination to --to <file>
   scan     walk paths, update the dirty-gate index, queue changed files
-  backup   scan + seal + upload changed files (restorable; keys kept locally)
+  backup   scan + seal + upload changed files
   watch    event-driven backup: native watcher drives incremental uploads
            (scan/backup/watch: omit paths to reuse the prefix's recorded ones;
             --all runs every prefix)
@@ -93,14 +93,23 @@ bzclient backup ~/Documents      # continues the same backup from this machine
 
 A backup signed in before recovery existed shows `recovery: not set up` in `status`; run
 `bzclient recovery setup` once. Running it again rotates the recovery key (earlier versions stay
-restorable). Design: [docs/approach/recovery.md](../../docs/approach/recovery.md). On the
-production destination there's no recovery API, so recovery is unavailable there.
+restorable). Design: [docs/approach/recovery.md](../../docs/approach/recovery.md).
+
+## Backblaze production
+
+Production uploads are experimental. The client compresses its file slices
+with zlib and wraps each chunk's AES key and IV in the recovered
+default-account envelope. An accepted batch confirms pod acknowledgement.
+Existing Backblaze prefixes submit files previously acknowledged in the older
+Glaze format on their next upload pass.
+Glaze restore for this destination is unavailable pending native file and
+catalog records and a verified Backblaze restore.
+[Protocol coverage](../../docs/protocol/coverage.md)
 
 ## Notes
 
-- Each file is encrypted with its own AES-128-CBC key, sealed to the backup's RSA
-  data key and stored in the local index (and, encrypted, in the server-side catalog).
-- Upload payloads are framed `flag + IV + ciphertext + 0x71`; the decoders are
-  strict and never panic on hostile input.
+- For a Glaze destination, the AES file key is sealed to the backup's RSA data
+  key and stored in the local index and encrypted catalog. That payload uses
+  `flag + IV + ciphertext` followed by the shared `qbzend` marker.
 - Byte identity with the TS and Swift implementations is enforced by the shared
   [`conformance`](../../conformance) vectors (`cargo test -p bzkit --test conformance`).

@@ -263,7 +263,8 @@ reverse engineering cannot bypass this step.
 - **7 endpoints confirmed real** with exact body styles/fields; 4 reconstruction-guess paths disproved (404).
 - **Independent public corroboration** of auth + restore; upload side remains our original work.
 - Emulator schema drifts catalogued in §4 for a faithful 1:1 mock.
-- **Install→register→upload captured live and completed** (real client under Wine): a ~0.5 MB
-  file was genuinely stored via `upload_batch_of_files` (`result="true"`). The reconstructed
-  upload format (`bz_many_files_2`, 83-char fguid, per-file bzff) is confirmed byte-exact
-  against production. Full wire capture: **`capture-log.md`**.
+- **Official-client install, registration, and upload were captured live.** The
+  later capture analysis recovered the default-account RSA envelope inside the
+  `bzff32x` payload. Production separately acknowledged a Glaze upload.
+  The verified ZIP restore was for an official-client file.
+  [Updated capture log](capture-log.md#backblaze-chunk-encryption)

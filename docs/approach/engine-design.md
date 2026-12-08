@@ -21,9 +21,11 @@ Swift: FSEvents) reports only what changed, debounced, so idle CPU ≈ 0. A one-
 
 ## Keys and encryption
 
-Each file gets its own AES-128-CBC key. The engine seals that key to the host RSA
-public key and stores it in the index (the client owns restore — spec §4). Upload
-payloads are framed `flag + IV + ciphertext + 0x71`.
+For a Glaze destination, the engine seals each file key to the host RSA public
+key and stores it in the index. Its chunk payload uses `flag + IV + ciphertext`.
+Production Backblaze uploads use the recovered RSA envelope and zlib-compressed
+input. Backblaze's native inner records, catalog publication, and restore of a
+Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Uploading
 

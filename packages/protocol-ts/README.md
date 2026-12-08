@@ -58,8 +58,8 @@ src/bzmany2-verify.ts round-trips the codec (npm run bzmany2:verify)
 
 ## Production flow (real, captured)
 
-`src/production.ts` implements the genuine wire flow captured from the real client
-(`../../docs/protocol/capture-log.md`), matching production hosts, headers, auth and encodings:
+`src/production.ts` implements production sign-in, registration, and pod
+upload based on the [captured flow](../../docs/protocol/capture-log.md).
 
 ```
 signIn (b2_create_session → b2_present_credentials: password → sms/totp)
@@ -74,19 +74,16 @@ npm run prod-flow                 # dry run: verify encoders (hguid/nqhostHex/fg
 BZ_LIVE=1 BZ_EMAIL=… BZ_PASSWORD=… npm run prod-flow   # live: sign in + register + open session
 ```
 
-The `bz_many_files_2` batch + `bzff32x` chunk format is now **fully reverse-engineered and
-byte-exact** (`src/bzmany2.ts`): `npm run bzmany2:verify` decodes a captured 563829-byte
-batch and re-encodes it to byte-identical output (index SHA-1 validated).
+`src/bzmany2.ts` handles batch and chunk framing, including JAMCRC.
+`npm run bzmany2:verify` checks the native default-account envelope with generated
+keys and can round-trip framing for an optional captured batch. The older Glaze
+payload remains available for the Glaze destination.
 
-Large-file chunking is also characterised from the capture (see `../../docs/protocol/capture-log.md` §4):
-each bzff payload is `1 flag byte + AES-128-CBC ciphertext (whole blocks)` with no per-chunk
-sealed FEK (Backblaze-escrowed key); the standard large-file chunk is 3882 AES blocks
-(62112 B ciphertext, ≈62 KB plaintext); the bzff header carries no offset, so chunks are
-reassembled by fileId order. `planChunks` / `framePayload` model this.
-
-Not yet pinned: the 4-byte per-chunk trailer checksum, and a real upload additionally needs
-the correct chunk-payload encryption, so `prod-flow` stops after opening the session rather
-than POSTing.
+`prod-flow` stops after obtaining an upload session. The experimental
+`prod-upload` file mode uses caller-supplied inner bytes and the registration
+public key set by `BZ_PUBLIC_KEY`. It defaults to a dry run. The native inner
+records, catalog publication, and Backblaze restore remain unverified.
+[Payload specification](../../docs/protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Design (same as Swift client, see ../BackblazeKit/README.md)
 Event-driven (fs.watch, no periodic full scans), dirty-gated

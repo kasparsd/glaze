@@ -67,7 +67,9 @@ bounded-parallel. Design: [`docs/approach/engine-design.md`](docs/approach/engin
 
 ## Protocol status
 
-The full install → register → session → upload chain is reproduced and verified
-against production, including the one payload rule the pod enforces (the trailing
-`0x71` byte — see [`docs/protocol/spec.md`](docs/protocol/spec.md) §4). An
-independent client uses its own encryption keys and owns its restore path.
+Production testing reached pod acknowledgement for a Glaze upload and restored a
+separate official-client file byte-for-byte. Glaze implements the recovered
+Backblaze default-account encryption envelope. Native file and catalog records
+and Backblaze restore of a Glaze upload remain unverified. See the [wire
+specification](docs/protocol/spec.md#4-payload-formats-and-pod-acceptance) and
+[coverage](docs/protocol/coverage.md).
