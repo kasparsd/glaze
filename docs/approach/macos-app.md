@@ -58,6 +58,36 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 | `bzclient restore <path> --to <dest>` | restore one file |
 | `bzclient service install` / `uninstall` | LaunchAgent `~/Library/LaunchAgents/net.glaze.bzclient.plist` running `bzclient daemon` |
 
+## Setup from the app: `signin --json`
+
+`bzclient [--backup <name>] signin --server <url|production> --email <e> --json` speaks JSON
+lines, one object per line on stdout. The app answers each challenge with one line on stdin
+(the plain answer text, newline-terminated). Nothing is prompted on the terminal in this mode,
+and human text goes to stderr only.
+
+```json
+{"event":"challenge","type":"password"}
+{"event":"challenge","type":"totp"}            // or "sms" (the code was just sent), "email", …
+{"event":"error","message":"credential problem: bad_password","retryable":true}
+{"event":"registered","backup":"default","server":"https://…","hguid":"…","account_id":"…",
+ "destination":"glaze","recovery":"ready","recovery_key":"ABCD-EFGH-…"}
+```
+
+- After a `retryable` error the same challenge is re-sent, up to 3 attempts per challenge.
+  A fatal error is `{"event":"error","retryable":false}` and exit 1.
+- `recovery_key` is present only on a `glaze` destination with `recovery: "ready"`. The app
+  must show it once, offer Copy, and require "I've saved it" before continuing. It's never
+  written to disk by the app.
+- `recovery` is `ready`, `failed` (with `recovery_error`) or `unsupported` (Backblaze).
+
+The app then runs `bzclient --backup <name> backup --dry-run <folders…>` to record the folders
+without uploading, and `bzclient service install` (from the bundled binary) to start the daemon.
+
+Paths: the CLI records sources and indexes files under their **canonical** path
+(`realpath`), so the initial scan and the FSEvents-driven daemon agree, for example on
+`/var` vs `/private/var`. `restore <path>` canonicalizes its argument the same way, and
+falls back to the absolute path when the file no longer exists.
+
 ## Backblaze as the destination: the safety rule
 
 Backblaze's pods accept Glaze uploads. Whether those files appear in Backblaze's restore
