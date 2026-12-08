@@ -12,6 +12,7 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 | Emulator | `apps/emulator` | Node 24 | 1:1 local emulator of the datacenter API (CA + B2 tiers) |
 | Rust client | `apps/bzclient` | Windows, macOS, Linux | cross-platform CLI backup client |
 | Swift CLI | `apps/bzclient-swift` | macOS | CLI front end over BackblazeKit |
+| UI mocks | `apps/mocks` | browser | product/UX mocks of the menu bar + Settings apps on macOS, Windows, Linux and the iOS companion |
 
 ## Packages
 

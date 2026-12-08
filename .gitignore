@@ -1,5 +1,6 @@
 # --- toolchain outputs ---
 node_modules/
+apps/mocks/dist/
 /target/
 .build/
 .swiftpm/

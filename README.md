@@ -18,7 +18,8 @@ glaze/
 ├── apps/
 │   ├── emulator/          TypeScript, Node 24 — the 1:1 datacenter API emulator
 │   ├── bzclient/          Rust — cross-platform CLI (Windows/macOS/Linux)
-│   └── bzclient-swift/    Swift — CLI over BackblazeKit (macOS)
+│   ├── bzclient-swift/    Swift — CLI over BackblazeKit (macOS)
+│   └── mocks/             Svelte + Vite — interactive UI mocks (macOS, Windows, Linux, iOS)
 ├── packages/
 │   ├── protocol-ts/       TypeScript — CANONICAL codec + validator + reference engine
 │   ├── bzkit/             Rust — protocol codec, crypto, HTTP client
@@ -40,6 +41,7 @@ npm install
 npm run emulator           # starts the emulator from apps/emulator
 npm run emulator:smoke     # account → PEK → fguid → filecheck → upload → restore
 npm run conformance        # TS reproduces the shared vectors
+npm run mocks              # UI mocks for every platform at http://localhost:5173
 
 # Rust workspace (Cargo workspace at the root)
 cargo test --workspace
