@@ -1,6 +1,12 @@
 // glaze.ts — glaze server extension (not Backblaze protocol): per-host blobs and the account's
 // host list, supporting recoverable backups (docs/approach/recovery.md §3).
 //
+// EVERYTHING IN THIS FILE IS TRANSITIONAL. AGENTS.md says not to invent endpoints; these exist
+// only because the official call that would replace each is not documented well enough to
+// implement faithfully. Each route below names that call and the capture that would unblock it
+// (the full table is in docs/approach/protocol-parity.md, "Glaze-only endpoints"). Do not add
+// routes here.
+//
 //   PUT|GET|DELETE /glaze/v1/blobs/<name>   Authorization: <bz_auth_token>  (scoped to its host)
 //   GET            /glaze/v1/blobs          same
 //   GET            /glaze/v1/hosts          Authorization: <signed-in session authToken>
@@ -31,6 +37,17 @@ function hostToken(req: Request, res: Response): live.WriteToken | null {
   return t;
 }
 
+/**
+ * TRANSITIONAL (blobs: PUT, GET, list, DELETE). Stands in for two official things:
+ *  - the catalog segments: the uploaded `bz_done` inside `bz_comb` (`upload_bzcomb`), read back by
+ *    `inherit_backup_state_*`. Missing evidence: the `bz_comb` inner layout (bzx/bzy, stripped
+ *    section, inner bzff32) and every `inherit_backup_state_*` request and response, none of
+ *    which is captured (capture-plan E1, E5). The client's `upload_bz_comb` is gated for that reason.
+ *  - the `envelope` (data key and catalog key wrapped by the recovery key): no official
+ *    equivalent. Backblaze escrows the private key server-side (or re-wraps it with a PEK,
+ *    `set_pek`), and Glaze deliberately keeps it off the server (protocol-parity gap 6).
+ * `meta` (backup name, drive counts) has no official equivalent either; `hosts` below reads it.
+ */
 router.put('/glaze/v1/blobs/*', (req: Request, res: Response) => {
   const t = hostToken(req, res); if (!t) return;
   const name = blobName(req);
@@ -62,6 +79,14 @@ router.delete('/glaze/v1/blobs/*', (req: Request, res: Response) => {
   res.status(204).end();
 });
 
+/**
+ * TRANSITIONAL. Stands in for `POST /api2/list_b1_computers` on the account's caNNN host, the
+ * call the Restore app uses to list an account's computers. Request CONFIRMED (bearer
+ * `Authorization` + `Account-Id`, body `{}`, capture-log §8h). Missing evidence: the response for
+ * an account that has a backed-up computer (only `200 []` was captured), so the item fields
+ * (hguid, name, last-backup time) are unknown. Also `hasEnvelope` and `meta` are Glaze's own
+ * and have no official place. Unblocked by capture-plan F7.
+ */
 router.get('/glaze/v1/hosts', (req: Request, res: Response) => {
   const accountId = accountForInstall(req.get('authorization'));
   if (!accountId) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired session token');
@@ -86,6 +111,12 @@ router.get('/glaze/v1/hosts', (req: Request, res: Response) => {
 const HGUID_RE = /^[0-9a-f]{24}$/;
 
 /**
+ * TRANSITIONAL, and no client calls it today (only the emulator's checks and the load test).
+ * Stands in for the official way a new machine learns which fileIds are taken: "inherit backup
+ * state" (`inherit_backup_state_*`), which downloads the uploaded `bz_done`, and the client's
+ * own `bzfileids.dat`. Missing evidence: the same as the blobs above (bz_comb layout, inherit
+ * request and response; capture-plan E1, E5). Remove once recovery reads the official state.
+ *
  * The highest fileId the server holds for a host, so a client taking over an identity on a new
  * machine can choose ids for new paths above every stored chunk. Chunks are keyed by fileId plus
  * stamp, so a reused id under a new stamp is a new version; only the same id and stamp with

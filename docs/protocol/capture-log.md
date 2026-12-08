@@ -779,7 +779,9 @@ not file data: the new host downloads the `bz_done` catalog (what is already bac
 adopts the cloud-side backup, **dedups**, and continues without re-uploading — the file bytes are
 *not* written to local disk. Getting actual data onto a machine is always the restore path above.
 So provisioning (continuity) and restore (data retrieval) are distinct mechanisms. The
-`inherit_backup_state_*` endpoints are reconstructed in the emulator but not yet live-captured.
+`inherit_backup_state_*` endpoints are not yet live-captured. The emulator's handlers for them return
+placeholders (`apps/emulator/src/routes/restore.ts`), not a modelled format; capture E5 in
+[capture-plan.md](capture-plan.md) is what would let recovery use them.
 
 ### 8f. Net result
 

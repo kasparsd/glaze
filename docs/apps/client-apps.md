@@ -215,7 +215,7 @@ for Windows; OneDrive needs Windows).
 
 How a restore works depends on the destination ([destinations.md](destinations.md)):
 
-- **Glaze server: in the app (implemented as Restore a File…).** The client fetches its own chunks (`/glaze/v1/get_chunk`),
+- **Glaze server: in the app (implemented as Restore a File…).** The client fetches its own chunks (`/glaze/v1/get_chunk`, transitional until the Restore app's vault download is captured),
   verifies each one and the whole file's SHA-1, decrypts and writes the result. No web step,
   no zip. Verified end to end in CI (`npm run e2e`).
 - **Backblaze: requested on the web → preparing → ready → downloading → done.** Creating a
@@ -298,7 +298,7 @@ Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop) and used by `Tr
 - Does registering a phone as a host consume a paid licence, and does the server accept it?
 - Backblaze restore for Glaze uploads: the Restore app's vault chunk download, or the official
   key and catalog scheme. Without one, Backblaze is write-only for Glaze.
-- `GET /glaze/v1/info` for server discovery and capabilities (needs a server change).
+- `GET /glaze/v1/info` for server discovery: not built, withdrawn until an official call can serve it (AGENTS.md: no invented endpoints).
 - How long does a realistic photo library take using overnight background tasks only?
 - Dynamic Type support on iOS.
 - The mocks cannot open `ms-settings:` or System Settings: "Open Privacy Settings…" only shows a note. The macOS app detects unreadable files from the engine's health conditions, not from TCC directly.

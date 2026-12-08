@@ -60,7 +60,9 @@ The Rust engine takes each path's fileIds from its index (`path_file_ids` in `in
 
 This happens when two machines use one identity (a cloned disk, a restored backup of the client's
 state) and both hand out the same file ids. To take over an identity safely, ask the server
-where its ids end:
+where its ids end. (Transitional, and no Glaze client calls it today: `recover` and `takeover`
+use the catalog maximum plus a gap. The official counterpart is "inherit backup state", not yet
+captured; see [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review).)
 
 ```
 GET /glaze/v1/hosts/<hguid>/max-file-id

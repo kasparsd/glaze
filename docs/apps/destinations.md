@@ -31,7 +31,7 @@ destination instead of hard-coding it.
 | Second factor | optional TOTP (`replica`: TOTP or SMS) | SMS or TOTP |
 | Create account, reset password | none in the app; the owner uses the server's admin CLI | links to backblaze.com |
 | Cost per backup | free | one licence per backup (computer) |
-| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`), verifies and decrypts them | Backblaze's web ZIP restored an official-client upload. Restore for Glaze uploads remains unverified |
+| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`, **transitional**: the official `download_b1_files_from_vault` isn't captured, see [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)), verifies and decrypts them | Backblaze's web ZIP restored an official-client upload. Restore for Glaze uploads remains unverified |
 | What the server can read | file contents never; paths stay in the encrypted catalog (proposed) | contents and paths of files the official client uploads |
 | Recovery key | 32 base32 characters in 8 groups of 4, shown once at setup (`recovery: ready`) | none: `recovery: unsupported` |
 | What the app says about status | "Your files are backed up" | "Uploaded to Backblaze … Backblaze app still protects this Mac", never "backed up" |
@@ -66,10 +66,12 @@ interface Destination {
 }
 ```
 
-A Glaze server describes itself through a small unauthenticated endpoint, proposed as
-`GET /glaze/v1/info` → `{product: "glaze", version, name, capabilities}`. A server that does
-not answer it, and has the production hostnames, is Backblaze. A server that answers neither is
-"not a backup server", which is the most useful error setup can give.
+A Glaze server could describe itself through a small unauthenticated endpoint, proposed as
+`GET /glaze/v1/info` → `{product: "glaze", version, name, capabilities}`. **Not built, and withdrawn
+for now:** the project rule is not to invent endpoints (AGENTS.md), and no official call serves
+this. It needs evidence of what a server can answer with official calls alone before it comes
+back ([protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)). A server that does not answer it, and has the production hostnames, is Backblaze. A server that
+answers neither is "not a backup server", which is the most useful error setup can give.
 
 ## Setup, step by step
 
@@ -192,8 +194,10 @@ Implemented: only the Backblaze rule in the last row and the engine's `unverifie
 - Adding a destination uses the same steps 1–3, plus scanning the server's setup QR code.
 - The app can hold more than one destination (Backblaze account and a home server) and lists
   computers per destination (Future; the iOS app is not implemented yet).
-- Open: whether a Glaze server can list an account's computers to the phone (Backblaze does
-  this through the account; the emulator has no such call yet).
+- Open: whether a Glaze server can list an account's computers to the phone. Backblaze does it
+  with `list_b1_computers`. The server has `GET /glaze/v1/hosts` (transitional, used by `recover`)
+  and not the official call, because that call's non-empty response isn't captured
+  (capture F7, [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)).
 - Restoring on the phone from a Glaze server needs the computer's key, which only that computer
   has. The phone can list and request; it can restore only once recovery keys exist.
 
@@ -229,7 +233,7 @@ Future (not built, not in the mocks yet):
 
 ## Open questions
 
-- `/glaze/v1/info`: shape, and whether it may reveal the sign-in mode. Needs a server change.
+- `/glaze/v1/info`: not built and withdrawn until an official call can serve it (see above).
 - Backblaze restore for Glaze uploads: determine the native inner records and
   catalog publication, then verify restore of a single-file and a multi-chunk
   upload. The native Restore app's response format is also open.

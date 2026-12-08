@@ -12,15 +12,16 @@ wire), REPORTED (the client's author said so), ASSUMED.
 ## Gaps today (2026-12-08)
 
 Gaps 1, 2 and 3 are closed (steps 1 and 2 below). Gap 4 is half closed: Glaze writes the `bz_done`
-log locally and doesn't publish it (step 3 below). They stay in the table with their evidence.
+log locally and doesn't publish it (step 3 below). Gap 5 was reviewed in step 4: no endpoint could be
+switched or removed, and each is marked transitional. They stay in the table with their evidence.
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
 | 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed.** Both destinations plan as the client does (`pack::plan_official`): files under 2.5 MiB whole and batched (up to 999 files or 2.5 MiB), medium files whole and one per POST, files over 100 MiB in 10 MiB parts, one part per POST. Cutoffs are named constants in `bzkit/src/pack.rs` | REPORTED, version-specific ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
-| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | **Half closed.** The log is written locally, append-only, for both destinations ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)). It is not uploaded: `bz_comb`'s byte layout is unverified, so `upload_bz_comb` stops at an "unverified format" error. Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery; nothing on Backblaze | v5 line layout from public parsers; `bz_comb` container start captured, inner layout unverified |
-| 5 | Server endpoints | the datacenter API only | self-hosted adds `/glaze/v1/get_chunk` (fetch by fileId and timestamp), `blobs`, `hosts`, `max-file-id` ([recovery.md §3](recovery.md#3-server-api-glaze-extension-under-glazev1)) | the restore direction (`download_b1_files_from_vault`) is unverified |
+| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | **Half closed.** The log is written locally, append-only, for both destinations ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)). It is not uploaded: `bz_comb`'s byte layout is unverified, so `upload_bz_comb` stops at an "unverified format" error. Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery, and stays until the official one can be uploaded and read back (step 4); nothing on Backblaze | v5 line layout from public parsers; `bz_comb` container start captured, inner layout unverified |
+| 5 | Server endpoints | the datacenter API only | **Reviewed, not closed (step 4).** Self-hosted still adds `/glaze/v1/get_chunk`, `blobs`, `hosts` and `max-file-id`. None has an official replacement documented well enough to implement, so each stays, marked transitional in code, with the capture that unblocks it ([table below](#glaze-only-endpoints-and-behaviours-step-4-review)) | request of `list_b1_computers` CONFIRMED, its non-empty response and the whole vault download (`download_b1_files_from_vault`) and `inherit_backup_state_*` are not captured |
 | 6 | Key custody | public key on the client; private key on Backblaze's servers (escrow, or PEK-protected) | self-hosted: the private key never leaves the client (recovery key) | REPORTED |
 
 Gap 6 is about who holds the private key, not about the bytes uploaded. Keeping the private key on
@@ -119,9 +120,67 @@ Each step lands on its own and keeps both destinations restorable.
    - **Next check.** Compare a real client's `bz_done` with Glaze's for the same files (from the
      capture above, or by installing the stock client on the same tree). Differences in flags,
      thread, timestamps or the `-`/`!` shapes are fixed in one place, `bzkit::bzdone`.
-4. **Retire the Glaze extensions (gaps 4, 5).** Once restore works from the official catalog and
-   the official restore path, recovery reads `bz_done` instead of Glaze segments, and
-   `/glaze/v1/*` goes away. Until restore is verified the extensions stay, marked transitional.
+4. **Retire the Glaze extensions (gaps 4, 5). Reviewed 2026-12-08: nothing can be retired yet.**
+   Every Glaze-only endpoint and behaviour was checked against the captures and docs. None has an
+   official request and response documented well enough to implement faithfully, so none was
+   switched or removed, and every e2e scenario keeps its current path. Each is marked
+   `TRANSITIONAL` in code with the official call it stands in for. The table says what is
+   missing; the capture requests follow it. `/glaze/v1/*` goes away call by call as those
+   captures land.
+
+## Glaze-only endpoints and behaviours (step 4 review)
+
+| Glaze-only | Official equivalent | Evidence | Action | What unblocks it |
+|---|---|---|---|---|
+| `POST /glaze/v1/get_chunk` (raw chunk by fileId and timestamp) | `POST api/download_b1_files_from_vault`, the Restore app's transport (since 9.0.1.778) | RE only: call names, batching constants, local `FileChunks` schema. No request or response body captured. The app has had no bzff decoder since 10.0.1, so the response is probably server-packaged, which would also mean the server decrypts, impossible for a backup whose private key it never holds | Kept, transitional | F1 and F3: one traced restore of a small and a multi-chunk file, recording the response framing and whether it is sealed `bzff` or plaintext |
+| `GET /glaze/v1/hosts` (the account's backups, with `hasEnvelope` and `meta`) | `POST api2/list_b1_computers` on the account's `caNNN` host | Request CONFIRMED (bearer `Authorization` + `Account-Id`, body `{}`; no-2FA and TOTP). Response captured only as `200 []` for an account with no computer. Item fields unknown. `hasEnvelope` and `meta` have no official place | Kept, transitional. Implementing the emulator's route would mean guessing the item shape | F7: trace `list_b1_computers` for an account with two backed-up computers (one renamed), record the array's fields. Then the client can call it and the emulator can answer it; `hasEnvelope` and the backup name then need a home (see blobs) |
+| `PUT/GET/DELETE /glaze/v1/blobs/catalog/<drive>` (encrypted catalog) | the uploaded `bz_done` in `bz_comb` (`upload_bzcomb`), read back by `inherit_backup_state_*` | `bz_comb` container start captured, inner layout not. No `inherit_backup_state_*` call captured; the emulator's handlers for them are placeholders | Kept, transitional | E1 (the `bz_comb` capture below) and E5 (inherit flow) |
+| blobs `envelope` (data and catalog keys wrapped by the recovery key) | none: Backblaze escrows the private key (or re-wraps it with a PEK via `set_pek`) | Gap 6: Glaze keeps the private key off the server on purpose | Kept. Not a protocol gap to close: no wire format is invented for the official side, and Backblaze never sees it | Nothing. It stays unless the official `set_pek` model is judged enough for self-hosting |
+| blobs `meta` (name, drive counts; plaintext) | none | Lets `recover` name a backup before keys are entered | Kept, transitional (rides on `hosts`) | Same as `hosts` |
+| `GET /glaze/v1/hosts/<hguid>/max-file-id` | the client's `bzfileids.dat`, and the state "inherit backup state" hands a new machine | No client calls it (only the emulator's checks and the load test); recover and takeover use the catalog maximum plus a gap | Kept, transitional, unused by the client | E5, then delete |
+| Encrypted catalog and `recover` / `takeover` reading it (`catalog.rs`, `profile.rs`) | rebuild state from the uploaded `bz_done` via inherit | `upload_bz_comb` returns `Error::BzCombUnverified`; inherit flow undocumented | Kept | E1 and E5 |
+| `GET /glaze/v1/info` (proposed in `destinations.md`) | none; discovery would need an official call | Not built, not called by any client | Not built; the proposal conflicts with the rule and is withdrawn until an official call serves it | Evidence of what a Glaze server can answer with official calls alone |
+
+**Recovery from the official catalog is blocked, confirmed.** The official model rebuilds state
+from the `bz_done` the client uploaded inside `bz_comb`. Two things are missing, either of which
+alone blocks it:
+
+1. Glaze can't upload `bz_comb`: `upload_bz_comb` stops at `Error::BzCombUnverified`, and nothing
+   calls it. A lost machine therefore loses its `bz_done`, and nothing on the server holds it.
+2. Glaze can't read it back: `inherit_backup_state_info[_secure]`, `_download_request`,
+   `_download_one_bzdone`, `_download_commit` and `_client_unfreeze` have no captured request or
+   response. The emulator's handlers return placeholders, not a modelled format.
+
+So the encrypted catalog stays the only thing that rebuilds an index. There is one faithful step
+that would come before the captures, and it was not taken: `bz_done` holds, per chunk, the
+fileId and the chunk's timestamp (in the fguid), the path, size, modification time and SHA-1, and
+a large file's part numbers. A recovery could rebuild index rows from those bytes, using the
+local file as input (a restored Time Machine copy, say). It would not help a lost machine, whose
+`bz_done` is gone. The only way to put it on the server today is a Glaze-only blob of the raw log,
+which is a Glaze wire format that leaks paths in the clear, so it was not built. When E1 and E5
+land, recovery reads `bz_done` through inherit, for versions written with the official envelope.
+Versions written with the older Glaze payload (a sealed key in the index) have no official
+record of their key, so the encrypted catalog would have to keep serving them, or those
+versions be re-uploaded.
+
+### Captures that unblock step 4
+
+Add to [capture-plan.md](../protocol/capture-plan.md) (F7 and E5 are new there):
+
+- **F7, `list_b1_computers` with data.** Restore app tracing, account with two backed-up
+  computers, one renamed. Record the response array's field names and types (hguid, name,
+  last-backup time, cluster), the order, and whether a deleted computer still appears. Also the
+  same call after SMS 2FA on a `caNNN` cluster.
+- **F1 and F3, `download_b1_files_from_vault`.** Request and response bodies, whether the answer
+  is sealed `bzff` chunks (then switch `get_chunk` to it and keep the unseal on the client) or
+  plaintext or a zip (then `get_chunk` stays: an own-key restore needs the sealed bytes).
+- **E1, `bz_comb`.** The six-point list under step 3.
+- **E5, inherit backup state.** On a second Mac, sign in to the same account and choose to
+  inherit the first one's backup. Record every `inherit_backup_state_*` request and response in
+  order: the id the info call returns, `download_request` and what `download_one_bzdone` sends
+  back (the whole `bz_done`, a day at a time?), what `download_commit` and `client_unfreeze`
+  change, and the local files written (`bz_done_*`, `bzfileids.dat`). With the same backup,
+  confirm the new Mac then dedups and continues without re-uploading.
 
 ## What is not a gap
 

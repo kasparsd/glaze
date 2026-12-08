@@ -18,13 +18,23 @@ client and verified against production. That makes it a server you can run yours
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
 | upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
 | catalog | `POST /api/upload_bzcomb` (multipart: `bzdata` and `dstfilename=bz_comb_YYYYMMDD_N.bzcf`; `Authorization: <bz_auth_token>`). **Modelled, not verified**: the bytes are stored as sent (blob `bzcomb/<name>`), as the container layout is unknown. Nothing in Glaze calls it yet ([protocol-parity.md](../../docs/approach/protocol-parity.md)) |
-| restore | `POST /glaze/v1/get_chunk` with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without `timestamp` reads a chunk stored before stamps existed |
+| restore | `POST /glaze/v1/get_chunk` (**glaze extension, transitional**) with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without `timestamp` reads a chunk stored before stamps existed |
 | blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
 | hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
 | max id | `GET /glaze/v1/hosts/<hguid>/max-file-id` (**glaze extension**; session authToken of the owning account, or the host's own write token) → `{hguid,maxFileId,chunks}` |
 
 The blob and hosts endpoints support recoverable backups; see
 [docs/approach/recovery.md](../../docs/approach/recovery.md) §3.
+
+**Every `/glaze/v1/*` endpoint is transitional.** The project rule is not to invent endpoints, so
+each one stays only until the official call it stands in for can be implemented faithfully:
+`get_chunk` for `download_b1_files_from_vault`, `hosts` for `list_b1_computers`, the catalog blobs
+and `max-file-id` for `bz_comb` and `inherit_backup_state_*`. Each route's doc comment in
+`src/routes/glaze.ts` and `src/routes/live.ts` names the call and the missing evidence; the
+full table and the captures that unblock them are in
+[protocol-parity.md](../../docs/approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review).
+Nothing is removed yet because the official requests and responses aren't captured. There is no
+`/glaze/v1/info`.
 
 - **Real codec only.** Uploads are decoded with `packages/protocol-ts/src/bzmany2.ts`. The pod
   checks framing, `totalSize`, the index SHA-1, each chunk's SHA-1, JAMCRC trailer, type digit,

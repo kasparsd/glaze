@@ -8,7 +8,7 @@
 //   POST /api2/get_b1_upload_urls             JSON   → uploadTargets [{cvt,url}]
 //   POST /api/upload_batch_of_files           raw bz_many_files_2, validated like the real pod
 //   POST /api/upload_bzcomb                   multipart bzdata + dstfilename: stored opaque (MODELLED)
-//   POST /glaze/v1/get_chunk                  glaze extension (not Backblaze): raw chunk bytes
+//   POST /glaze/v1/get_chunk                  glaze extension (not Backblaze): raw chunk bytes (TRANSITIONAL)
 //
 // Uploads are decoded with the canonical codec (packages/protocol-ts), never a stand-in.
 //
@@ -231,6 +231,14 @@ r.post('/api/upload_bzcomb', (req: Request, res: Response, next: NextFunction) =
 // glaze extension: own-key restore needs the exact stored chunk bytes back
 // ---------------------------------------------------------------------------
 
+/**
+ * TRANSITIONAL. Stands in for `POST /api/download_b1_files_from_vault`, the Restore app's chunk
+ * download (since 9.0.1.778). Missing evidence: its request and response bodies are not captured
+ * (capture-plan F1, F3). The app has had no bzff decoder since 10.0.1, so the vault response is
+ * probably server-packaged and decrypted, which an own-key restore cannot use (the server never
+ * holds a Glaze backup's private key). If F1 shows sealed chunks, switch to it. Until then the
+ * client needs the exact stored `bzff` bytes, which only this route returns.
+ */
 r.post('/glaze/v1/get_chunk', (req: Request, res: Response) => {
   const b = (req.body ?? {}) as { hguid?: string; fileId?: string; timestamp?: string; authToken?: string };
   const t = live.writeToken(b.authToken);

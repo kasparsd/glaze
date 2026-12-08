@@ -4,6 +4,13 @@
 //! records needed to fetch and decrypt it, so a fresh machine can rebuild its index from the
 //! server. Segments are deflated JSON sealed with AES-256-GCM under the catalog key; the AAD binds
 //! each to its backup and drive, so a segment can't be replayed under another name.
+//!
+//! **Transitional.** The official catalog is the `bz_done` log, uploaded inside `bz_comb` and read
+//! back by "inherit backup state". Recovery can't move onto it yet: `bzdone::upload_bz_comb` is
+//! gated (the `bz_comb` layout is not captured) and no `inherit_backup_state_*` request or
+//! response is documented. This catalog stays, and covers data the official log can't (versions
+//! written with the older Glaze payload), until both captures land. See
+//! docs/approach/protocol-parity.md, "Glaze-only endpoints".
 
 use crate::drives::{Drive, DriveCache};
 use crate::error::{Error, Result};

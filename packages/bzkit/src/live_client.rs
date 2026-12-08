@@ -604,6 +604,10 @@ impl LiveClient {
     /// Fetch a stored chunk from a self-hosted glaze server. The host's `bz_auth_token` authorizes
     /// reading the exact bzff32x bytes for the client to verify and decrypt locally.
     ///
+    /// TRANSITIONAL. Stands in for `download_b1_files_from_vault` (the Restore app's chunk
+    /// download). Missing evidence: that call's request and response are not captured, and the
+    /// response is probably server-packaged rather than raw `bzff` (capture-plan F1, F3).
+    ///
     /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), timestamp (14 digits),
     /// authToken}` → bytes. The server keys a stored chunk by fileId plus the upload's
     /// timestamp (the chunk header's `YYYYMMDDHHMMSS`), the way an fguid does, because every
@@ -704,6 +708,12 @@ impl LiveClient {
     }
 
     /// PUT /glaze/v1/blobs/<name> — atomically replace one of this host's blobs.
+    ///
+    /// TRANSITIONAL (this and the other blob calls). The catalog segments stand in for the
+    /// uploaded `bz_done` in `bz_comb`, which is gated until its layout is captured (E1); the
+    /// `envelope` and `meta` blobs have no official equivalent (Glaze keeps the data key off the
+    /// server). Recovery from the official catalog also needs the `inherit_backup_state_*`
+    /// request and response (E5).
     pub async fn put_blob(&self, hs: &HostSession, name: &str, bytes: Vec<u8>) -> Result<()> {
         let url = self.blob_url(name)?;
         let (status, data) = self
@@ -776,6 +786,10 @@ impl LiveClient {
 
     /// GET /glaze/v1/hosts with a signed-in session: the account's backups (raw JSON objects:
     /// `hguid`, `nqhost`, `registeredAt`, `lastSync`, `hasEnvelope`, `meta`).
+    ///
+    /// TRANSITIONAL. Stands in for `api2/list_b1_computers`. Its request is CONFIRMED (bearer
+    /// `Authorization` + `Account-Id`, body `{}`), but only an empty `[]` response was captured,
+    /// so the item fields are unknown (capture-plan F7). Switch once they are.
     pub async fn list_hosts(&self, s: &B2Session) -> Result<Vec<Value>> {
         let url = join(&self.endpoints.b2_api_url, "glaze/v1/hosts");
         let (status, data) = self

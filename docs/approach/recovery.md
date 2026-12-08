@@ -23,7 +23,8 @@
 catalog below is still what rebuilds an index. The log is not uploaded yet, so a lost machine
 loses it. It holds paths in the clear, so it will only ever leave the machine in the official
 encrypted `bz_comb` form. Step 4 of [protocol-parity.md](protocol-parity.md) moves recovery onto
-it.
+it once `bz_comb` and the inherit flow are captured. The 2026-12-08 review found both missing, so
+recovery still reads the encrypted catalog.
 
 ## 1. Key hierarchy (per backup)
 
@@ -134,8 +135,14 @@ Server blob `catalog/<drive id>`:
 
 ## 3. Server API (glaze extension, under `/glaze/v1/`)
 
-Not Backblaze protocol. The production destination has no equivalent, so recovery there is
-unsupported, and the client says so.
+Not Backblaze protocol, and **transitional**. The production destination has no equivalent, so
+recovery there is unsupported, and the client says so. Each call stands in for an official one that
+isn't captured well enough to implement, so none was switched or removed (step 4 review in
+[protocol-parity.md](protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)):
+`get_chunk` for `download_b1_files_from_vault`, `hosts` for `list_b1_computers`, the `catalog/*`
+blobs for the uploaded `bz_done` in `bz_comb` read back by `inherit_backup_state_*`, and
+`max-file-id` (no client calls it) for the same inherit flow. The `envelope` and `meta` blobs have
+no official counterpart: Glaze keeps the data key off the server on purpose (gap 6).
 
 | Call | Auth | Behaviour |
 |---|---|---|
@@ -211,8 +218,13 @@ the token's host; a token never reaches another host's blobs.
 
 ## 5. What this does not do yet
 
-- Reading the highest fileId from the server: it has no such call, so `recover` and `takeover`
-  use the catalog maximum plus a safety gap.
+- Reading the highest fileId from the server: the server has `max-file-id` (§3), but no client
+  calls it, so `recover` and `takeover` use the catalog maximum plus a safety gap. Using it would
+  rely on another Glaze-only call; the official route is the state "inherit backup state" hands over.
+- Recovery from the official catalog. Blocked, confirmed: `upload_bz_comb` is gated
+  (`Error::BzCombUnverified`), so the `bz_done` never reaches the server, and no
+  `inherit_backup_state_*` request or response is captured to read it back. The encrypted catalog
+  stays until captures E1 and E5 land (protocol-parity.md, step 4).
 - Recording the backup's source paths for the recovered machine: after `recover`, run
   `backup <paths>` once.
 

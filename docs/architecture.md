@@ -45,7 +45,8 @@ The emulator's all-in-one tier serves the live flow on the real codec, so "works
 The same suite sends Rust's native envelope to the loopback pod and verifies its
 stored bytes with Node's crypto and zlib implementations.
 Glaze-only extensions (`POST /glaze/v1/get_chunk` for own-key restore, blobs, the host list and `max-file-id`) live under
-`/glaze/` so they can't be mistaken for Backblaze protocol.
+`/glaze/` so they can't be mistaken for Backblaze protocol. All of them are **transitional**: each names the official call it
+stands in for and the capture that would replace it ([protocol-parity.md](approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)).
 
 Data model: account → **backup** (CLI `--prefix`; one hguid, key, index and destination, like a
 Backblaze computer) → **drive** (a volume) → files. See

@@ -116,6 +116,7 @@ Key question A3 answers: when is the vault byte stream raw sealed chunks, and wh
 | E2 | Upload chunks, then **interrupt before the catalog uploads** | whether the files show up in restore; cleanup timing ("the server cleans up chunks no `bz_done` records") |
 | E3 | `filecheck` and self-heal after deleting `bz_done` locally | what the client re-sends, how it learns state from the server |
 | E4 | Keep-version setting: 30 days versus 1 year versus forever; after the window, check pruning | when and how old versions disappear, and whether `bz_done` is rewritten |
+| E5 | On a second Mac, sign in to the same account and inherit the first Mac's backup ("inherit backup state") | every `inherit_backup_state_*` request and response in order, plus the local files written | what `download_one_bzdone` returns (a day at a time?), what `download_commit` and `client_unfreeze` change, whether the new Mac then dedups and continues. Settles recovery from the official catalog (step 4) |
 
 ### Phase F: restore transports (settles gap 5 and the key question)
 
@@ -127,6 +128,7 @@ Key question A3 answers: when is the vault byte stream raw sealed chunks, and wh
 | F4 | Restore app after a modify (version) and after a delete | same | which version it picks, how deleted files show |
 | F5 | Web zip restore of the same selection | HAR + `restoreinfo` | compare zip contents with F1 byte for byte |
 | F6 | Restore app: unreachable vault, expired session, wrong password (error shapes) | tracing | error codes, retry intervals (`download_candidate_list.retry_interval_sec`) |
+| F7 | Restore app, account with two backed-up computers (one renamed), then the same call after SMS 2FA | tracing: `list_b1_computers` | the response array's fields (hguid, name, last backup, cluster), order, deleted computers. Settles the host-listing half of step 4 |
 
 For F1: if the app's `download_b1_files_from_vault` returns plaintext, the "escrow key is enough to
 restore from raw chunks" claim doesn't apply to this path and Glaze keeps `get_chunk`-style retrieval
