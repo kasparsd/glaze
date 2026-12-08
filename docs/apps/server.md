@@ -229,7 +229,7 @@ few minutes. Never set `BZ_DEBUG=1` on an exposed server.
 `npm run -w @glaze/emulator load-test` (`apps/emulator/scripts/load-test.ts`) drives a real
 server process through the real upload path with synthetic batches and reports records/s and
 RSS as the store grows. Results: [bench/results-2026-12-08-server-sqlite.md](../../bench/results-2026-12-08-server-sqlite.md).
-Rough sizing: metadata is about 100 bytes per chunk record (300,000 records is tens of MB of
+Rough sizing: metadata is about 250 bytes per chunk record (300,000 records is about 72 MiB of
 SQLite), so disk is dominated by the chunks themselves.
 
 ## Environment
