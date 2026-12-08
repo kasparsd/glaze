@@ -15,6 +15,9 @@ Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../
 
 ## Build and run
 
+From the repo root, `make mac-run` builds and launches the app; `make help` lists the rest.
+The commands below are what those targets run.
+
 ```sh
 swift build && swift test            # library + tests
 swift run Glaze                      # from source (finds ../../target/{release,debug}/bzclient)

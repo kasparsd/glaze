@@ -48,6 +48,10 @@ cargo build --release -p bzclient      # cross-platform client
 
 # Swift protocol library (macOS)
 cd packages/BackblazeKit && swift build && swift test
+
+# Glaze for macOS (see `make help` for all targets)
+make mac-run               # build build/Glaze.app and launch it
+make mac-test              # Swift tests for the macOS app
 ```
 
 Running a glaze server for a family (durability, backing the server up, systemd/launchd):
