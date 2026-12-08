@@ -3,6 +3,24 @@
 These rules apply to every agent working in this repository: human-directed sessions,
 subagents and automated jobs.
 
+## Protocol: upload exactly what the official client uploads
+
+Glaze speaks the Backblaze Personal Backup protocol, to Backblaze and to a self-hosted Glaze
+server alike. The data Glaze uploads and the metadata that goes with it must match what the
+official client sends:
+
+- payload envelope, compression and key sealing
+- chunk and batch sizing
+- fileIds, fguids and chunk headers
+- the `bz_done` / `bz_comb` catalog
+
+Glaze improves only client-side logic and behaviour: detecting what needs uploading, scheduling,
+the local index, resource use and the interface. Don't invent a Glaze-only wire format, payload,
+catalog or endpoint, and don't add a self-hosted shortcut the official protocol doesn't have.
+Where the official behaviour is unknown, say so and propose a capture or check; don't guess.
+Gaps that remain today, and the order to close them, are in
+[docs/approach/protocol-parity.md](docs/approach/protocol-parity.md).
+
 ## User interfaces: platform components, not imitations
 
 Glaze apps must look and behave like they were built by the platform vendor. Build every

@@ -43,9 +43,15 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   "bzfileids too large" stop came from capping that at 1 GB of RAM (REPORTED,
   [source](https://www.reddit.com/r/backblaze/comments/885gey/_/dwlq1ct/)). The server prunes old versions by
   seeing that a fileId's contents were replaced, without knowing the filename
-  (REPORTED, see §4 server-side consumers). Glaze doesn't follow this. Each upload
-  of a changed file takes fresh fileIds, so Backblaze can't link two versions of
-  the same path. Whether old Glaze versions ever expire there is unverified
+  (REPORTED, see §4 server-side consumers). Glaze's Backblaze uploads follow
+  this. The index keeps a `file_ids` table, its `bzfileids.dat`, mapping each
+  path and chunk position to one fileId for life, and every later version of the
+  path reuses it. Self-hosted uploads still take fresh fileIds per upload, because
+  the Glaze server fetches chunks by fileId alone; closing that is step 2 of
+  [protocol-parity.md](../approach/protocol-parity.md). Whether Backblaze actually links
+  and ages out Glaze versions is unverified: its pruning reads the uploaded
+  `bz_done`, which Glaze doesn't publish, and Glaze splits files into 62,096-byte
+  chunks rather than the stock client's whole files and 10 MB parts
   ([destinations open questions](../apps/destinations.md#open-questions)).
 
 ## 2. `bz_many_files_2` batch

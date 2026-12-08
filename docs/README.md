@@ -12,6 +12,7 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | Raw capture log (evidence behind the spec) | [protocol/capture-log.md](protocol/capture-log.md) |
 | Live API verification report | [protocol/api-verification.md](protocol/api-verification.md) |
 | Client version history (27 macOS builds, 8.5 → 10.0.4: what changed and what didn't) | [protocol/client-revisions.md](protocol/client-revisions.md) |
+| Protocol parity: where Glaze uploads still differ from the official client, and the plan | [approach/protocol-parity.md](approach/protocol-parity.md) |
 | Reverse-engineering methodology | [approach/methodology.md](approach/methodology.md) |
 | Backup engine design | [approach/engine-design.md](approach/engine-design.md) |
 | Backups and drives (data model; maps Backblaze's computer/drive to prefixes) | [approach/backups-and-drives.md](approach/backups-and-drives.md) |

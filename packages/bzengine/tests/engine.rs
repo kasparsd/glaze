@@ -228,6 +228,51 @@ fn native_upload_requeues_an_unchanged_legacy_version_once() {
     );
 }
 
+fn native_upload_pass(ix: &Index, opts: &UploadOptions) -> Vec<u64> {
+    let mut job = UploadJob::plan_backblaze(ix, HGUID, &keys().public_key, opts)
+        .unwrap()
+        .unwrap();
+    let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+    let mut ids = Vec::new();
+    for batch in 0..job.batch_count() {
+        let sealed = job.seal(batch, &HashSet::new()).unwrap();
+        ids.extend(sealed.records.iter().map(|r| r.file_id));
+        commit_batch(ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+    }
+    ids
+}
+
+#[test]
+fn native_versions_of_a_path_reuse_its_file_ids() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    let path = t.root.join("grows.bin");
+    let opts = UploadOptions {
+        chunk_plaintext: 16,
+        ..UploadOptions::default()
+    };
+    std::fs::write(&path, [1u8; 20]).unwrap();
+    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
+    let first = native_upload_pass(&ix, &opts);
+    assert_eq!(first.len(), 2);
+
+    std::fs::write(&path, [2u8; 40]).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
+    let second = native_upload_pass(&ix, &opts);
+    assert_eq!(second.len(), 3);
+    assert_eq!(second[..2], first[..], "the same path keeps its fileIds");
+    assert!(!first.contains(&second[2]));
+    assert_eq!(ix.counts_backblaze().unwrap().uploaded, 1);
+    assert_eq!(ix.latest_version(&key(&path)).unwrap().len(), 3);
+}
+
 fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
     let mut out = Vec::new();
     restore_file(

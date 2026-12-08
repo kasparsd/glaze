@@ -1,8 +1,10 @@
 //! The upload pipeline: plan → seal → (caller uploads) → commit/reject.
 //!
 //! * **Plan** ([`UploadJob::plan`], [`UploadJob::plan_backblaze`]): read pending files from the
-//!   index, reserve consecutive fileIds, and pack chunks into budgeted batches. Each file
-//!   version has a fresh AES-128 key. Self-hosted jobs seal these keys separately for the index.
+//!   index, assign fileIds, and pack chunks into budgeted batches. Self-hosted jobs reserve
+//!   fresh consecutive fileIds; Backblaze jobs reuse each path's fileIds, as the stock client
+//!   does, so the server can build its version history. Each file version has a fresh AES-128
+//!   key. Self-hosted jobs seal these keys separately for the index.
 //! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then encrypt
 //!   and frame them in parallel (CPU, rayon). Each file's stat is re-checked before every read:
 //!   a file that changes mid-job is dropped from the job and stays queued for the next pass,
@@ -145,7 +147,7 @@ fn pending_files(index: &Index, native: bool) -> Result<Vec<(String, Stat)>> {
     // Follow bztransmit's queue discipline (docs/protocol/spec.md §4): promote the smallest
     // pending file from each distinct drive so every attached volume immediately records backup
     // activity, then keep the remaining files in (size ASC, path ASC) order. Every pass always
-    // starts files at byte 0 with fresh fileIds, so there is no mid-file resumption to schedule.
+    // starts files at byte 0, so there is no mid-file resumption to schedule.
     let mut drives = DriveCache::default();
     let mut seen_drives = HashSet::new();
 
@@ -249,9 +251,24 @@ impl UploadJob {
             .iter()
             .map(|&size| chunk_count(size, opts.chunk_plaintext))
             .collect();
-        let first = index.allocate_file_ids(n_chunks.iter().sum())?;
-        for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
-            chunk.file_id += first;
+        if native {
+            // Backblaze keys version history on the fileId, so every version of a path reuses
+            // the path's fileIds (docs/protocol/spec.md §1).
+            let wanted: Vec<(&str, u64)> = files
+                .iter()
+                .zip(&n_chunks)
+                .map(|(f, &n)| (f.path.as_str(), n))
+                .collect();
+            let ids = index.backblaze_file_ids(&wanted)?;
+            for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
+                chunk.file_id = ids[chunk.source][chunk.chunk_index as usize];
+            }
+        } else {
+            // Self-hosted restores fetch chunks by fileId, so each upload takes fresh ones.
+            let first = index.allocate_file_ids(n_chunks.iter().sum())?;
+            for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
+                chunk.file_id += first;
+            }
         }
         let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
         let (sealing, version_keys) = if native {

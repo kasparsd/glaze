@@ -9,6 +9,7 @@
 
 use crate::error::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -237,19 +238,6 @@ impl Index {
                updated_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS files_state ON files(state);
-             CREATE TABLE IF NOT EXISTS chunks(
-               file_id     INTEGER PRIMARY KEY,
-               path        TEXT NOT NULL,
-               chunk_index INTEGER NOT NULL,
-               offset      INTEGER NOT NULL,
-               len         INTEGER NOT NULL,
-               sealed_key  BLOB NOT NULL,
-               content_sha1 BLOB NOT NULL,
-               batch_fguid TEXT NOT NULL,
-               cvt         TEXT NOT NULL,
-               uploaded_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);
              CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS drives(
                id TEXT PRIMARY KEY, label TEXT NOT NULL, root TEXT NOT NULL,
@@ -275,8 +263,15 @@ impl Index {
                path TEXT NOT NULL, version_key BLOB NOT NULL, size INTEGER NOT NULL,
                sha1 BLOB, uploaded_at INTEGER NOT NULL,
                PRIMARY KEY(path, version_key)
+             );
+             CREATE TABLE IF NOT EXISTS file_ids(
+               path    TEXT NOT NULL,
+               part    INTEGER NOT NULL,
+               file_id INTEGER NOT NULL UNIQUE,
+               PRIMARY KEY(path, part)
              );",
         )?;
+        Self::init_chunks(&conn)?;
         // The drive a completed file belongs to, so the catalog can be built per drive without
         // touching the filesystem. NULL until first uploaded or first catalogued (older indexes).
         let has_drive = conn
@@ -287,6 +282,56 @@ impl Index {
         }
         conn.execute_batch("CREATE INDEX IF NOT EXISTS files_drive ON files(drive, path);")?;
         Ok(Index { conn })
+    }
+
+    /// Create or migrate the chunks table.
+    ///
+    /// A Backblaze fileId names a file path, not one upload: every version of a path is uploaded
+    /// under the same short fileId, and Backblaze builds version history and prunes old versions
+    /// from that (docs/protocol/spec.md §1). So native chunk rows share a fileId across versions
+    /// and are unique per (fileId, version). Self-hosted restores fetch chunks by fileId alone,
+    /// so those fileIds stay unique on their own.
+    fn init_chunks(conn: &Connection) -> Result<()> {
+        const COLUMNS: &str = "file_id, path, chunk_index, offset, len, sealed_key,
+            content_sha1, batch_fguid, cvt, uploaded_at";
+        let create = "CREATE TABLE chunks(
+               file_id     INTEGER NOT NULL,
+               path        TEXT NOT NULL,
+               chunk_index INTEGER NOT NULL,
+               offset      INTEGER NOT NULL,
+               len         INTEGER NOT NULL,
+               sealed_key  BLOB NOT NULL,
+               content_sha1 BLOB NOT NULL,
+               batch_fguid TEXT NOT NULL,
+               cvt         TEXT NOT NULL,
+               uploaded_at INTEGER NOT NULL,
+               UNIQUE(file_id, sealed_key)
+             );";
+        let exists = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'")?
+            .exists([])?;
+        if !exists {
+            conn.execute_batch(create)?;
+        } else if conn
+            .prepare("SELECT 1 FROM pragma_table_info('chunks') WHERE name = 'file_id' AND pk = 1")?
+            .exists([])?
+        {
+            // Indexes from before native fileIds were stable keyed chunks by fileId alone.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(&format!(
+                "ALTER TABLE chunks RENAME TO chunks_v1;
+                 {create}
+                 INSERT INTO chunks({COLUMNS}) SELECT {COLUMNS} FROM chunks_v1;
+                 DROP TABLE chunks_v1;"
+            ))?;
+            tx.commit()?;
+        }
+        conn.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);
+             CREATE UNIQUE INDEX IF NOT EXISTS chunks_self_hosted_file_id ON chunks(file_id)
+               WHERE length(sealed_key) != {NATIVE_VERSION_TAG_SIZE};"
+        ))?;
+        Ok(())
     }
 
     /// Open an existing index without changing its schema or file permissions.
@@ -807,28 +852,84 @@ impl Index {
     /// On a database error or counter overflow.
     pub fn allocate_file_ids(&self, n: u64) -> Result<u64> {
         let tx = self.conn.unchecked_transaction()?;
-        let seed = u64::try_from(chrono::Utc::now().timestamp_millis())
-            .unwrap_or(0)
-            .saturating_mul(1000);
-        let cur: u64 = tx
-            .query_row("SELECT v FROM meta WHERE k='next_file_id'", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .optional()?
-            .map_or(seed, from_db);
-        let next = cur
-            .checked_add(n)
-            .ok_or_else(|| Error::Other("fileId counter overflow".into()))?;
-        tx.execute(
-            "INSERT INTO meta(k, v) VALUES ('next_file_id', ?1) ON CONFLICT(k) DO UPDATE SET v=?1",
-            params![to_db(next)],
-        )?;
+        let first = reserve_file_ids(&tx, n)?;
         tx.commit()?;
-        Ok(cur)
+        Ok(first)
+    }
+
+    /// The Backblaze fileIds for chunk positions `0..parts` of each `(path, parts)`, the way the
+    /// stock client's `bzfileids.dat` maps a path to its short fileId for life. A path keeps its
+    /// fileIds across versions, deletion and re-creation, so Backblaze can tie every upload of
+    /// it into one version history. New positions draw fresh ids from the counter. Paths with
+    /// no mapping yet reuse the fileIds of their latest native chunks (indexes from before this
+    /// mapping, recovered indexes). Those come from one version only, so they rise with the chunk
+    /// position like every other allocation.
+    ///
+    /// # Errors
+    /// On a database error or counter overflow.
+    pub fn backblaze_file_ids(&self, files: &[(&str, u64)]) -> Result<Vec<Vec<u64>>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut known: Vec<HashMap<u64, u64>> = Vec::with_capacity(files.len());
+        {
+            let mut mapped =
+                tx.prepare_cached("SELECT part, file_id FROM file_ids WHERE path = ?1")?;
+            let mut uploaded = tx.prepare_cached(
+                "SELECT c.chunk_index, c.file_id FROM chunks c JOIN files f ON f.path = c.path
+                 WHERE c.path = ?1 AND c.sealed_key = f.version_key
+                   AND length(c.sealed_key) = ?2",
+            )?;
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO file_ids(path, part, file_id) VALUES (?1, ?2, ?3)",
+            )?;
+            for &(path, parts) in files {
+                let mut ids: HashMap<u64, u64> = mapped
+                    .query_map([path], |r| Ok((from_db(r.get(0)?), from_db(r.get(1)?))))?
+                    .collect::<rusqlite::Result<_>>()?;
+                if (0..parts).any(|p| !ids.contains_key(&p)) {
+                    let latest = uploaded
+                        .query_map(params![path, NATIVE_VERSION_TAG_SIZE], |r| {
+                            Ok((u64::from(r.get::<_, u32>(0)?), from_db(r.get(1)?)))
+                        })?
+                        .collect::<rusqlite::Result<Vec<(u64, u64)>>>()?;
+                    for (part, id) in latest {
+                        if !ids.contains_key(&part)
+                            && insert.execute(params![path, to_db(part), to_db(id)])? == 1
+                        {
+                            ids.insert(part, id);
+                        }
+                    }
+                }
+                known.push(ids);
+            }
+            let missing: u64 = files
+                .iter()
+                .zip(&known)
+                .map(|(&(_, parts), ids)| {
+                    (0..parts).filter(|p| !ids.contains_key(p)).count() as u64
+                })
+                .sum();
+            let mut next = reserve_file_ids(&tx, missing)?;
+            for (&(path, parts), ids) in files.iter().zip(&mut known) {
+                for part in 0..parts {
+                    if let std::collections::hash_map::Entry::Vacant(e) = ids.entry(part) {
+                        insert.execute(params![path, to_db(part), to_db(next)])?;
+                        e.insert(next);
+                        next += 1;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(files
+            .iter()
+            .zip(known)
+            .map(|(&(_, parts), ids)| (0..parts).map(|p| ids[&p]).collect())
+            .collect())
     }
 
     /// # Errors
-    /// On a database error (e.g. a duplicate fileId).
+    /// On a database error (e.g. a chunk already recorded for this fileId and version, or a
+    /// self-hosted fileId already in use).
     pub fn record_chunk(&self, c: &ChunkRecord) -> Result<()> {
         self.conn
             .prepare_cached(
@@ -874,7 +975,7 @@ impl Index {
                     c.batch_fguid, c.cvt, c.uploaded_at
              FROM files f JOIN chunks c ON c.path = f.path AND c.sealed_key = f.version_key
              WHERE f.drive = ?1 AND f.sha1 IS NOT NULL AND length(f.version_key) != ?2
-             ORDER BY f.path, c.file_id",
+             ORDER BY f.path, c.chunk_index",
         )?;
         let mut rows = st.query(params![drive_id, NATIVE_VERSION_TAG_SIZE])?;
         while let Some(r) = rows.next()? {
@@ -911,7 +1012,7 @@ impl Index {
             "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
              FROM chunks WHERE path = ?1 AND sealed_key = (
                SELECT version_key FROM files WHERE path = ?1 AND state = 1)
-             ORDER BY file_id",
+             ORDER BY chunk_index",
         )?;
         let rows = st.query_map(params![path], |r| {
             Ok(ChunkRecord {
@@ -1034,7 +1135,7 @@ impl Index {
     }
 
     /// Import a file as uploaded at the version its `chunks` carry (recovery, takeover). Chunks
-    /// already present (same fileId) are kept.
+    /// already present (same fileId and version, or a self-hosted fileId in use) are kept.
     ///
     /// A stale import never replaces a newer version: when the path already has a completed
     /// version with a different key whose newest chunk is at least as recent as the incoming
@@ -1239,7 +1340,7 @@ impl Index {
     pub fn chunks_of_version(&self, path: &str, key: &[u8]) -> Result<Vec<ChunkRecord>> {
         let mut st = self.conn.prepare_cached(
             "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
-             FROM chunks WHERE path = ?1 AND sealed_key = ?2 ORDER BY file_id",
+             FROM chunks WHERE path = ?1 AND sealed_key = ?2 ORDER BY chunk_index",
         )?;
         let rows = st.query_map(params![path, key], |r| {
             Ok(ChunkRecord {
@@ -1390,9 +1491,32 @@ impl Index {
     }
 }
 
+/// Advance the fileId counter by `n` inside the caller's transaction and return the first id.
+/// The counter starts at `unix_ms * 1000` on first use.
+fn reserve_file_ids(conn: &Connection, n: u64) -> Result<u64> {
+    let seed = u64::try_from(chrono::Utc::now().timestamp_millis())
+        .unwrap_or(0)
+        .saturating_mul(1000);
+    let cur: u64 = conn
+        .query_row("SELECT v FROM meta WHERE k='next_file_id'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .optional()?
+        .map_or(seed, from_db);
+    let next = cur
+        .checked_add(n)
+        .ok_or_else(|| Error::Other("fileId counter overflow".into()))?;
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES ('next_file_id', ?1) ON CONFLICT(k) DO UPDATE SET v=?1",
+        params![to_db(next)],
+    )?;
+    Ok(cur)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn an_index_from_before_drive_tracking_is_migrated_in_place() {
@@ -1580,6 +1704,100 @@ mod tests {
             ix.record_chunk(&mk(10, 0, 3)).is_err(),
             "fileIds are unique"
         );
+    }
+
+    fn native_chunk(file_id: u64, path: &str, idx: u32, tag: u8, at: i64) -> ChunkRecord {
+        ChunkRecord {
+            file_id,
+            path: path.into(),
+            chunk_index: idx,
+            offset: u64::from(idx) * 10,
+            len: 10,
+            sealed_key: vec![tag; NATIVE_VERSION_TAG_SIZE],
+            content_sha1: vec![0; 20],
+            batch_fguid: "g".into(),
+            cvt: "c".into(),
+            uploaded_at: at,
+        }
+    }
+
+    #[test]
+    fn backblaze_file_ids_stay_with_their_path() {
+        let ix = Index::open_in_memory().unwrap();
+        let first = ix.backblaze_file_ids(&[("/a", 2), ("/b", 1)]).unwrap();
+        assert_eq!(first[0].len(), 2);
+        assert_ne!(first[0][0], first[0][1]);
+        assert!(!first[0].contains(&first[1][0]));
+        // The next version of /a, now one chunk longer, keeps its ids and adds one.
+        let again = ix.backblaze_file_ids(&[("/c", 1), ("/a", 3)]).unwrap();
+        assert_eq!(again[1][..2], first[0][..]);
+        let all: HashSet<u64> = first.iter().chain(&again).flatten().copied().collect();
+        assert_eq!(
+            all.len(),
+            5,
+            "/a×3, /b, /c: ids never shared between paths or parts"
+        );
+        // Ids handed out here are never reused by the counter.
+        assert!(ix.allocate_file_ids(1).unwrap() > *all.iter().max().unwrap());
+    }
+
+    #[test]
+    fn backblaze_file_ids_carry_over_from_earlier_native_uploads() {
+        let ix = Index::open_in_memory().unwrap();
+        for c in [
+            native_chunk(5, "/old", 0, 1, 1),
+            native_chunk(6, "/old", 1, 1, 1),
+            native_chunk(7, "/old", 0, 2, 2),
+        ] {
+            ix.record_chunk(&c).unwrap();
+        }
+        // Version 2 (fileId 7) never completed: only the completed version's ids carry over,
+        // so they stay in chunk order.
+        ix.mark_uploaded("/old", &st(20, 1), &[1; 20], &[1; NATIVE_VERSION_TAG_SIZE])
+            .unwrap();
+        let ids = ix.backblaze_file_ids(&[("/old", 3)]).unwrap();
+        assert_eq!(ids[0][..2], [5, 6]);
+        assert!(ids[0][2] > 6);
+    }
+
+    #[test]
+    fn native_versions_share_a_file_id_and_self_hosted_ones_do_not() {
+        let ix = Index::open_in_memory().unwrap();
+        ix.record_chunk(&native_chunk(9, "/n", 0, 1, 1)).unwrap();
+        ix.record_chunk(&native_chunk(9, "/n", 0, 2, 2)).unwrap();
+        assert!(ix.record_chunk(&native_chunk(9, "/n", 0, 2, 3)).is_err());
+        let mut hosted = native_chunk(30, "/s", 0, 1, 1);
+        hosted.sealed_key = vec![1; 256];
+        ix.record_chunk(&hosted).unwrap();
+        hosted.sealed_key = vec![2; 256];
+        assert!(
+            ix.record_chunk(&hosted).is_err(),
+            "self-hosted fileIds are unique"
+        );
+    }
+
+    #[test]
+    fn chunks_keyed_by_file_id_alone_are_migrated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chunks(file_id INTEGER PRIMARY KEY, path TEXT NOT NULL,
+                   chunk_index INTEGER NOT NULL, offset INTEGER NOT NULL, len INTEGER NOT NULL,
+                   sealed_key BLOB NOT NULL, content_sha1 BLOB NOT NULL,
+                   batch_fguid TEXT NOT NULL, cvt TEXT NOT NULL, uploaded_at INTEGER NOT NULL);
+                 CREATE INDEX chunks_path ON chunks(path, uploaded_at);
+                 INSERT INTO chunks VALUES(4, '/n', 0, 0, 10, x'01010101010101010101010101010101',
+                   x'00', 'g', 'c', 1);",
+            )
+            .unwrap();
+        }
+        let ix = Index::open(&path).unwrap();
+        assert_eq!(ix.counts().unwrap().chunks, 1);
+        ix.record_chunk(&native_chunk(4, "/n", 0, 2, 2)).unwrap();
+        drop(ix);
+        assert_eq!(Index::open(&path).unwrap().counts().unwrap().chunks, 2);
     }
 
     #[cfg(unix)]

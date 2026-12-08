@@ -29,7 +29,10 @@ Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-pa
 
 ## Uploading
 
-- fileIds are reserved persistently from a monotonic counter.
+- fileIds are reserved persistently from a monotonic counter. Self-hosted uploads
+  take fresh ones each time. Backblaze uploads reuse each path's fileIds (the
+  index's `file_ids` table, like the stock client's `bzfileids.dat`), because
+  Backblaze ties a file's versions together by fileId.
 - Chunks are planned, sealed and batched into `bz_many_files_2`; sealing is
   pipelined (a producer thread feeds a bounded channel) so hashing/encryption
   overlap network I/O.
