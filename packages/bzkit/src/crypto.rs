@@ -3,7 +3,7 @@
 //!   • the FEK RSA-2048-sealed to the account's public key (PEK), OAEP(SHA-1)
 //!   • SHA-1 integrity over the bzff object
 //!
-//! Port of `client-swift/Sources/BackblazeKit/Crypto/Crypto.swift`, swapping
+//! Port of `packages/BackblazeKit/Sources/BackblazeKit/Crypto/Crypto.swift`, swapping
 //! CommonCrypto/Security for the pure-Rust RustCrypto crates — so it is identical on
 //! Windows, macOS and Linux with no system crypto dependency.
 

@@ -1,5 +1,5 @@
 //! bzkit — the Backblaze personal-backup protocol core, ported from
-//! `client-swift/Sources/BackblazeKit`. Cross-platform (Windows / macOS / Linux):
+//! `packages/BackblazeKit/Sources/BackblazeKit`. Cross-platform (Windows / macOS / Linux):
 //! the codec and crypto use pure-Rust crates with no OS-specific dependency.
 //!
 //! * [`livewire`] — the capture-validated `bz_many_files_2` / `bzff32x` codec, JAMCRC

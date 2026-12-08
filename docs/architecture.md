@@ -1,0 +1,57 @@
+# Architecture
+
+A monorepo with several apps over a small set of shared packages, all speaking
+one protocol. The protocol definition is code (`packages/protocol-ts`) plus a
+normative prose spec ([protocol/spec.md](protocol/spec.md)); every other
+implementation is checked against shared byte vectors so the apps cannot drift.
+
+## Apps
+
+| App | Path | Platforms | Purpose |
+|---|---|---|---|
+| Emulator | `apps/emulator` | Node 24 | 1:1 local emulator of the datacenter API (CA + B2 tiers) |
+| Rust client | `apps/bzclient` | Windows, macOS, Linux | cross-platform CLI backup client |
+| Swift CLI | `apps/bzclient-swift` | macOS | CLI front end over BackblazeKit |
+
+## Packages
+
+| Package | Path | Language | Purpose |
+|---|---|---|---|
+| `@glaze/protocol-ts` | `packages/protocol-ts` | TypeScript | **canonical** codec + validator + reference engine |
+| `bzkit` | `packages/bzkit` | Rust | protocol codec, crypto, HTTP client |
+| `bzengine` | `packages/bzengine` | Rust | SQLite index, scan, upload/restore, native watcher |
+| `BackblazeKit` | `packages/BackblazeKit` | Swift | protocol + engine library for Apple apps |
+
+## Parity matrix
+
+| Capability | protocol-ts | bzkit/bzengine (Rust) | BackblazeKit (Swift) |
+|---|---|---|---|
+| `bz_many_files_2` + `bzff32x` codec | ✅ canonical | ✅ | ✅ |
+| Hardened/strict decoders | ✅ | ✅ | ✅ |
+| Upload payload `0x71` terminator | ✅ | ✅ | ✅ |
+| Conformance vectors | ✅ generates | ✅ checks | ✅ checks |
+| RSA/AES crypto | ✅ | ✅ | ✅ |
+| SQLite dirty-gate index | ✅ | ✅ | ✅ (library) |
+| Native filesystem watcher | inotify (demo) | ✅ notify (all 3 OS) | ✅ FSEvents (macOS) |
+| Verified restore | ✅ | ✅ | partial |
+| Live production flow | ✅ | ✅ | ✅ |
+
+## How a protocol change flows
+
+```
+captured evidence  ──►  docs/protocol/capture-log.md   (what was observed)
+                        docs/protocol/spec.md           (the normative rule)
+                              │
+                              ▼
+         packages/protocol-ts  (canonical codec — lands the change first)
+                              │
+                 node conformance/generate.ts
+                              ▼
+            conformance/vectors/*.json   (byte vectors, reviewed in the diff)
+                        │             │
+                        ▼             ▼
+              packages/bzkit     packages/BackblazeKit   (ports made to pass)
+```
+
+CI runs all three conformance checks, so a change that lands in one
+implementation but not the others fails the build.

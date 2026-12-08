@@ -1,0 +1,94 @@
+# Protocol spec (normative)
+
+The wire rules every implementation in this repo must follow. Evidence for each
+rule is in [capture-log.md](capture-log.md); this file is the short normative
+statement. The canonical codec is `packages/protocol-ts`.
+
+Conventions: **hex** = lowercase ASCII hex digits. **raw** = binary bytes.
+All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred.
+
+## 1. Identifiers
+
+- **hguid** — 24 lowercase hex, client-generated at registration (CONFIRMED).
+- **fguid** — 83 ASCII chars:
+  `4_h<hguid:24>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`.
+  The batch header uses fileId `0`. No content hash is embedded.
+- **cvt** — `c<cluster>_v<vault>_t<target>`, from `sync_host_info` / `get_b1_upload_urls`.
+- **fileId** — 64-bit, assigned from a monotonic counter; a large file's chunks
+  take consecutive ids and are reassembled server-side in fileId order.
+
+## 2. `bz_many_files_2` batch
+
+| Field | Len | Type | Notes |
+|---|---|---|---|
+| magic | 15 | ASCII | `bz_many_files_2` |
+| lead | 1 | ASCII | constant `0` |
+| fguid | 83 | ASCII | §1 (fileId `0`) |
+| count | 4 | hex | number of chunks |
+| totalSize | 8 | hex | full batch length; MUST equal the buffer length |
+| index[count] | 44 each | — | `fileId(16 hex) + chunkLen(8 hex) + contentSha1(20 raw)` |
+| indexSha1 | 20 | raw | SHA-1 of bytes `[0 .. end of index]` |
+| chunk[count] | chunkLen each | — | a `bzff32x` chunk (§3) |
+
+`contentSha1` is the SHA-1 of the **whole** chunk (header+payload+bzend+trailer).
+Decoders MUST bounds-check every field, reject a `count` that exceeds the buffer
+before allocating, require `totalSize == bufferLength`, and reject trailing bytes.
+
+## 3. `bzff32x` chunk
+
+```
+header  80  ASCII  "bzff32" <typeDigit> "_" <hguid:24> <fileId:16hex> <timestamp:14> <flags:18>
+payload  n  raw    §4
+bzend    5  ASCII  "bzend"
+trailer  4  raw    JAMCRC (little-endian) over header..bzend
+```
+
+- **typeDigit** — `0` for the batch's first (lead) entry, `1` for every other
+  entry. It does NOT mean small-file vs chunk (CONFIRMED).
+- **timestamp** — `YYYYMMDDHHMMSS` (14 digits).
+- **flags** — 18 chars, constant `000000-------_n___` in all captures; carries no
+  offset/index/total.
+- **JAMCRC** = CRC-32 (poly `0xedb88320`, init `0xffffffff`) **without** the final
+  inversion, stored little-endian.
+
+## 4. Payload and the upload contract
+
+Pipeline for a backed-up file: plaintext → compress → encrypt → `bzff` chunk.
+
+An **upload payload** is:
+
+```
+flag(1) + IV(16) + AES-128-CBC ciphertext + terminator(1)
+```
+
+- **terminator** — the last payload byte MUST be `0x71`. This is the single
+  payload byte the pod validates on `upload_batch_of_files`; a chunk whose
+  payload does not end in `0x71` is rejected with `interrupted` (CONFIRMED).
+- **flag** — first byte; opaque to the pod (`0x7d`/`0x77`/`0x86` observed).
+- The ciphertext body and the payload length are otherwise opaque to the pod: it
+  validates the framing, `indexSha1`, each chunk's `contentSha1`, the header,
+  `bzend` and the JAMCRC trailer, and the trailing `0x71` — nothing else. It does
+  not decrypt or otherwise verify the ciphertext.
+
+An independent client therefore uses its **own** AES key/IV and keeps the key
+itself (the engine seals each per-file key to the host RSA public key in its
+local index); restore is the client's own path.
+
+Large files split into fixed-size plaintext chunks (~62 KB; the canonical
+`CHUNK_PLAINTEXT_DEFAULT` is 62096) with the remainder last.
+
+## 5. Control plane (summary)
+
+`b2_create_session` → `b2_present_credentials` (password, then 2FA) → registration
+`at_install_time_add_host` (self-generated hguid + escrowed RSA key, **no**
+groupToken) → `sync_host_info` (mints `bz_auth_token`, `bz_upload_url`, `bz_cvt`;
+carries no user secret, so a registered host refreshes a write token without
+re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallback)
+→ `upload_batch_of_files`. Full detail and endpoint matrix in
+[capture-log.md](capture-log.md) and [api-verification.md](api-verification.md).
+
+## 6. Conformance
+
+Changes land in `packages/protocol-ts` first, then `node conformance/generate.ts`
+regenerates [`../../conformance/vectors`](../../conformance/vectors). Every
+implementation reproduces those bytes exactly; CI enforces it.

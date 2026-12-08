@@ -6,7 +6,7 @@
 //!     → get_b1_upload_urls (→ rotating pod targets)
 //!     → POST pod…/api/upload_batch_of_files (bz_many_files_2)  result=true  [STORE]
 //!
-//! Port of `client-swift/Sources/BackblazeKit/API/LiveClient.swift`. Uses `reqwest` with
+//! Port of `packages/BackblazeKit/Sources/BackblazeKit/API/LiveClient.swift`. Uses `reqwest` with
 //! rustls (no OpenSSL), so the binary is a single self-contained file on every OS.
 
 use crate::error::{BzError, Result};

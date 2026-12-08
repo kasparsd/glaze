@@ -1,71 +1,71 @@
-# backblaze-clone
+# glaze
 
-A local **1:1 emulator** of the Backblaze Personal Backup datacenter API, and a
-**modern Swift client** that speaks the same protocol with a far cheaper,
-event-driven sync engine. Reverse-engineered from the macOS client
-**v10.0.4.1082** (static analysis only — see `../Backblaze-Architecture-Map.md`).
+A monorepo for an independent, interoperable implementation of the Backblaze
+Personal Backup protocol, reverse-engineered from the official client
+(v10.0.4.108x) and verified against production:
+
+- a **1:1 emulator** of the datacenter API for offline development, and
+- **backup clients** (cross-platform Rust, native Swift) with a modern,
+  event-driven, low-CPU sync engine.
 
 > Not affiliated with or endorsed by Backblaze. For interoperability and
-> research. The protocol wire format includes a documented stand-in where the
-> real bytes were not recoverable statically (see each README's "Wire format").
+> research. See [`docs/`](docs/) for the protocol spec and how it was recovered.
+
+## Layout
 
 ```
-backblaze-clone/
-├── docker-compose.yml        two-tier emulator (ca-cluster + b2-api)
-├── backend/                  TypeScript, Node 24 — the 1:1 API emulator
-│   ├── src/
-│   │   ├── server.ts         tier router (BZ_TIER=ca|b2|all)
-│   │   ├── routes/           control.ts (CA) · storage.ts + restore.ts (B2)
-│   │   └── lib/              bzformat.ts (bzff/bzcomb) · store.ts · auth.ts
-│   ├── scripts/smoke.ts      end-to-end account→upload→restore check
-│   └── Dockerfile            node:24-alpine, runs .ts via native type-strip
-└── client-swift/             Swift (SwiftPM) — BackblazeKit + bzclient CLI
+glaze/
+├── apps/
+│   ├── emulator/          TypeScript, Node 24 — the 1:1 datacenter API emulator
+│   ├── bzclient/          Rust — cross-platform CLI (Windows/macOS/Linux)
+│   └── bzclient-swift/    Swift — CLI over BackblazeKit (macOS)
+├── packages/
+│   ├── protocol-ts/       TypeScript — CANONICAL codec + validator + reference engine
+│   ├── bzkit/             Rust — protocol codec, crypto, HTTP client
+│   ├── bzengine/          Rust — SQLite index, scan, upload/restore, native watcher
+│   └── BackblazeKit/      Swift — protocol + engine library for Apple apps
+├── conformance/           byte vectors shared across all implementations
+└── docs/                  architecture, protocol spec, methodology, notes
 ```
 
-## Two tiers (fixed by the real architecture)
-
-| Service | Stands in for | Port | `BZ_TIER` |
-|---|---|---|---|
-| `ca-cluster` | designated-authority control (`caNNN.backblaze.com`) | 8081 | `ca` |
-| `b2-api` | B2 storage/vault + restore (`apiNNN.backblazeb2.com`) | 8082 | `b2` |
-| `all-in-one` (dev profile) | everything in one process | 8080 | `all` |
-
-The B2 tier validates `bz_v5` auth tokens against the CA tier via an internal
-introspection call (`BZ_CA_INTROSPECT_URL`) — mirroring the real split where the
-two tiers don't share storage.
+See [`docs/architecture.md`](docs/architecture.md) for the app/package matrix,
+the parity matrix, and how a protocol change flows from the canonical TS codec
+out to the ports.
 
 ## Quick start
 
 ```bash
-# backend
-docker compose up -d ca-cluster b2-api
-curl -s localhost:8081/healthz && curl -s localhost:8082/healthz
+# Node packages + emulator (npm workspaces at the root)
+npm install
+npm run emulator           # starts the emulator from apps/emulator
+npm run emulator:smoke     # account → PEK → fguid → filecheck → upload → restore
+npm run conformance        # TS reproduces the shared vectors
 
-# end-to-end smoke (account → PEK → fguid → filecheck → vault upload → restore)
-cd backend && CA_URL=http://localhost:8081 B2_URL=http://localhost:8082 npm run smoke
+# Rust workspace (Cargo workspace at the root)
+cargo test --workspace
+cargo build --release -p bzclient      # cross-platform client
 
-# client (macOS, needs Swift toolchain) — see client-swift/README.md
-cd ../client-swift && swift build && swift test
+# Swift library + CLI (macOS)
+cd packages/BackblazeKit && swift build && swift test
+cd ../../apps/bzclient-swift && swift build
 ```
 
-## Endpoints implemented (1:1 with the reconstructed protocol)
+Each app has its own README with details:
+[emulator](apps/emulator/README.md) ·
+[Rust client](apps/bzclient/README.md) ·
+[Swift](packages/BackblazeKit/README.md).
 
-Control (CA): `clientversion.xml`, `create_account_in_group_and_add_backup_client`,
-`authquery`, `hostkey`, `host_testimony`, `sync_host_info`, `set_pek`,
-`get_fguids`, `get_hguids`.
-Storage (B2): `filecheck`, `upload_to_vault`, `upload_bzcomb`,
-`upload_batch_of_files[_to_server_chosen_vault]`, `bz_comb_inventory`,
-`upload_metadata_archive`, `upload_backup_state_extras`, `ul_backup_state_extras`,
-`b2_get_upload_url`.
-Restore / migrate: `restoreinfo`, `myrestore_download`, `restorezipdownloadex`,
-`cluster_restore`, the `inherit_backup_state_*` family, client-log + healing-log
-uploads.
+## The engine (why rebuild it)
 
-## What's deliberately different in the client
+The real protocol is fixed, but the stock client's CPU cost is its control loop —
+periodic full-tree walks and scheduled re-hashing. The engine here is
+event-driven (native filesystem watchers), dirty-gated (a SQLite
+`(inode,size,mtime,ctime)` index decides "changed?" before reading a byte), and
+bounded-parallel. Design: [`docs/approach/engine-design.md`](docs/approach/engine-design.md).
 
-The backend is faithful to the real protocol; the **client engine is not a clone**.
-It is event-driven (FSEvents), dirty-gated (SQLite `(inode,size,mtime,ctime)`),
-and parallel-but-polite (bounded concurrency, `.utility` QoS) — directly
-targeting the "Backblaze pegs my CPU" complaints. Details in
-`client-swift/README.md`.
-```
+## Protocol status
+
+The full install → register → session → upload chain is reproduced and verified
+against production, including the one payload rule the pod enforces (the trailing
+`0x71` byte — see [`docs/protocol/spec.md`](docs/protocol/spec.md) §4). An
+independent client uses its own encryption keys and owns its restore path.

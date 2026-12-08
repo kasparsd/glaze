@@ -3,8 +3,8 @@
 //! `docs/protocol/capture-log.md` (evidence). Pure logic, no OS/crypto crates beyond
 //! SHA-1, so it is testable anywhere and byte-identical on Windows, macOS and Linux.
 //!
-//! Byte-for-byte port of `client-swift/Sources/BackblazeKit/Format/LiveWire.swift`, which is
-//! itself a port of the capture-validated `client-ts/src/bzmany2.ts`. CONFIRMED = observed on
+//! Byte-for-byte port of `packages/BackblazeKit/Sources/BackblazeKit/Format/LiveWire.swift`, which is
+//! itself a port of the capture-validated `packages/protocol-ts/src/bzmany2.ts`. CONFIRMED = observed on
 //! the wire. ASSUMED = the capture is redacted/silent there.
 
 use crate::error::{BzError, Result};
@@ -146,7 +146,7 @@ pub fn fguid(hguid: &str, file_id: u64, cvt: &str, date: DateTime<Utc>) -> Resul
 }
 
 // ============================================================================
-// upload_batch_of_files body  (byte-exact port of client-ts/src/bzmany2.ts)
+// upload_batch_of_files body  (byte-exact port of packages/protocol-ts/src/bzmany2.ts)
 // ============================================================================
 //
 //   "bz_many_files_2"                     15  ASCII magic
@@ -641,7 +641,7 @@ pub fn multipart(fields: &[(&str, &str)], files: &[MultipartFile]) -> Multipart 
 }
 
 // ============================================================================
-// tests — mirror client-swift/Tests/BackblazeKitTests/LiveWireTests.swift
+// tests — mirror packages/BackblazeKit/Tests/BackblazeKitTests/LiveWireTests.swift
 // ============================================================================
 
 #[cfg(test)]

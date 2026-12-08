@@ -1,6 +1,6 @@
 [package]
 name = "bzkit"
-description = "Backblaze personal-backup protocol core (bz_many_files_2 / bzff32x codec, crypto, live client). Cross-platform port of client-swift/BackblazeKit."
+description = "Backblaze personal-backup protocol core (bz_many_files_2 / bzff32x codec, crypto, live client). Cross-platform port of packages/BackblazeKit."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
