@@ -232,5 +232,15 @@ Future (not built, not in the mocks yet):
 - Backblaze restore for Glaze uploads: determine the native inner records and
   catalog publication, then verify restore of a single-file and a multi-chunk
   upload. The native Restore app's response format is also open.
+- **Local decryption for Backblaze restores.** Backblaze's web, ZIP and USB restores
+  need the private key on its servers (REPORTED, [spec §6](../protocol/spec.md#6-restore-read-direction)).
+  If native vault downloads (`download_b1_files_from_vault`) return the encrypted chunks,
+  Glaze can decrypt locally and never hand over the key. That would make restore on this
+  destination as private as on a Glaze server.
+- **Version ageing on Backblaze.** Glaze gives every upload fresh fileIds. The client's
+  author says Backblaze ages out old versions when a fileId's contents are replaced. So
+  older versions of files Glaze uploads may never expire there. The local index can't
+  drop them either, since restore may still need them. The takeover verification checks
+  this ([version ageing](../approach/backblaze-takeover-verification.md#stage-2-full-matrix-only-after-outcome-a)).
 - Server storage-full refusal code and a quota or free-space figure for the Destination pane.
 - Listing computers for the iOS app on a Glaze server.

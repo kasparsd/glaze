@@ -126,7 +126,14 @@ are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-re
   recording the link itself was never thought through
   ([source](https://www.reddit.com/r/backblaze/comments/oaihpo/_/h3ss7cz/),
   [source](https://www.reddit.com/r/backblaze/comments/1br6pvo/_/n39gjxg/)).
-  Glaze can record a link as a link without following it.
+  Glaze can record a link as a link without following it. Today the scan skips
+  links (`walkdir` with `follow_links(false)`), the same as the official client.
+  Recording them is an open decision.
+- **Change detection before sending.** Glaze re-checks each file's stat before every
+  read. The official client goes further and compares each chunk's SHA-1 with the
+  hash taken at planning. Adopting that is part of resumable uploads
+  ([#2](https://github.com/kasparsd/glaze/issues/2)), which needs saved chunk hashes
+  anyway.
 - **No Linux client.** That was a pricing decision (Linux users store more than
   the ~1.3–1.5 TB break-even). The Linux build itself works and runs in the
   datacenter ([source](https://www.reddit.com/r/backblaze/comments/jsrqoz/_/gc1peyh/)).

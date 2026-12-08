@@ -27,7 +27,10 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   The author calls this the **Short BzFileId**. It only ever increases, is unique
   within one backup, and stays tied to one path. The server prunes old versions by
   seeing that a fileId's contents were replaced, without knowing the filename
-  (REPORTED, see §4 server-side consumers).
+  (REPORTED, see §4 server-side consumers). Glaze doesn't follow this. Each upload
+  of a changed file takes fresh fileIds, so Backblaze can't link two versions of
+  the same path. Whether old Glaze versions ever expire there is unverified
+  ([destinations open questions](../apps/destinations.md#open-questions)).
 
 ## 2. `bz_many_files_2` batch
 
