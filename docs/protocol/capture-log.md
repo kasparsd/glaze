@@ -758,6 +758,10 @@ above is wrong for `list_b1_computers`.** Captured from the app's own trace log 
   Response `200`, `[]` for an account with no backed-up computer. The earlier `empty_input` and
   `timeout` replies came from a request missing these headers or this host form, not from a missing
   `JSESSIONID`/`bz_sso`.
+- **Caveat: this account has no 2FA.** The bearer call is proven for a no-2FA account only. The earlier
+  account had SMS 2FA, and its failures may also come from the session's scope after a 2FA login (the
+  token returned after the SMS step was not tried against `ca000` with these headers). Re-test with a
+  2FA-enabled account before calling this general.
 - Still open: whether `user_b1_build_file_tree`, `candidate_list_status`, `download_b1_files_from_vault`
   take the same header pair (expected from the shared base class, unverified), and what the vault
   response contains. Needs an account with a backup (see [capture-plan.md](capture-plan.md)).
