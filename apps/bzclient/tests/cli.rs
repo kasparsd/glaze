@@ -78,57 +78,38 @@ fn missing_path_is_a_clear_error() {
 }
 
 #[test]
-fn prefix_add_list_show_remove() {
-    let state = tempfile::tempdir().unwrap();
-    let s = out(bz(state.path()).args(["prefix", "add", "photos"]));
-    assert!(s.contains("created prefix \"photos\""), "{s}");
-    assert!(
-        state.path().join("prefixes/photos/keys").is_dir(),
-        "prefix dir + keys created"
-    );
-
-    // Adding the same name again fails.
-    bz(state.path())
-        .args(["prefix", "add", "photos"])
-        .assert()
-        .failure();
-
-    let s = out(bz(state.path()).args(["prefix", "list"]));
-    assert!(s.contains("photos") && s.contains("not registered"), "{s}");
-
-    let s = out(bz(state.path()).args(["prefix", "show", "photos"]));
-    assert!(
-        s.contains("prefix: photos") && s.contains("identity: not registered"),
-        "{s}"
-    );
-
-    let s = out(bz(state.path()).args(["prefix", "remove", "photos"]));
-    assert!(s.contains("removed prefix \"photos\""), "{s}");
-    assert!(!state.path().join("prefixes/photos").exists(), "dir gone");
-
-    // Removing a prefix that doesn't exist fails.
-    bz(state.path())
-        .args(["prefix", "remove", "photos"])
-        .assert()
-        .failure();
-}
-
-#[test]
-fn unknown_named_prefix_errors_default_autocreates() {
+fn named_prefix_autocreates_on_use() {
     let state = tempfile::tempdir().unwrap();
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
 
-    // A named prefix that was never created must error (guards against typos).
+    // `--prefix <name>` is all you need: the prefix is created on first use.
     let s = out(bz(state.path())
-        .args(["--prefix", "nope", "scan"])
+        .args(["--prefix", "photos", "scan"])
         .arg(tree.path()));
-    assert!(s.contains("unknown prefix \"nope\""), "{s}");
-
-    // The default prefix auto-creates.
-    let s = out(bz(state.path()).arg("scan").arg(tree.path()));
     assert!(s.contains("scan: 1 files"), "{s}");
-    assert!(state.path().join("prefixes/default/index.sqlite").exists());
+    assert!(state.path().join("prefixes/photos/keys").is_dir());
+    assert!(state.path().join("prefixes/photos/index.sqlite").exists());
+
+    // An invalid prefix name is still rejected.
+    let s = out(bz(state.path()).args(["--prefix", "bad/name", "status"]));
+    assert!(s.contains("invalid prefix name"), "{s}");
+}
+
+#[test]
+fn status_all_lists_prefixes() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
+    out(bz(state.path()).arg("scan").arg(tree.path())); // creates `default`
+    out(bz(state.path())
+        .args(["--prefix", "photos", "scan"])
+        .arg(tree.path()));
+
+    // `status --all` replaces a separate list command; '*' marks the active prefix.
+    let s = out(bz(state.path()).args(["--prefix", "photos", "status", "--all"]));
+    assert!(s.contains("default") && s.contains("photos"), "{s}");
+    assert!(s.contains("* photos"), "active prefix marked:\n{s}");
 }
 
 #[test]
@@ -140,15 +121,6 @@ fn prefixes_are_isolated() {
     for n in ["b1.txt", "b2.txt", "b3.txt"] {
         std::fs::write(tree_b.path().join(n), b"beta").unwrap();
     }
-
-    bz(state.path())
-        .args(["prefix", "add", "alpha"])
-        .assert()
-        .success();
-    bz(state.path())
-        .args(["prefix", "add", "beta"])
-        .assert()
-        .success();
 
     out(bz(state.path())
         .args(["--prefix", "alpha", "scan"])
@@ -176,8 +148,8 @@ fn migrates_flat_layout_into_default() {
     std::fs::create_dir(state.path().join("keys")).unwrap();
     std::fs::write(state.path().join("keys/pek_private.der"), b"key").unwrap();
 
-    // Any command triggers the one-time migration; `prefix list` doesn't open the index.
-    let s = out(bz(state.path()).args(["prefix", "list"]));
+    // Any command triggers the one-time migration; `status --all` tolerates the dummy index.
+    let s = out(bz(state.path()).args(["status", "--all"]));
     assert!(s.contains("migrated existing backup state"), "{s}");
     assert!(s.contains("default") && s.contains("registered"), "{s}");
 

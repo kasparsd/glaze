@@ -24,8 +24,7 @@ bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
   backup   scan + seal + upload changed files (restorable; keys kept locally)
   watch    event-driven backup: native watcher drives incremental uploads
   push     upload specific files
-  status   index summary (tracked, pending, uploaded, rejected)
-  prefix   manage backup prefixes: add | list | show | remove
+  status   index summary (tracked, pending, uploaded, rejected); --all for every prefix
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
@@ -40,19 +39,20 @@ target the same destination; on the server each is namespaced by its hguid, so
 they can't read or correlate each other. This supports both one install driving
 several backups and many installs each with one.
 
+It's just a flag: `--prefix <name>` (or `BZCLIENT_PREFIX`) on any command
+selects the prefix and **creates it on first use** — no separate setup step.
+
 ```
-bzclient prefix add photos --source ~/Photos      # create an isolated backup
-bzclient --prefix photos signin --email you@...    # register it
+bzclient --prefix photos signin --email you@...    # creates + registers it
 bzclient --prefix photos backup ~/Photos           # back it up
-bzclient prefix list                               # '*' marks the active prefix
-bzclient --prefix photos status
+bzclient status --all                              # one line per prefix ('*' = active)
+bzclient --prefix photos status                    # just this prefix
 ```
 
-`--prefix` (or `BZCLIENT_PREFIX`) selects the active prefix; it defaults to
-`default`, which is created on demand, so single-backup use needs no prefix
-flags at all. A named prefix must be created with `prefix add` first (a typo
-won't silently start a new empty backup). An older flat `--data` layout is
-migrated into `prefixes/default/` automatically on first run.
+`--prefix` defaults to `default`, so single-backup use needs no prefix flags at
+all. A prefix is a plain directory; to delete one, remove
+`--data/prefixes/<name>/` (its `keys/` unlocks restores, so that's permanent).
+An older flat `--data` layout is migrated into `prefixes/default/` on first run.
 
 ## Notes
 
