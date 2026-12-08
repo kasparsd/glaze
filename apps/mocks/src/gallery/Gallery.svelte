@@ -105,7 +105,7 @@
           {@const shown = surfaceOverride[p] && s === 'settings' ? 'settings' : s}
           <figure class="cell" class:ios={p === 'ios'}>
             <button class="label" onclick={() => (focus = { platform: p, surface: s })} title="Open full size">
-              {surfaceLabel[p][s]} <span>↗</span>
+              <b class="plat">{platformNames[p]} ·</b> {surfaceLabel[p][s]} <span>↗</span>
             </button>
             <div class="stage">
               <Frame width={mockSize(p).w} height={mockSize(p).h}>
