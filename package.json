@@ -1,6 +1,7 @@
 {
   "name": "glaze",
   "private": true,
+  "type": "module",
   "description": "Monorepo: Backblaze personal-backup protocol (reverse-engineered), independent clients (Rust, Swift, TypeScript) and a datacenter emulator.",
   "workspaces": [
     "packages/protocol-ts",
