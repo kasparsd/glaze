@@ -1,7 +1,5 @@
-//! The three primitives Backblaze uses for its end-to-end backup encryption:
-//!   • per-file AES-128-CBC with a random File Encryption Key (FEK)
-//!   • the FEK RSA-2048-sealed to the account's public key (PEK), OAEP(SHA-1)
-//!   • SHA-1 integrity over the bzff object
+//! Shared AES-128-CBC and RSA key utilities. Self-hosted backups wrap each file encryption
+//! key using RSA-OAEP(SHA-1). The Backblaze envelope is in [`crate::native`].
 //!
 //! Port of `packages/BackblazeKit/Sources/BackblazeKit/Crypto/Crypto.swift`, swapping
 //! CommonCrypto/Security for the pure-Rust RustCrypto crates — so it is identical on
@@ -10,6 +8,7 @@
 use crate::error::{BzError, Result};
 use aes::Aes128;
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use rand::RngCore;
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
 use std::path::Path;
@@ -48,10 +47,16 @@ pub fn aes_decrypt(ciphertext: &[u8], key: &[u8], iv: &[u8]) -> Result<Vec<u8>> 
 
 /// Cryptographically secure random bytes (OS RNG).
 pub fn random_bytes(n: usize) -> Vec<u8> {
-    use rand::RngCore;
     let mut d = vec![0u8; n];
     rand::rngs::OsRng.fill_bytes(&mut d);
     d
+}
+
+/// Generate a fresh AES-128 key with the OS RNG.
+pub fn random_aes128_key() -> [u8; 16] {
+    let mut key = [0; 16];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    key
 }
 
 // ---- RSA-2048 keypair + OAEP(SHA-1) sealing — matches node RSA_PKCS1_OAEP_PADDING, oaepHash sha1 ----

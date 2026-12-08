@@ -28,21 +28,17 @@ pub const MF_INDEX_ENTRY: usize = 44;
 pub const MF_BZFF_HEADER: usize = 80;
 const BZEND: &str = "bzend";
 
-/// The payload's first byte. The real client varies it per file (`0x7d`, `0x77`, `0x86` seen); the
-/// pod does **not** validate it. Kept as the default flag (capture-log §7).
+/// The flag byte in glaze's self-hosted payload.
 pub const BZFF_FLAG: u8 = 0x7d;
 
-/// The payload's **required last byte**, a constant frame terminator (`0x71` = `'q'`). Of the
-/// whole encrypted payload this is the *only* byte the pod validates: a payload not ending in
-/// `0x71` is refused (`interrupted`); flag, length and body are opaque (capture-log §7). An
-/// independent client therefore frames `flag + IV + ciphertext + 0x71` with its own key.
+/// The leading `q` of `qbzend`. The shared bzff codec includes this byte in the payload.
 pub const BZFF_PAYLOAD_TERMINATOR: u8 = 0x71;
 
 /// AES block size.
 pub const AES_BLOCK: usize = 16;
-/// Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext (62112 bytes).
+/// Observed large-file encrypted payload length before `qbzend`, including the RSA envelope.
 pub const STD_CHUNK_CIPHERTEXT: usize = 3882 * 16;
-/// Per-chunk bzff overhead: 80-byte header + 1 flag byte + "bzend"(5) + trailer(4).
+/// 80-byte header + 1 byte preceding "bzend" + "bzend"(5) + trailer(4).
 pub const CHUNK_OVERHEAD: usize = 80 + 1 + 5 + 4;
 
 /// Default flags field in a bzff32x header.
@@ -464,9 +460,8 @@ pub fn verify_bzff_trailer(buf: &[u8]) -> bool {
     jamcrc32(&buf[0..(n - 4)]) == want
 }
 
-/// Given a bzff32x header + payload (payload must be `0x7d + IV + AES-CBC`, length ≡ 1 mod 16),
-/// produce the full chunk with its JAMCRC trailer, and the index entry whose contentSha1 is
-/// SHA-1 of the WHOLE chunk — the server validates that.
+/// Produce the bzff32x chunk and its batch index entry, including JAMCRC and whole-chunk SHA-1.
+/// Callers writing the `qbzend` marker pass its leading `q` as the last payload byte.
 pub fn build_bzff_chunk(
     type_digit: u8,
     hguid: &str,
@@ -524,7 +519,7 @@ pub fn frame_payload(flag: u8, ciphertext: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The independent-client payload the pod accepts: `flag + IV + ciphertext + 0x71`.
+/// The legacy self-hosted payload: `flag + IV + ciphertext + 0x71`.
 /// `iv_and_ciphertext` must be block-aligned (IV + AES-CBC output).
 pub fn frame_upload_payload(flag: u8, iv_and_ciphertext: &[u8]) -> Result<Vec<u8>> {
     let mut out = frame_payload(flag, iv_and_ciphertext)?;
@@ -532,17 +527,16 @@ pub fn frame_upload_payload(flag: u8, iv_and_ciphertext: &[u8]) -> Result<Vec<u8
     Ok(out)
 }
 
-/// The one payload property the pod checks: it ends in [`BZFF_PAYLOAD_TERMINATOR`].
+/// Check for the leading `q` of the `qbzend` marker on the decoded payload.
 #[must_use]
 pub fn payload_is_terminated(payload: &[u8]) -> bool {
     payload.last() == Some(&BZFF_PAYLOAD_TERMINATOR)
 }
 
-/// Default large-file plaintext chunk size (the observed 62112-ciphertext chunk minus one block).
+/// Default size of the raw file slices used by glaze, independent of compression.
 pub const CHUNK_PLAINTEXT_DEFAULT: usize = (3882 * 16) - 16;
 
-/// Plaintext length of each chunk for a large file. Reassembly is by fileId order
-/// (the bzff header carries no offset/index).
+/// Plaintext length of each raw slice for a large file.
 pub fn plan_chunks(plaintext_size: usize, chunk_plaintext: usize) -> Vec<usize> {
     if plaintext_size <= chunk_plaintext {
         return vec![plaintext_size];
@@ -732,7 +726,7 @@ mod tests {
     #[test]
     fn chunking_model() {
         // bzff payload = 1 flag byte + ciphertext (whole 16-byte blocks); payload ≡ 1 (mod 16).
-        let ct = vec![0u8; 3882 * 16]; // the standard chunk ciphertext length
+        let ct = vec![0u8; 3882 * 16];
         let payload = frame_payload(0, &ct).unwrap();
         assert_eq!(payload.len(), 62113);
         assert_eq!(payload.len() % 16, 1);

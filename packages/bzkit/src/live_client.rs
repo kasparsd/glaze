@@ -563,13 +563,16 @@ impl LiveClient {
 
     // ---- glaze extension: raw chunk download ----
 
-    /// **Not Backblaze protocol** — a glaze-server extension. Backblaze restores by decrypting
-    /// server-side into a zip, which can't work for data sealed with the client's own key; a
-    /// self-hosted glaze server instead returns a stored chunk's exact bzff32x bytes, authorized
-    /// by the host's `bz_auth_token`, and the client verifies and decrypts them itself.
+    /// Fetch a stored chunk from a self-hosted glaze server. The host's `bz_auth_token` authorizes
+    /// reading the exact bzff32x bytes for the client to verify and decrypt locally.
     /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), authToken}` → bytes.
     pub async fn fetch_chunk(&self, hs: &HostSession, file_id: u64) -> Result<Vec<u8>> {
         let id = self.require_identity()?;
+        if id.endpoints.cluster_hosts {
+            return Err(BzError::Api(
+                "raw chunk restore requires a self-hosted glaze server".into(),
+            ));
+        }
         let url = join(&id.endpoints.b2_api_url, "glaze/v1/get_chunk");
         let body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "authToken": hs.bz_auth_token});
         let (status, data) = self

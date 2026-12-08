@@ -417,3 +417,70 @@ fn restore_needs_registration_and_a_fresh_target() {
     assert!(!state.path().join("out.txt").exists(), "no partial output");
     assert!(!s.is_empty());
 }
+
+#[test]
+fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let path = tree.path().join("alpha.txt");
+    std::fs::write(&path, b"alpha").unwrap();
+    let default = state.path().join("prefixes/default");
+    // Older production identities may predate prefix metadata and the cluster_hosts field.
+    std::fs::create_dir_all(&default).unwrap();
+    let identity = serde_json::json!({
+        "account_id": "test",
+        "cluster_num": "000",
+        "hguid": "0123456789abcdef01234567",
+        "nqhost": "",
+        "auth_token": "",
+        "endpoints": {
+            "b2_session_url": "http://127.0.0.1:1",
+            "ca_base_url": "http://127.0.0.1:1",
+            "b2_api_url": "http://127.0.0.1:1"
+        }
+    });
+    std::fs::write(default.join("live-identity.json"), identity.to_string()).unwrap();
+    let dest = tree.path().join("restored.txt");
+    let mut command = bz(state.path());
+    command.arg("restore").arg(&path).arg("--to").arg(&dest);
+    let output = out(&mut command);
+    command.assert().failure();
+    assert!(
+        output.contains("restore is unsupported for Backblaze destinations"),
+        "{output}"
+    );
+    assert!(!dest.exists() && !dest.with_extension("bzclient-partial").exists());
+    assert!(!default.join("index.sqlite").exists());
+
+    let index = bzengine::index::Index::open(&default.join("index.sqlite")).unwrap();
+    let stat = bzengine::index::Stat::of(&std::fs::metadata(&path).unwrap());
+    index
+        .mark_uploaded(
+            path.to_str().unwrap(),
+            &stat,
+            &bzkit::crypto::sha1(b"alpha"),
+            &[0; 256],
+        )
+        .unwrap();
+    let status = out(bz(state.path()).arg("status"));
+    let all_status = out(bz(state.path()).args(["status", "--all"]));
+    for output in [status, all_status] {
+        assert!(
+            output.contains("0 accepted by upload service, 1 pending"),
+            "{output}"
+        );
+    }
+
+    let output = out(bz(state.path()).args(["backup", "--dry-run"]).arg(&path));
+    assert!(
+        output.contains("Backblaze upload is experimental"),
+        "{output}"
+    );
+    assert!(
+        output.contains("at most") && output.contains("bytes on the wire"),
+        "{output}"
+    );
+    assert!(output.contains("would upload 1 file(s)"), "{output}");
+    assert_eq!(index.counts().unwrap().uploaded, 1);
+    assert_eq!(index.next_file_id().unwrap(), None);
+}

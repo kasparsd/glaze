@@ -1,8 +1,8 @@
 //! The upload pipeline: plan → seal → (caller uploads) → commit/reject.
 //!
-//! * **Plan** ([`UploadJob::plan`]): read pending files from the index, reserve consecutive
-//!   fileIds, draw one fresh AES-128 key per file version (sealed to the host RSA public key for
-//!   the index), and pack chunks into budgeted batches ([`bzkit::pack::plan_upload`]).
+//! * **Plan** ([`UploadJob::plan`], [`UploadJob::plan_backblaze`]): read pending files from the
+//!   index, reserve consecutive fileIds, and pack chunks into budgeted batches. Each file
+//!   version has a fresh AES-128 key. Self-hosted jobs seal these keys separately for the index.
 //! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then encrypt
 //!   and frame them in parallel (CPU, rayon). Each file's stat is re-checked before every read:
 //!   a file that changes mid-job is dropped from the job and stays queued for the next pass,
@@ -15,9 +15,10 @@
 //! The engine never talks to the network: the caller (bzclient) uploads each sealed batch.
 
 use crate::error::{Error, Result};
-use crate::index::{ChunkRecord, Index, Stat};
+use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
 use bzkit::crypto;
-use bzkit::livewire::Bzmany2Entry;
+use bzkit::livewire::{Bzmany2Entry, AES_BLOCK};
+use bzkit::native;
 use bzkit::pack::{self, BatchPlan, ChunkSpec, CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use rayon::prelude::*;
 use rsa::{RsaPrivateKey, RsaPublicKey};
@@ -89,6 +90,7 @@ pub struct Preview {
     pub chunks: usize,
     pub batches: usize,
     pub plaintext_bytes: u64,
+    /// Exact for self-hosted backups, a compression upper bound for native envelopes.
     pub wire_bytes: u64,
 }
 
@@ -105,9 +107,18 @@ fn chunk_count(size: u64, chunk_plaintext: usize) -> u64 {
 /// # Errors
 /// On an index error or invalid options.
 pub fn preview(index: &Index, opts: &UploadOptions) -> Result<Preview> {
-    let pending = index.pending()?;
+    preview_format(index, opts, false)
+}
+
+/// Estimate the Backblaze experiment without reserving IDs or reading files.
+pub fn preview_backblaze(index: &Index, opts: &UploadOptions) -> Result<Preview> {
+    preview_format(index, opts, true)
+}
+
+fn preview_format(index: &Index, opts: &UploadOptions, native: bool) -> Result<Preview> {
+    let pending = pending_files(index, native)?;
     let sizes: Vec<u64> = pending.iter().map(|(_, s)| s.size).collect();
-    let plan = pack::plan_upload(&sizes, 0, opts.chunk_plaintext, opts.max_batch_bytes)?;
+    let plan = plan_batches(&sizes, opts, native)?;
     Ok(Preview {
         files: pending.len(),
         chunks: plan.iter().map(|b| b.chunks.len()).sum(),
@@ -117,12 +128,41 @@ pub fn preview(index: &Index, opts: &UploadOptions) -> Result<Preview> {
     })
 }
 
+fn pending_files(index: &Index, native: bool) -> Result<Vec<(String, Stat)>> {
+    if native {
+        index.pending_backblaze()
+    } else {
+        index.pending()
+    }
+}
+
+fn plan_batches(sizes: &[u64], opts: &UploadOptions, native: bool) -> Result<Vec<BatchPlan>> {
+    let planner = if native {
+        pack::plan_native_upload
+    } else {
+        pack::plan_upload
+    };
+    Ok(planner(
+        sizes,
+        0,
+        opts.chunk_plaintext,
+        opts.max_batch_bytes,
+    )?)
+}
+
+enum ChunkSealing {
+    SelfHosted,
+    Backblaze(RsaPublicKey),
+}
+
 pub struct UploadJob {
     files: Vec<PendingFile>,
     plan: Vec<BatchPlan>,
     n_chunks: Vec<u64>,
-    keys: Vec<Vec<u8>>,
-    sealed_keys: Vec<Vec<u8>>,
+    sealing: ChunkSealing,
+    keys: Vec<[u8; AES_BLOCK]>,
+    /// Sealed FEKs for self-hosted versions and opaque index tags for Backblaze attempts.
+    version_keys: Vec<Vec<u8>>,
     hguid: String,
     timestamp: String,
     hashers: HashMap<usize, Sha1>,
@@ -141,32 +181,65 @@ impl UploadJob {
         public_key: &RsaPublicKey,
         opts: &UploadOptions,
     ) -> Result<Option<Self>> {
-        let files: Vec<PendingFile> = index
-            .pending()?
+        Self::plan_format(index, hguid, public_key, opts, false)
+    }
+
+    /// Plan experimental Backblaze uploads. This passes raw file slices to the native
+    /// envelope writer. A pod acknowledgement records local transport progress only.
+    pub fn plan_backblaze(
+        index: &Index,
+        hguid: &str,
+        public_key: &RsaPublicKey,
+        opts: &UploadOptions,
+    ) -> Result<Option<Self>> {
+        Self::plan_format(index, hguid, public_key, opts, true)
+    }
+
+    fn plan_format(
+        index: &Index,
+        hguid: &str,
+        public_key: &RsaPublicKey,
+        opts: &UploadOptions,
+        native: bool,
+    ) -> Result<Option<Self>> {
+        let files: Vec<PendingFile> = pending_files(index, native)?
             .into_iter()
             .map(|(path, stat)| PendingFile { path, stat })
             .collect();
         if files.is_empty() {
             return Ok(None);
         }
-        let n_chunks: Vec<u64> = files
+        let sizes: Vec<u64> = files.iter().map(|f| f.stat.size).collect();
+        let mut plan = plan_batches(&sizes, opts, native)?;
+        let n_chunks: Vec<u64> = sizes
             .iter()
-            .map(|f| chunk_count(f.stat.size, opts.chunk_plaintext))
+            .map(|&size| chunk_count(size, opts.chunk_plaintext))
             .collect();
         let first = index.allocate_file_ids(n_chunks.iter().sum())?;
-        let sizes: Vec<u64> = files.iter().map(|f| f.stat.size).collect();
-        let plan = pack::plan_upload(&sizes, first, opts.chunk_plaintext, opts.max_batch_bytes)?;
-        let keys: Vec<Vec<u8>> = files.iter().map(|_| crypto::random_bytes(16)).collect();
-        let sealed_keys = keys
-            .par_iter()
-            .map(|k| crypto::seal_fek(k, public_key))
-            .collect::<bzkit::Result<_>>()?;
+        for chunk in plan.iter_mut().flat_map(|batch| &mut batch.chunks) {
+            chunk.file_id += first;
+        }
+        let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
+        let (sealing, version_keys) = if native {
+            let tags = files
+                .iter()
+                .map(|_| crypto::random_bytes(NATIVE_VERSION_TAG_SIZE))
+                .collect();
+            (ChunkSealing::Backblaze(public_key.clone()), tags)
+        } else {
+            let sealed_keys = keys
+                .par_iter()
+                .map(|k| crypto::seal_fek(k, public_key))
+                .collect::<bzkit::Result<_>>()?;
+            (ChunkSealing::SelfHosted, sealed_keys)
+        };
         Ok(Some(UploadJob {
             files,
             plan,
             n_chunks,
+            sealing,
             keys,
-            sealed_keys,
+            version_keys,
             hguid: hguid.to_string(),
             timestamp: chrono::Utc::now().format("%Y%m%d%H%M%S").to_string(),
             hashers: HashMap::new(),
@@ -232,12 +305,23 @@ impl UploadJob {
         }
 
         // CPU-bound: encrypt + frame every kept chunk in parallel. Position decides type digit.
-        let (hguid, ts, keys) = (&self.hguid, &self.timestamp, &self.keys);
+        let (hguid, ts, sealing, keys) = (&self.hguid, &self.timestamp, &self.sealing, &self.keys);
         let entries: Vec<Bzmany2Entry> = kept
             .par_iter()
             .enumerate()
-            .map(|(pos, (spec, buf))| {
-                pack::seal_chunk(spec, buf, &keys[spec.source], pos, hguid, ts)
+            .map(|(pos, (spec, buf))| match sealing {
+                ChunkSealing::SelfHosted => {
+                    pack::seal_chunk(spec, buf, &keys[spec.source], pos, hguid, ts)
+                }
+                ChunkSealing::Backblaze(public_key) => native::build_bzff_chunk_with_key(
+                    u8::from(pos != 0),
+                    hguid,
+                    spec.file_id,
+                    ts,
+                    buf,
+                    &keys[spec.source],
+                    public_key,
+                ),
             })
             .collect::<bzkit::Result<_>>()?;
 
@@ -252,7 +336,7 @@ impl UploadJob {
                 chunk_index: spec.chunk_index,
                 offset: spec.offset,
                 len: spec.len,
-                sealed_key: self.sealed_keys[spec.source].clone(),
+                sealed_key: self.version_keys[spec.source].clone(),
                 content_sha1: e.content_sha1.clone(),
                 batch_fguid: String::new(),
                 cvt: String::new(),
@@ -271,23 +355,30 @@ impl UploadJob {
                     path: file.path.clone(),
                     stat: file.stat,
                     sha1,
-                    sealed_key: self.sealed_keys[spec.source].clone(),
+                    sealed_key: self.version_keys[spec.source].clone(),
                 });
             }
         }
-        Ok(SealedBatch {
+        let sealed = SealedBatch {
             batch,
             entries,
             sources,
             records,
             completed,
             changed,
-        })
+        };
+        if sealed.wire_len() > self.plan[batch].encoded_len {
+            return Err(Error::Other(
+                "sealed batch exceeded its planned size".into(),
+            ));
+        }
+        Ok(sealed)
     }
 }
 
-/// Record an accepted batch. `failed` holds sources that failed in an earlier batch: their
-/// chunks are still recorded (they were stored), but they are not marked uploaded.
+/// Record an acknowledged batch. For a Backblaze job this records transport acceptance.
+/// `failed` holds sources that failed in an earlier batch. Their acknowledged chunks are
+/// recorded, and the file remains incomplete.
 ///
 /// # Errors
 /// On an index error.

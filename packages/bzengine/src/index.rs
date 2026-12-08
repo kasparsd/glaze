@@ -3,9 +3,9 @@
 //!
 //! Per file it keeps the cheap dirty-check key (size, mtime, and on Unix inode + ctime), the
 //! plaintext SHA-1 of the last uploaded version, and its state. Per uploaded chunk it keeps the
-//! fileId, byte range, whole-chunk SHA-1, batch fguid/cvt, and the file version's AES key
-//! **sealed to the host's RSA public key** (OAEP-SHA1) — so a copied index alone discloses no
-//! content keys, mirroring Backblaze's FEK-sealed-to-PEK design.
+//! fileId, byte range, whole-chunk SHA-1, batch fguid/cvt, and the file version's identifier.
+//! Self-hosted versions use their RSA-OAEP(SHA-1)-sealed AES key as the identifier. Native
+//! Backblaze submissions use an opaque local tag.
 
 use crate::error::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -86,7 +86,7 @@ pub struct ChunkRecord {
     pub chunk_index: u32,
     pub offset: u64,
     pub len: usize,
-    /// The file version's AES-128 key, RSA-OAEP(SHA-1)-sealed to the host public key.
+    /// The self-hosted version's RSA-OAEP(SHA-1)-sealed AES key or the native version's tag.
     pub sealed_key: Vec<u8>,
     pub content_sha1: Vec<u8>,
     pub batch_fguid: String,
@@ -106,6 +106,10 @@ pub struct Counts {
 pub struct Index {
     conn: Connection,
 }
+
+// Native transport acknowledgements use a short opaque tag in the existing version_key BLOB.
+// Historical uploads have a 256-byte RSA-wrapped FEK or a missing version key.
+pub(crate) const NATIVE_VERSION_TAG_SIZE: usize = 16;
 
 // SQLite integers are i64; these are bit-preserving for the u64 values we store.
 #[allow(clippy::cast_possible_wrap)]
@@ -304,10 +308,28 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn pending(&self) -> Result<Vec<(String, Stat)>> {
-        let mut st = self.conn.prepare_cached(
+        self.pending_with_query(
             "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 ORDER BY path",
-        )?;
-        let rows = st.query_map([], |r| {
+            [],
+        )
+    }
+
+    /// Include legacy Backblaze submissions in the next native pass without changing stored state.
+    pub(crate) fn pending_backblaze(&self) -> Result<Vec<(String, Stat)>> {
+        self.pending_with_query(
+            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files
+             WHERE state != 1 OR COALESCE(LENGTH(version_key), 0) != ?1 ORDER BY path",
+            [NATIVE_VERSION_TAG_SIZE],
+        )
+    }
+
+    fn pending_with_query(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<(String, Stat)>> {
+        let mut st = self.conn.prepare_cached(sql)?;
+        let rows = st.query_map(args, |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 Stat {
@@ -405,11 +427,34 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn counts(&self) -> Result<Counts> {
-        let (total, pending, uploaded, rejected) = self.conn.query_row(
+        self.counts_with_query(
             "SELECT COUNT(*), COALESCE(SUM(state=0),0), COALESCE(SUM(state=1),0), COALESCE(SUM(state=2),0) FROM files",
             [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
-        )?;
+        )
+    }
+
+    /// Count legacy accepted files as pending in a native Backblaze prefix.
+    pub fn counts_backblaze(&self) -> Result<Counts> {
+        self.counts_with_query(
+            "WITH effective_states AS (
+                SELECT CASE WHEN state = 1 AND COALESCE(LENGTH(version_key), 0) != ?1
+                            THEN 0 ELSE state END AS state FROM files
+             )
+             SELECT COUNT(*), COALESCE(SUM(state=0),0), COALESCE(SUM(state=1),0), COALESCE(SUM(state=2),0)
+             FROM effective_states",
+            [NATIVE_VERSION_TAG_SIZE],
+        )
+    }
+
+    fn counts_with_query(&self, sql: &str, args: impl rusqlite::Params) -> Result<Counts> {
+        let (total, pending, uploaded, rejected) = self.conn.query_row(sql, args, |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
         let chunks: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
@@ -594,6 +639,57 @@ mod tests {
         assert_eq!(
             ix.rejected(10).unwrap(),
             vec![("/b".to_string(), "interrupted".to_string())]
+        );
+    }
+
+    #[test]
+    fn native_pending_and_counts_treat_only_unaccepted_versions_as_incomplete() {
+        let ix = Index::open_in_memory().unwrap();
+        let stat = st(1, 1);
+        for (path, key) in [
+            ("/legacy", &[0xaa; 256][..]),
+            ("/missing", &[0xbb; 16][..]),
+            ("/native", &[0xcc; NATIVE_VERSION_TAG_SIZE][..]),
+            ("/rejected", &[0xdd; NATIVE_VERSION_TAG_SIZE][..]),
+        ] {
+            ix.mark_uploaded(path, &stat, &[0; 20], key).unwrap();
+        }
+        ix.conn
+            .execute(
+                "UPDATE files SET version_key = NULL WHERE path = '/missing'",
+                [],
+            )
+            .unwrap();
+        ix.mark_pending("/pending", &stat).unwrap();
+        ix.mark_rejected("/rejected", "interrupted").unwrap();
+
+        assert_eq!(
+            ix.pending_backblaze().unwrap(),
+            ["/legacy", "/missing", "/pending", "/rejected"].map(|p| (p.to_string(), stat)),
+        );
+        assert_eq!(
+            ix.counts_backblaze().unwrap(),
+            Counts {
+                total: 5,
+                pending: 3,
+                uploaded: 1,
+                rejected: 1,
+                chunks: 0
+            },
+        );
+        assert_eq!(
+            ix.pending().unwrap(),
+            ["/pending", "/rejected"].map(|p| (p.to_string(), stat)),
+        );
+        assert_eq!(
+            ix.counts().unwrap(),
+            Counts {
+                total: 5,
+                pending: 1,
+                uploaded: 3,
+                rejected: 1,
+                chunks: 0
+            },
         );
     }
 

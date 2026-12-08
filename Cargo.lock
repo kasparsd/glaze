@@ -285,6 +285,7 @@ dependencies = [
  "aes-gcm",
  "cbc",
  "chrono",
+ "flate2",
  "hex",
  "hkdf",
  "rand 0.8.8",

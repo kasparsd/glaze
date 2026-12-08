@@ -1,18 +1,9 @@
-//! Protocol-faithful upload planning and chunk sealing (docs/protocol/spec.md; capture-log §4, §7).
+//! Upload planning and self-hosted chunk sealing.
 //!
-//! What the capture shows, and what this module reproduces:
 //! * a large file is split into standard chunks (≈62 KB plaintext each, [`CHUNK_PLAINTEXT_DEFAULT`]);
-//! * every chunk gets its own **consecutive fileId** — the server reassembles by fileId order,
-//!   the bzff header carries no offset;
-//! * many chunks (from many files) share one `bz_many_files_2` batch; the captured batch was
-//!   563,829 bytes / 11 chunks;
-//! * the type digit is `0` on each batch's first chunk and `1` on the rest;
-//! * each chunk payload is `flag + IV(16) + AES-128-CBC(PKCS7) + 0x71`, with a fresh IV per chunk
-//!   and the client's own per-file key. The trailing `0x71` is the only payload byte the pod
-//!   validates (capture-log §7).
-//!
-//! The plan is computed from file sizes alone: a chunk's wire length is a pure function of its
-//! plaintext length, so batches are packed to an exact byte budget before any file is read.
+//! * every chunk gets its own consecutive fileId and multiple chunks share a batch;
+//! * self-hosted chunks have a fixed-size envelope for a given input length, so plans are exact;
+//! * native chunks are compressed, so plans use a worst-case bound before files are read.
 
 use crate::crypto;
 use crate::error::{BzError, Result};
@@ -20,6 +11,7 @@ use crate::livewire::{
     self, Bzmany2Entry, AES_BLOCK, BZFF_FLAG, BZFF_PAYLOAD_TERMINATOR, CHUNK_OVERHEAD, MF_HEADER,
     MF_INDEX_ENTRY,
 };
+use crate::native;
 
 pub use crate::livewire::CHUNK_PLAINTEXT_DEFAULT;
 
@@ -43,10 +35,11 @@ pub struct ChunkSpec {
     pub file_id: u64,
 }
 
-/// One planned `bz_many_files_2` batch and its exact encoded size.
+/// One planned `bz_many_files_2` batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchPlan {
     pub chunks: Vec<ChunkSpec>,
+    /// Exact for self-hosted chunks, an upper bound for native chunks.
     pub encoded_len: usize,
 }
 
@@ -79,18 +72,58 @@ pub fn batch_wire_len(chunk_wire_lens: impl IntoIterator<Item = usize>) -> usize
 /// whose encoded size never exceeds `max_batch_bytes`.
 ///
 /// # Errors
-/// If `chunk_plaintext` is zero, a single chunk cannot fit in `max_batch_bytes`, a batch would
-/// exceed the format's 0xffff-entry limit, or fileIds would overflow `u64`.
+/// If `chunk_plaintext` is zero, a full chunk cannot fit in `max_batch_bytes`, or the source's
+/// chunk count or fileId range overflows.
 pub fn plan_upload(
     sizes: &[u64],
     first_file_id: u64,
     chunk_plaintext: usize,
     max_batch_bytes: usize,
 ) -> Result<Vec<BatchPlan>> {
+    plan_with_wire_len(
+        sizes,
+        first_file_id,
+        chunk_plaintext,
+        max_batch_bytes,
+        |len| {
+            len.checked_add(2 * AES_BLOCK + CHUNK_OVERHEAD + 1)
+                .map(|_| chunk_wire_len(len))
+                .ok_or_else(|| BzError::Format("self-hosted chunk size overflow".into()))
+        },
+    )
+}
+
+/// Plan sources whose raw slices will serve as the inner bytes of native bzff32x chunks.
+/// Each planned batch uses the maximum size allowed by the native writer's compression bound.
+pub fn plan_native_upload(
+    sizes: &[u64],
+    first_file_id: u64,
+    chunk_plaintext: usize,
+    max_batch_bytes: usize,
+) -> Result<Vec<BatchPlan>> {
+    plan_with_wire_len(
+        sizes,
+        first_file_id,
+        chunk_plaintext,
+        max_batch_bytes,
+        native::chunk_wire_len_bound,
+    )
+}
+
+fn plan_with_wire_len(
+    sizes: &[u64],
+    first_file_id: u64,
+    chunk_plaintext: usize,
+    max_batch_bytes: usize,
+    wire_len: impl Fn(usize) -> Result<usize>,
+) -> Result<Vec<BatchPlan>> {
     if chunk_plaintext == 0 {
         return Err(BzError::Format("chunk_plaintext must be > 0".into()));
     }
-    if batch_wire_len([chunk_wire_len(chunk_plaintext)]) > max_batch_bytes {
+    // The totalSize field holds at most eight hex digits. Subtract the fixed batch overhead
+    // before comparing so the check also works on 32-bit clients.
+    let max_batch_bytes = max_batch_bytes.min(u32::MAX as usize);
+    if wire_len(chunk_plaintext)? > max_batch_bytes.saturating_sub(batch_wire_len([0])) {
         return Err(BzError::Format(format!(
             "max_batch_bytes {max_batch_bytes} cannot hold one {chunk_plaintext}-byte chunk"
         )));
@@ -107,9 +140,9 @@ pub fn plan_upload(
             let offset = k * step;
             // Each chunk is at most `chunk_plaintext`, so this fits in usize.
             let len = usize::try_from((size - offset).min(step)).unwrap_or(chunk_plaintext);
-            let add = MF_INDEX_ENTRY + chunk_wire_len(len);
+            let add = MF_INDEX_ENTRY + wire_len(len)?;
             if !current.is_empty()
-                && (current_len + add > max_batch_bytes || current.len() == 0xffff)
+                && (add > max_batch_bytes - current_len || current.len() == 0xffff)
             {
                 batches.push(BatchPlan {
                     chunks: std::mem::take(&mut current),
@@ -140,7 +173,7 @@ pub fn plan_upload(
     Ok(batches)
 }
 
-/// Encrypt one planned chunk and build its bzff32x entry.
+/// Encrypt one planned self-hosted chunk and build its bzff32x entry.
 ///
 /// `position_in_batch` decides the type digit (0 for the batch's lead chunk). A fresh random IV
 /// is drawn per chunk; `key` is the source file's AES-128 key (keep it: it is the only way to
@@ -176,7 +209,7 @@ pub fn seal_chunk(
     Ok(entry)
 }
 
-/// Recover a chunk's plaintext from its bzff32x bytes with the file's key (restore path).
+/// Recover a self-hosted chunk's plaintext from its bzff32x bytes with the file's key.
 ///
 /// # Errors
 /// If the chunk is malformed, its trailer is wrong, or decryption fails.
@@ -186,8 +219,8 @@ pub fn open_chunk(chunk: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     }
     let c = livewire::decode_bzff_chunk(chunk)?;
     let p = &c.payload;
-    // flag(1) + IV(16) + ≥1 ciphertext block + terminator(1); the flag value is not checked
-    // (the real client varies it), but body alignment and the 0x71 terminator are.
+    // flag(1) + IV(16) + ≥1 ciphertext block + terminator(1). The flag value is opaque;
+    // body alignment and the 0x71 terminator are required.
     if p.len() < 2 + 2 * AES_BLOCK
         || (p.len() - 2) % AES_BLOCK != 0
         || p.last() != Some(&BZFF_PAYLOAD_TERMINATOR)
@@ -208,17 +241,9 @@ mod tests {
     const TS: &str = "20261207225836";
 
     #[test]
-    fn wire_lengths_match_the_capture() {
-        // A standard captured chunk: 62095 plaintext → 62096 ct → +IV = 62112 = 3882 blocks,
-        // 62202 bytes total. The real client's 0x71 sits inside that block-aligned region; ours is
-        // appended after the ciphertext, so our chunk is exactly one byte longer.
-        assert_eq!(chunk_wire_len(62_095), 62_202 + 1);
-        assert_eq!(
-            AES_BLOCK + pkcs7_len(62_095),
-            livewire::STD_CHUNK_CIPHERTEXT
-        );
-        // The default chunk (62096) needs one more pad block: the capture's 3883-block chunk.
-        assert_eq!(AES_BLOCK + pkcs7_len(CHUNK_PLAINTEXT_DEFAULT), 3883 * 16);
+    fn self_hosted_wire_lengths_include_full_padding_blocks() {
+        assert_eq!(chunk_wire_len(62_095), 62_203);
+        assert_eq!(chunk_wire_len(CHUNK_PLAINTEXT_DEFAULT), 62_219);
     }
 
     #[test]

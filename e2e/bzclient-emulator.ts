@@ -5,6 +5,7 @@
 //   → restore new version → second prefix on the same account → isolation + refusal checks
 //   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
 //   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
+//   The production encoder also sends native envelopes to this loopback server for offline verification.
 //
 // Usage: cargo build -p bzclient && node e2e/bzclient-emulator.ts
 //   BZCLIENT_BIN  path to the bzclient binary (default target/debug/bzclient[.exe])
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { crc32, inflateSync } from 'node:zlib';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BIN = process.env.BZCLIENT_BIN
@@ -79,7 +81,7 @@ let server: ChildProcess | null = null;
 async function startServer(): Promise<void> {
   server = spawn(process.execPath, ['src/server.ts'], {
     cwd: path.join(ROOT, 'apps', 'emulator'),
-    env: { ...process.env, BZ_TIER: 'all', BZ_DEBUG: '1', PORT: String(port), BZ_DATA_DIR: dataDir, BZ_AUTH_MODE: 'owner', BZ_OWNER_PASSWORD: OWNER_PASSWORD, BZ_OWNER_TOTP_SECRET: OWNER_TOTP_SECRET, LOG_FORMAT: 'tiny' },
+    env: { ...process.env, BZ_TIER: 'all', BZ_DEBUG: '1', PORT: String(port), BZ_DATA_DIR: dataDir, BZ_PUBLIC_URL: URL_, BZ_AUTH_MODE: 'owner', BZ_OWNER_PASSWORD: OWNER_PASSWORD, BZ_OWNER_TOTP_SECRET: OWNER_TOTP_SECRET, LOG_FORMAT: 'tiny' },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   for (let i = 0; i < 100; i++) {
@@ -105,17 +107,84 @@ function bz(args: string[], env: Record<string, string> = {}, data = state): { o
 }
 
 const sameBytes = (a: string, b: string): boolean => fs.readFileSync(a).equals(fs.readFileSync(b));
+interface TestIdentity {
+  hguid: string;
+  account_id: string;
+  auth_token: string;
+  endpoints: { b2_session_url: string; ca_base_url: string; b2_api_url: string; cluster_hosts: boolean };
+}
 const identity = (prefix: string) =>
-  JSON.parse(fs.readFileSync(path.join(state, 'prefixes', prefix, 'live-identity.json'), 'utf8')) as { hguid: string; auth_token: string };
+  JSON.parse(fs.readFileSync(path.join(state, 'prefixes', prefix, 'live-identity.json'), 'utf8')) as TestIdentity;
 
 /** Mint a write token for a prefix's host directly (as the client does): multipart sync_host_info. */
-async function writeToken(prefix: string): Promise<string> {
-  const id = identity(prefix);
+async function writeToken(id: TestIdentity): Promise<string> {
   const form = new FormData();
   form.set('hguid', id.hguid);
   form.set('bzchk', '1234');
   const res = await fetch(`${URL_}/api/sync_host_info`, { method: 'POST', headers: { authorization: id.auth_token }, body: form });
   return /bz_auth_token="([^"]+)"/.exec(await res.text())?.[1] ?? '';
+}
+
+async function checkNativeUpload(): Promise<void> {
+  const current = identity('default');
+  const hguid = crypto.randomBytes(12).toString('hex');
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const registered = await fetch(`${URL_}/api2/at_install_time_add_host`, {
+    method: 'POST',
+    headers: { authorization: current.auth_token, 'content-type': 'application/x-www-form-urlencoded' },
+    body: JSON.stringify({
+      accountId: current.account_id, hguid, version: '10.0.4.1081',
+      privateKey: privateKey.export({ format: 'pem', type: 'pkcs1' }),
+    }),
+  });
+  check(registered.ok, 'register an isolated host for the native upload');
+  if (!registered.ok) return;
+
+  const nativeData = path.join(tmp, 'native-client');
+  const prefix = path.join(nativeData, 'prefixes', 'default');
+  fs.mkdirSync(path.join(prefix, 'keys'), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(prefix, 'keys', 'pek_private.der'), privateKey.export({ format: 'der', type: 'pkcs1' }), { mode: 0o600 });
+  // Select the production encoder while keeping every endpoint on loopback.
+  const id = { ...current, hguid, endpoints: { ...current.endpoints, cluster_hosts: true } };
+  fs.writeFileSync(path.join(prefix, 'live-identity.json'), JSON.stringify(id), { mode: 0o600 });
+  const source = path.join(tmp, 'native-multichunk.bin');
+  const input = crypto.randomBytes(150_000);
+  fs.writeFileSync(source, input);
+  const upload = bz(['push', source], {}, nativeData);
+  check(upload.ok && upload.out.includes('experimental') && upload.out.includes('0 refused'), 'Rust CLI uploads native envelopes to the local pod', upload.out);
+  if (!upload.ok) return;
+
+  const vault = path.join(dataDir, 'live-vault', hguid);
+  const fileIds = fs.existsSync(vault)
+    ? fs.readdirSync(vault).filter(name => name.endsWith('.bzff')).sort().map(name => name.slice(0, -5))
+    : [];
+  check(fileIds.length === 3, 'native upload wrote three chunks');
+  const token = await writeToken(id);
+  const slices: Buffer[] = [];
+  const keys = new Set<string>();
+  const ivs = new Set<string>();
+  for (const fileId of fileIds) {
+    const response = await fetch(`${URL_}/glaze/v1/get_chunk`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hguid, fileId, authToken: token }),
+    });
+    check(response.ok, 'native chunk is available from the local pod', `HTTP ${response.status}`);
+    if (!response.ok) return;
+    const chunk = Buffer.from(await response.arrayBuffer());
+    check(chunk.subarray(-10, -4).toString('ascii') === 'qbzend'
+      && chunk.readUInt32LE(chunk.length - 4) === ((~crc32(chunk.subarray(0, -4))) >>> 0), 'native chunk marker and JAMCRC match');
+    const keyAndIv = crypto.privateDecrypt(
+      { key: privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }, chunk.subarray(80, 336),
+    );
+    const key = keyAndIv.subarray(0, 16);
+    const iv = keyAndIv.subarray(16);
+    keys.add(key.toString('hex'));
+    ivs.add(iv.toString('hex'));
+    const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
+    slices.push(inflateSync(Buffer.concat([decipher.update(chunk.subarray(336, -10)), decipher.final()])));
+  }
+  check(keys.size === 1 && ivs.size === 3 && Buffer.concat(slices).equals(input),
+    'Node decrypts the Rust chunks byte-exact with a shared file key and fresh IVs');
 }
 
 try {
@@ -170,7 +239,7 @@ try {
   check(r.ok && r.out.includes('[default] upload: nothing to do') && r.out.includes('[photos] upload: nothing to do'), 'backup --all: both prefixes up to date', r.out);
 
   // --- isolation + refusals -------------------------------------------------
-  const tokA = await writeToken('default');
+  const tokA = await writeToken(identity('default'));
   check(tokA.startsWith('1_'), 'sync_host_info mints a write token');
   const st = await (await fetch(`${URL_}/debug/state`)).json() as { live: { chunks: Array<{ hguid: string; fileId: string }> } };
   const photoChunk = st.live.chunks.find((c) => c.hguid === identity('photos').hguid)!;
@@ -233,6 +302,7 @@ try {
   const cat = path.join(tmp, 'restored-cat.jpg');
   r = bz(['--prefix', 'photos', 'restore', path.join(photos, 'cat.jpg'), '--to', cat]);
   check(r.ok && sameBytes(cat, path.join(photos, 'cat.jpg')), 'after rotation, a version sealed to the old key restores', r.out);
+  await checkNativeUpload();
 } finally {
   await stopServer();
   if (failures === 0) fs.rmSync(tmp, { recursive: true, force: true });

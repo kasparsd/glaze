@@ -1,6 +1,6 @@
 //! bzclient — cross-platform (Windows / macOS / Linux) Backblaze personal-backup client.
 //!
-//! Protocol: bzkit (capture-validated `bz_many_files_2` / `bzff32x`, production flow).
+//! Protocol: bzkit (self-hosted backups and experimental Backblaze upload).
 //! Engine: bzengine (kernel change feeds, SQLite dirty gate, parallel sealing).
 //!
 //! Upload passes pipeline CPU and network: a worker thread seals the next batch (parallel AES)
@@ -10,7 +10,7 @@
 use bzengine::catalog;
 use bzengine::drives::DriveCache;
 use bzengine::excludes::Excludes;
-use bzengine::index::Index;
+use bzengine::index::{Counts, Index};
 use bzengine::recovery::{self, EnvelopeKeys, RecoveryKey};
 use bzengine::scan::{self, ScanReport};
 use bzengine::upload::{self, SealedBatch, UploadJob, UploadOptions};
@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const BACKBLAZE_UPLOAD_SCOPE: &str =
+    "Backblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.";
 
 #[derive(Parser)]
 #[command(
@@ -84,6 +86,7 @@ enum Cmd {
     },
     /// Scan, then upload everything new or changed. Records the paths and excludes in the
     /// prefix, so a later bare `backup` (or `backup --all`) replays them.
+    /// Uploads to Backblaze are experimental.
     Backup {
         #[command(flatten)]
         sources: Sources,
@@ -112,7 +115,7 @@ enum Cmd {
         #[command(flatten)]
         upload: UploadArgs,
     },
-    /// Restore a backed-up file's last uploaded version (verified end to end) to --to.
+    /// Restore a file from a self-hosted glaze server and verify it before writing to --to.
     Restore {
         /// The file as it was backed up.
         path: PathBuf,
@@ -127,9 +130,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RecoveryCmd,
     },
-    /// Recover a backup onto this machine (lost or new computer): sign in, pick the backup, enter
-    /// its recovery key. Rebuilds the index into --prefix (which must be unused), so `restore`
-    /// works and `backup` continues the same backup.
+    /// Recover a self-hosted backup onto this machine. Sign in, pick the backup, and enter
+    /// its recovery key. Rebuilds the index into an unused --prefix for `restore` and `backup`.
     Recover {
         #[arg(long, env = "BZCLIENT_SERVER")]
         server: String,
@@ -274,9 +276,7 @@ impl Ctx {
         Ok(Index::open(&self.root.join("index.sqlite"))?)
     }
     fn identity(&self) -> AnyResult<LiveIdentity> {
-        let bytes = std::fs::read(self.identity_path())
-            .map_err(|_| "not registered — run `bzclient signin --email …` first")?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_identity(&self.identity_path())
     }
     fn public_key(&self) -> AnyResult<RsaPublicKey> {
         Ok(RsaPublicKey::from(&crypto::load_private_key(
@@ -292,6 +292,12 @@ impl Ctx {
     }
     fn meta(&self) -> PrefixMeta {
         read_meta(&self.root, &self.prefix)
+    }
+    fn targets_backblaze(&self) -> bool {
+        self.identity().map_or_else(
+            |_| self.meta().server.as_deref().is_some_and(is_production),
+            |id| id.endpoints.cluster_hosts,
+        )
     }
     /// Resolve what to cover: explicit paths are made absolute and recorded (with their
     /// excludes) in `prefix.json`; no paths replays what was recorded.
@@ -647,6 +653,12 @@ fn list_prefix_names(data_root: &Path) -> AnyResult<Vec<String>> {
     Ok(names)
 }
 
+fn read_identity(path: &Path) -> AnyResult<LiveIdentity> {
+    let bytes = std::fs::read(path)
+        .map_err(|_| "not registered — run `bzclient signin --email …` first")?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// `status --all`: one line per prefix under --data (replaces a separate list command).
 fn status_all(data_root: &Path, active: &str) -> AnyResult<()> {
     let names = list_prefix_names(data_root)?;
@@ -656,18 +668,25 @@ fn status_all(data_root: &Path, active: &str) -> AnyResult<()> {
     }
     for n in &names {
         let dir = prefixes_dir(data_root).join(n);
-        let registered = dir.join("live-identity.json").exists();
+        let identity_path = dir.join("live-identity.json");
+        let registered = identity_path.exists();
+        let meta = read_meta(&dir, n);
+        let backblaze = read_identity(&identity_path).map_or_else(
+            |_| meta.server.as_deref().is_some_and(is_production),
+            |id| id.endpoints.cluster_hosts,
+        );
+        let completed = upload_completion_label(backblaze);
         let mark = if n == active { "*" } else { " " };
         let counts = Index::open(&dir.join("index.sqlite"))
-            .and_then(|ix| ix.counts())
+            .and_then(|ix| upload_counts(&ix, backblaze))
             .map(|c| {
                 format!(
-                    "{} files, {} uploaded, {} pending",
+                    "{} files, {} {completed}, {} pending",
                     c.total, c.uploaded, c.pending
                 )
             })
             .unwrap_or_else(|_| "no index".into());
-        let paths = match read_meta(&dir, n).sources.len() {
+        let paths = match meta.sources.len() {
             0 => "no recorded paths".to_string(),
             1 => "1 path".to_string(),
             k => format!("{k} paths"),
@@ -776,8 +795,8 @@ fn signin(
     let machine_id12 = hex::encode(crypto::random_bytes(6));
     // The protocol escrows an RSA private key with the server at registration. On your own server
     // that escrow key E unlocks nothing: file keys are sealed to a separate data key D, which the
-    // server only ever sees wrapped by the recovery key (docs/approach/recovery.md). Backblaze's
-    // own restore needs the escrowed key to be the data key, so production keeps D = E.
+    // server only ever sees wrapped by the recovery key (docs/approach/recovery.md). The native
+    // default-account envelope uses the RSA key registered with Backblaze.
     let production = is_production(&server);
     let escrow = crypto::generate_rsa_keypair(2048)?.private_key;
     let pem = crypto::export_private_key_pkcs1_pem(&escrow)?;
@@ -810,9 +829,7 @@ fn signin(
     println!("prefix {:?}: state in {}", ctx.prefix, ctx.root.display());
     if production {
         println!(
-            "note: Backblaze has no recovery API, so this backup can be restored only from this\n  \
-             machine's state (keep {} safe) or through Backblaze's own restore.",
-            ctx.root.display()
+            "{BACKBLAZE_UPLOAD_SCOPE} `bzclient restore` requires a self-hosted glaze server."
         );
         return Ok(());
     }
@@ -888,8 +905,8 @@ fn print_recovery_key(rk: &RecoveryKey) {
 /// data key with the server; after this, new versions are sealed to a key the server never sees.
 fn recovery_setup(ctx: &Ctx) -> AnyResult<()> {
     let id = ctx.identity()?;
-    if ctx.meta().server.as_deref().is_some_and(is_production) {
-        return Err("recovery needs a glaze server; Backblaze has no recovery API".into());
+    if id.endpoints.cluster_hosts {
+        return Err("recovery setup requires a self-hosted glaze server".into());
     }
     let mut data_keys = vec![crypto::generate_rsa_keypair(2048)?.private_key];
     data_keys.extend(ctx.data_keys()?);
@@ -952,7 +969,7 @@ fn recover(
         .into());
     }
     if is_production(server) {
-        return Err("recovery needs a glaze server; Backblaze has no recovery API".into());
+        return Err("recovery requires a self-hosted glaze server".into());
     }
     let endpoints = LiveEndpoints::from_destination(server)?;
     let host = std::env::var("COMPUTERNAME")
@@ -1102,6 +1119,22 @@ struct PassReport {
     catalog_error: Option<String>,
 }
 
+fn upload_completion_label(backblaze: bool) -> &'static str {
+    if backblaze {
+        "accepted by upload service"
+    } else {
+        "uploaded"
+    }
+}
+
+fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
+    if backblaze {
+        index.counts_backblaze()
+    } else {
+        index.counts()
+    }
+}
+
 fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
     let opts = UploadOptions {
         chunk_plaintext: CHUNK_PLAINTEXT_DEFAULT,
@@ -1113,29 +1146,42 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if args.dry_run {
-        let p = upload::preview(ix, &opts)?;
+        let backblaze = ctx.targets_backblaze();
+        let (p, bound) = if backblaze {
+            say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
+            (upload::preview_backblaze(ix, &opts)?, "at most ")
+        } else {
+            (upload::preview(ix, &opts)?, "")
+        };
         say!(
             ctx,
-            "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), {} bytes on the wire",
+            "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), {bound}{} bytes on the wire",
             p.files, p.plaintext_bytes, p.chunks, p.batches, p.wire_bytes
         );
         return Ok(());
     }
+    let id = ctx.identity()?;
+    let backblaze = id.endpoints.cluster_hosts;
+    if backblaze {
+        say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
+    }
     let r = ctx
         .rt
-        .block_on(upload_pass(ctx, ix, opts, args.max_failures))?;
-    let c = ix.counts()?;
+        .block_on(upload_pass(ctx, ix, id, opts, args.max_failures))?;
+    let c = upload_counts(ix, backblaze)?;
+    let accepted = if backblaze {
+        "files recorded as accepted by the upload service"
+    } else {
+        "files backed up"
+    };
     if r.batches_ok + r.batches_refused == 0 && r.changed == 0 {
-        say!(
-            ctx,
-            "upload: nothing to do ({} files backed up)",
-            c.uploaded
-        );
+        say!(ctx, "upload: nothing to do ({} {accepted})", c.uploaded);
         return Ok(());
     }
+    let completed = upload_completion_label(backblaze);
     say!(
         ctx,
-        "upload: {} batch(es) accepted ({} bytes), {} refused; index: {} uploaded, {} pending, {} rejected",
+        "upload: {} batch(es) accepted ({} bytes), {} refused; index: {} {completed}, {} pending, {} rejected",
         r.batches_ok, r.bytes, r.batches_refused, c.uploaded, c.pending, c.rejected
     );
     if let Some(n) = r.catalog_files {
@@ -1178,13 +1224,19 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
 async fn upload_pass(
     ctx: &Ctx,
     ix: &Index,
+    id: LiveIdentity,
     opts: UploadOptions,
     max_failures: usize,
 ) -> AnyResult<PassReport> {
     let mut report = PassReport::default();
-    let id = ctx.identity()?;
     let public_key = ctx.public_key()?;
-    let Some(mut job) = UploadJob::plan(ix, &id.hguid, &public_key, &opts)? else {
+    let backblaze = id.endpoints.cluster_hosts;
+    let plan = if backblaze {
+        UploadJob::plan_backblaze
+    } else {
+        UploadJob::plan
+    };
+    let Some(mut job) = plan(ix, &id.hguid, &public_key, &opts)? else {
         return Ok(report);
     };
     let hguid = id.hguid.clone();
@@ -1256,7 +1308,7 @@ async fn upload_pass(
     }
     drop(rx);
     producer.join().map_err(|_| "sealer thread panicked")?;
-    if report.batches_ok > 0 && ctx.catalog_key().is_some() {
+    if !backblaze && report.batches_ok > 0 && ctx.catalog_key().is_some() {
         // Keep the server's catalog current, so this backup stays recoverable. A failure here
         // doesn't fail the pass: the files are uploaded, and the next pass retries.
         match upload_catalog(ctx, ix, &live, &hs).await {
@@ -1307,10 +1359,13 @@ fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResul
 // restore
 // ============================================================================
 
-/// Restore `path`'s last uploaded version from the prefix's server. Needs this prefix's local
+/// Restore `path`'s last uploaded version from a self-hosted server. Needs this prefix's local
 /// index (it holds the sealed per-file keys) and private key. Every chunk's SHA-1 and JAMCRC and
 /// the whole file's SHA-1 are verified before the output is moved into place.
 fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
+    if ctx.targets_backblaze() {
+        return Err("restore is unsupported for Backblaze destinations. Use a self-hosted glaze server with this command.".into());
+    }
     if to.exists() {
         return Err(format!("{}: already exists", to.display()).into());
     }
@@ -1361,6 +1416,7 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
 }
 
 fn status(ctx: &Ctx) -> AnyResult<()> {
+    let backblaze = ctx.targets_backblaze();
     match ctx.identity() {
         Ok(id) => println!(
             "host: account={} cluster={} hguid={} server={}",
@@ -1372,7 +1428,7 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
         Err(_) => println!("host: not registered (run `bzclient signin`)"),
     }
     if ctx.identity_path().exists() {
-        let state = if ctx.meta().server.as_deref().is_some_and(is_production) {
+        let state = if backblaze {
             "unsupported (Backblaze destination)"
         } else if ctx.catalog_key().is_some() {
             "ready"
@@ -1382,9 +1438,15 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
         println!("recovery: {state}");
     }
     let ix = ctx.index()?;
-    let c = ix.counts()?;
+    let c = upload_counts(&ix, backblaze)?;
+    let completed = upload_completion_label(backblaze);
+    let chunks = if backblaze {
+        "chunks recorded"
+    } else {
+        "chunks stored"
+    };
     println!(
-        "index: {} files — {} uploaded, {} pending, {} rejected; {} chunks stored",
+        "index: {} files — {} {completed}, {} pending, {} rejected; {} {chunks}",
         c.total, c.uploaded, c.pending, c.rejected, c.chunks
     );
     for (p, why) in ix.rejected(10)? {

@@ -115,6 +115,119 @@ fn upload_pass(ix: &Index, pod: &mut Pod, refuse: impl Fn(usize) -> bool) -> (us
     (ok, bad)
 }
 
+#[test]
+fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    let chunk = bzkit::pack::CHUNK_PLAINTEXT_DEFAULT;
+    let mut random = 0x8946_e572u32;
+    let data: Vec<u8> = (0..2 * chunk)
+        .map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        })
+        .collect();
+    let path = t.root.join("incompressible.bin");
+    std::fs::write(&path, data).unwrap();
+    scan_paths(&ix, &[path], &excludes()).unwrap();
+
+    let native_bound = bzkit::native::chunk_wire_len_bound(chunk).unwrap();
+    let max_batch_bytes = bzkit::pack::batch_wire_len([native_bound]);
+    let opts = UploadOptions {
+        chunk_plaintext: chunk,
+        max_batch_bytes,
+    };
+    let preview = bzengine::upload::preview_backblaze(&ix, &opts).unwrap();
+    assert_eq!((preview.files, preview.chunks, preview.batches), (1, 2, 2));
+    assert_eq!(preview.wire_bytes, 2 * max_batch_bytes as u64);
+
+    let mut job = UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts)
+        .unwrap()
+        .unwrap();
+    let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+    let mut pod = Pod::default();
+    let mut version_tag = None;
+    let mut previous_key_and_iv: Option<Vec<u8>> = None;
+    for batch in 0..job.batch_count() {
+        let sealed = job.seal(batch, &HashSet::new()).unwrap();
+        let tag = &sealed.records[0].sealed_key;
+        if let Some(first) = &version_tag {
+            assert_eq!(tag, first);
+        } else {
+            version_tag = Some(tag.clone());
+        }
+        assert_eq!(tag.len(), 16);
+        let decoded = livewire::decode_bzff_chunk(&sealed.entries[0].chunk).unwrap();
+        let key_and_iv = keys()
+            .private_key
+            .decrypt(rsa::Pkcs1v15Encrypt, &decoded.payload[..256])
+            .unwrap();
+        assert_eq!(key_and_iv.len(), 32);
+        if let Some(previous) = &previous_key_and_iv {
+            assert_eq!(key_and_iv[..16], previous[..16]);
+            assert_ne!(key_and_iv[16..], previous[16..]);
+        }
+        previous_key_and_iv = Some(key_and_iv);
+        let body = livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap();
+        assert_eq!(body.len(), sealed.wire_len());
+        assert!(body.len() <= max_batch_bytes);
+        assert!(body.len() > bzkit::pack::batch_wire_len([bzkit::pack::chunk_wire_len(chunk)]));
+        pod.accept(&body);
+        commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+    }
+    assert_eq!(ix.counts().unwrap().uploaded, 1);
+}
+
+#[test]
+fn native_upload_requeues_an_unchanged_legacy_version_once() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    let path = t.root.join("small.txt");
+    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
+
+    let mut pod = Pod::default();
+    assert_eq!(upload_pass(&ix, &mut pod, |_| false), (1, 0));
+    let stored_path = key(&path);
+    let old = ix.latest_version(&stored_path).unwrap();
+    assert_eq!(old[0].sealed_key.len(), 256);
+    assert_eq!(restore(&ix, &pod, &path), b"hello world");
+    let next_file_id = ix.next_file_id().unwrap();
+    let opts = UploadOptions::default();
+    assert_eq!(bzengine::upload::preview(&ix, &opts).unwrap().files, 0);
+    assert_eq!(
+        bzengine::upload::preview_backblaze(&ix, &opts)
+            .unwrap()
+            .files,
+        1
+    );
+    assert_eq!(ix.latest_version(&stored_path).unwrap(), old);
+    assert_eq!(ix.next_file_id().unwrap(), next_file_id);
+
+    let mut job = UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts)
+        .unwrap()
+        .unwrap();
+    let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+    let sealed = job.seal(0, &HashSet::new()).unwrap();
+    pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
+    commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+
+    assert_eq!(ix.counts_backblaze().unwrap().uploaded, 1);
+    assert_eq!(ix.counts_backblaze().unwrap().chunks, 2);
+    assert_eq!(
+        bzengine::upload::preview_backblaze(&ix, &opts)
+            .unwrap()
+            .files,
+        0
+    );
+    assert!(
+        UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts)
+            .unwrap()
+            .is_none()
+    );
+}
+
 fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
     let mut out = Vec::new();
     restore_file(
