@@ -1,7 +1,9 @@
 # Client apps: shared design
 
-Glaze is an open interoperability client for Backblaze Personal Backup. It is not
-affiliated with or endorsed by Backblaze. This page is the design every client app shares.
+Glaze is an open backup client that speaks the Backblaze Personal Backup protocol. It backs up
+to a **destination**: your own Glaze server or Backblaze, and no screen assumes either (see
+[destinations.md](destinations.md)). It is not affiliated with or endorsed by Backblaze. This
+page is the design every client app shares.
 Per-platform specifics are in [macos.md](macos.md), [windows.md](windows.md),
 [linux.md](linux.md) and [ios.md](ios.md). The reasoning behind the shell model is recorded
 in [the 2026-12-08 UX review](../notes/2026-12-08-mocks-ux-review.md) and, for iOS, in
@@ -10,7 +12,7 @@ live in [`apps/mocks`](../../apps/mocks/README.md).
 
 ## Who it's for and what they need
 
-People paying for Backblaze Personal Backup who want a client that stays out of the way
+People who run their own Glaze server, or pay for Backblaze Personal Backup, and want a client that stays out of the way
 and that they can trust. Their jobs, in order of importance:
 
 1. **Know I'm protected**, at a glance, at any moment, on any device.
@@ -21,6 +23,9 @@ and that they can trust. Their jobs, in order of importance:
 
 ## Principles
 
+- **Destination-agnostic.** Backblaze is one destination, a Glaze server another. Screens
+  read the destination's capabilities (restore method, licences, second factors, account
+  links) and never check the brand. See [destinations.md](destinations.md).
 - **Status needs a home that is not the glance surface.** The menu bar item, tray icon and
   GNOME panel entry are optional on every OS: macOS 26 lets people hide any app's item,
   Windows starts new tray icons hidden, stock GNOME has no tray. The app window's Overview
@@ -142,20 +147,26 @@ for Windows; OneDrive needs Windows).
 
 ### Restores
 
-A restore moves through: requested on the web → preparing → ready → downloading → done.
-Protocol facts that shape the UI:
+How a restore works depends on the destination ([destinations.md](destinations.md)):
 
-- **Creating a restore is a website action.** The client lists restores via `restoreinfo`
-  and downloads them. The app sends the person to backblaze.com to start one. Capturing the
-  web Create Restore request is open work.
-- Downloads are zips unwrapped locally; passphrase accounts get an encrypted zip.
+- **Glaze server: in the app.** The client fetches its own chunks (`/glaze/v1/get_chunk`),
+  verifies each one and the whole file's SHA-1, decrypts and writes the result. No web step,
+  no zip. Verified end to end in CI (`npm run e2e`).
+- **Backblaze: requested on the web → preparing → ready → downloading → done.** Creating a
+  restore is a signed-in website action (captured: `POST /user_restore.htm`, web session and
+  CSRF token only); the client lists restores via `restoreinfo` and downloads the zip.
+  **Blocked for Glaze uploads:** Backblaze can't decrypt files sealed with Glaze's own key, so
+  until the engine uploads in Backblaze's key and catalog scheme, the app offers no Backblaze
+  restore.
 - Restores never overwrite existing files.
-- iOS has the same lifecycle. It cannot save single files directly.
+- iOS lists and requests restores; restoring from a Glaze server on the phone needs recovery
+  keys (architecture review item 2).
 
 ### Other protocol facts that show up in the UI
 
-- Each host registration claims a licence. Adding a computer, or an experimental phone
-  backup, consumes one.
+- On Backblaze, each host registration claims a licence: adding a computer, or an
+  experimental phone backup, consumes one. On a Glaze server, backups are free. Licence copy
+  appears only where the destination has licences.
 - `sync_host_info` needs no 2FA after registration, so a registered computer keeps uploading
   without asking again.
 - `inherit_backup_state` transfers backup state for dedup and continuity, not files. It is
@@ -192,13 +203,15 @@ Protocol facts that shape the UI:
 | 2026-12-08 | App window with an Overview on all desktops; Restore and Activity move there; Settings keeps five panes | The glance surface is optional on every OS, so the window people launch must answer the status question. Settings is for rarely changed options |
 | 2026-12-08 | No push service for now | iOS says it checks a few times a day and shows data freshness. Timely "computer went quiet" alerts are a separate backend project |
 | 2026-12-08 | Linux packaging: native first (rpm/deb plus a systemd user service), Flatpak later | The cgroup enforces the CPU promise with `CPUWeight`/`Nice`/idle IO. Flatpak follows with `~/.var/app` and removable-drive caveats documented |
+| 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should your backups go?" (own server first, Backblaze second) | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens |
 | 2026-12-08 | Check App Store guideline 5.2.2 before any native iOS work | An independent client signing in with Backblaze credentials may face review questions. It does not block the mocks |
 
 ## Open questions
 
 - Does registering a phone as a host consume a paid licence, and does the server accept it?
-- Can Backblaze's web restore decrypt content Glaze encrypted with its own key?
-- Can the web Create Restore request be captured so restores start in the app?
+- Backblaze restore for Glaze uploads: adopt the official key and catalog scheme, or treat
+  Backblaze as write-only (which would drop it as a supported destination).
+- `GET /glaze/v1/info` for server discovery and capabilities (needs a server change).
 - How long does a realistic photo library take using overnight background tasks only?
 - Dynamic Type support on iOS.
 - The mocks cannot open `ms-settings:` or System Settings, and setup toggles for Full Disk Access and the background portal are local state. Real OS state detection is native work.

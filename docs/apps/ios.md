@@ -46,6 +46,8 @@ Three tabs: **Computers**, **Restores**, **Settings**.
 
 ### Setup
 
+Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+
 Sign in (AutoFill, one-time codes), then notification permission at a useful moment. Photos
 access is requested only if phone backup is turned on, including the limited-access case.
 

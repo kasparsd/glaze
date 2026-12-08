@@ -39,6 +39,8 @@ Performance. "Open at login" shows the Startup apps state.
 
 ### Setup
 
+Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+
 `WinSetup`, four steps with a step list on the left: Sign in → Keep Glaze in view → Startup → Folders.
 
 1. **Keep Glaze in view:** explains that Windows hides new tray icons and shows a mock

@@ -38,6 +38,8 @@ Account, Folders & drives, Exclusions, Performance. Closing it returns to the ap
 
 ### Setup
 
+Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+
 `AdwSetup`, four pages with Back/Next and dots: Sign in → Run in the background → Your
 folders → Start backup. The background page shows the portal's consent dialog. Filesystem
 access applies if shipped as a Flatpak.

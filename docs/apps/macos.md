@@ -38,6 +38,8 @@ Folders & Drives, Exclusions, Performance.
 
 ### Setup
 
+Setup starts with the shared destination steps (where backups go, connect, sign in, name this computer; see [destinations.md](destinations.md#setup-step-by-step)). The steps below follow sign-in.
+
 `MacSetup`, four steps: Sign In → Full Disk Access → Open at Login → Choose What to Back Up.
 
 1. **Full Disk Access:** explainer, "Open System Settings…", then a mock Privacy & Security

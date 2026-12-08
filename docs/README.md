@@ -16,6 +16,7 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | Backups and drives (data model; maps Backblaze's computer/drive to prefixes) | [approach/backups-and-drives.md](approach/backups-and-drives.md) |
 | Self-hosting: server sign-in modes | [approach/self-hosting-auth.md](approach/self-hosting-auth.md) |
 | Client apps: shared design (anatomy, model, decisions) | [apps/client-apps.md](apps/client-apps.md) |
+| Destinations: own Glaze server or Backblaze, and how setup and sign-in adapt | [apps/destinations.md](apps/destinations.md) |
 | Client apps per platform | [macOS](apps/macos.md), [Windows](apps/windows.md), [Linux](apps/linux.md), [iOS](apps/ios.md) |
 | Notes & reality checks | [notes/](notes/) |
 
