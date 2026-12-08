@@ -24,6 +24,7 @@
     'home': 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z',
     'laptop': 'M4 5h16v10H4zM2 19h20',
     'smartphone': 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
+    'archive': 'M3 4h18v5H3zM5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4',
     'monitor': 'M3 4h18v12H3zM8 20h8M12 16v4',
     'server': 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
     'search': 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM21 21l-5-5',
