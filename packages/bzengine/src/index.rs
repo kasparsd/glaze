@@ -121,6 +121,13 @@ const fn from_db(v: i64) -> u64 {
     v as u64
 }
 
+/// A volume observed during a scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDrive {
+    pub drive: crate::drives::Drive,
+    pub last_seen: i64,
+}
+
 impl Index {
     /// Open (creating if needed) the index at `path`. On Unix the file is made owner-only,
     /// since it holds sealed content keys and the file inventory.
@@ -177,9 +184,60 @@ impl Index {
                uploaded_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);
-             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);",
+             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS drives(
+               id TEXT PRIMARY KEY, label TEXT NOT NULL, root TEXT NOT NULL,
+               stable INTEGER NOT NULL, last_seen INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS unreadable(
+               path       TEXT PRIMARY KEY,
+               reason     TEXT NOT NULL,
+               scanned_at INTEGER NOT NULL
+             );",
         )?;
         Ok(Index { conn })
+    }
+
+    /// Open an existing index without changing its schema or file permissions.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { conn })
+    }
+
+    pub(crate) fn record_drive(&self, drive: &crate::drives::Drive, last_seen: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO drives(id, label, root, stable, last_seen) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET label=excluded.label, root=excluded.root,
+                 stable=excluded.stable, last_seen=excluded.last_seen
+             WHERE excluded.last_seen >= drives.last_seen",
+            rusqlite::params![
+                drive.id,
+                drive.label,
+                drive.root.to_string_lossy(),
+                drive.stable,
+                last_seen
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Return known drives in mount-point order.
+    pub fn drives(&self) -> Result<Vec<StoredDrive>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, label, root, stable, last_seen FROM drives ORDER BY root, id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredDrive {
+                drive: crate::drives::Drive {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    root: std::path::PathBuf::from(row.get::<_, String>(2)?),
+                    stable: row.get(3)?,
+                },
+                last_seen: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Begin a transaction; statements issued through this `Index` until it is committed are part
@@ -303,13 +361,13 @@ impl Index {
         Ok(())
     }
 
-    /// Files needing upload (pending, or previously rejected — retried each pass), by path.
+    /// Files needing upload (pending, or previously rejected — retried each pass), smallest first.
     ///
     /// # Errors
     /// On a database error.
     pub fn pending(&self) -> Result<Vec<(String, Stat)>> {
         self.pending_with_query(
-            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 ORDER BY path",
+            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 ORDER BY size ASC, path ASC",
             [],
         )
     }
@@ -318,7 +376,7 @@ impl Index {
     pub(crate) fn pending_backblaze(&self) -> Result<Vec<(String, Stat)>> {
         self.pending_with_query(
             "SELECT path, size, mtime_ns, inode, ctime_ns FROM files
-             WHERE state != 1 OR COALESCE(LENGTH(version_key), 0) != ?1 ORDER BY path",
+             WHERE state != 1 OR COALESCE(LENGTH(version_key), 0) != ?1 ORDER BY size ASC, path ASC",
             [NATIVE_VERSION_TAG_SIZE],
         )
     }
@@ -578,6 +636,80 @@ impl Index {
             .prepare_cached("SELECT path, COALESCE(reason,'') FROM files WHERE state=2 ORDER BY updated_at DESC LIMIT ?1")?;
         let rows = st.query_map(params![to_db(limit as u64)], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Unix timestamp (seconds) of the most recent chunk that belongs to a **completed** file
+    /// version, if any. A single acknowledged chunk of an incomplete multi-chunk upload must
+    /// not count as a finished backup (`files.state = 1` + matching `version_key` guard).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn last_backup_at(&self) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT MAX(c.uploaded_at) FROM chunks c
+                 JOIN files f ON f.path = c.path
+                 WHERE f.state = 1 AND f.version_key = c.sealed_key AND c.uploaded_at > 0",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
+            .filter(|&ts| ts > 0))
+    }
+
+    /// Replace the stored list of unreadable/skipped paths from a full scan.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn replace_unreadable(&self, entries: &[(String, String)]) -> Result<()> {
+        let now = Self::now();
+        self.conn.execute("DELETE FROM unreadable", [])?;
+        let mut st = self.conn.prepare_cached(
+            "INSERT OR REPLACE INTO unreadable(path, reason, scanned_at) VALUES (?1, ?2, ?3)",
+        )?;
+        for (path, reason) in entries {
+            st.execute(params![path, reason, now])?;
+        }
+        Ok(())
+    }
+
+    /// Record or update a single unreadable path (e.g. from an incremental path scan).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn mark_unreadable(&self, path: &str, reason: &str) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO unreadable(path, reason, scanned_at) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![path, reason, Self::now()])?;
+        Ok(())
+    }
+
+    /// Clear a previously unreadable path once it is readable again.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn clear_unreadable(&self, path: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM unreadable WHERE path = ?1")?
+            .execute(params![path])?;
+        Ok(())
+    }
+
+    /// Total count and up to `limit` sample `(path, reason)` entries from the unreadable table.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn unreadable(&self, limit: usize) -> Result<(u64, Vec<(String, String)>)> {
+        let total: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM unreadable", [], |r| r.get(0))?;
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT path, reason FROM unreadable ORDER BY path ASC LIMIT ?1")?;
+        let rows = st.query_map(params![to_db(limit as u64)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((from_db(total), rows.collect::<rusqlite::Result<_>>()?))
     }
 }
 

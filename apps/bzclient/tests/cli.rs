@@ -7,7 +7,8 @@ fn bz(data: &std::path::Path) -> Command {
     c.arg("--data")
         .arg(data)
         .env_remove("BZ_PASSWORD")
-        .env_remove("BZ_CODE");
+        .env_remove("BZ_CODE")
+        .env_remove("BZCLIENT_PREFIX");
     c
 }
 
@@ -483,4 +484,271 @@ fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
     assert!(output.contains("would upload 1 file(s)"), "{output}");
     assert_eq!(index.counts().unwrap().uploaded, 1);
     assert_eq!(index.next_file_id().unwrap(), None);
+}
+
+#[test]
+fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let file = tree.path().join("alpha.txt");
+    std::fs::write(&file, b"alpha").unwrap();
+
+    // 1. Unregistered prefix with no completed backup: `status --check -q` exits 1, stdout empty,
+    //    holding conditions printed to stderr.
+    let o = bz(state.path())
+        .args(["status", "--check", "-q"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty(), "quiet stdout must be empty");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        stderr.contains("UNREGISTERED:")
+            && stderr.contains("STALE:")
+            && stderr.contains("[exit 1]"),
+        "{stderr}"
+    );
+
+    // 2. Invalid prefix name with `--check`: exits 2 (error / could not tell).
+    let o = bz(state.path())
+        .args(["--prefix", "bad/name", "status", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+
+    // 3. Registered prefix with recovery key, recent upload, and no rejected/unreadable files:
+    //    `status --check` exits 0.
+    let default = state.path().join("prefixes/default");
+    std::fs::create_dir_all(default.join("keys")).unwrap();
+    let identity = serde_json::json!({
+        "account_id": "acct",
+        "cluster_num": "000",
+        "hguid": "0123456789abcdef01234567",
+        "nqhost": "box",
+        "auth_token": "tok",
+        "endpoints": {
+            "b2_session_url": "http://127.0.0.1:1",
+            "ca_base_url": "http://127.0.0.1:1",
+            "b2_api_url": "http://127.0.0.1:1",
+            "cluster_hosts": false
+        }
+    });
+    std::fs::write(default.join("live-identity.json"), identity.to_string()).unwrap();
+    std::fs::write(default.join("keys/catalog.key"), [7u8; 32]).unwrap();
+    let index = bzengine::index::Index::open(&default.join("index.sqlite")).unwrap();
+    let stat = bzengine::index::Stat::of(&std::fs::metadata(&file).unwrap());
+    let path_str = file.to_str().unwrap();
+    index
+        .mark_uploaded(path_str, &stat, &bzkit::crypto::sha1(b"alpha"), &[1; 16])
+        .unwrap();
+    index
+        .record_chunk(&bzengine::index::ChunkRecord {
+            file_id: 1,
+            path: path_str.into(),
+            chunk_index: 0,
+            offset: 0,
+            len: 5,
+            sealed_key: vec![1; 16],
+            content_sha1: vec![0; 20],
+            batch_fguid: "fg".into(),
+            cvt: "c000_v0000001_t0001".into(),
+            uploaded_at: chrono::Utc::now().timestamp(),
+        })
+        .unwrap();
+
+    let o = bz(state.path())
+        .args(["status", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.contains("last backup:"), "{stdout}");
+
+    // 4. Record an unreadable file in the index: `status --check` flags `unreadable` and exits 1.
+    index
+        .mark_unreadable("/secret/locked.db", "permission denied")
+        .unwrap();
+    let o = bz(state.path())
+        .args(["status", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        stdout.contains("unreadable: 1 file(s) skipped")
+            && stdout.contains("/secret/locked.db — permission denied"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("UNREADABLE:")
+            && stderr.contains("1 condition(s) hold: unreadable [exit 1]"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
+    let state = tempfile::tempdir().unwrap();
+
+    // No prefixes at all: `status --all --check` holds `unregistered` and exits 1.
+    let o = bz(state.path())
+        .args(["status", "--all", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("UNREGISTERED:"), "{stderr}");
+
+    // A prefix that exists but is not registered still holds, with a per-prefix tag.
+    bz(state.path()).arg("status").output().unwrap(); // creates prefixes/default
+    let o = bz(state.path())
+        .args(["status", "--all", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        stderr.contains("[default]") && stderr.contains("UNREGISTERED:"),
+        "{stderr}"
+    );
+
+    // Without --check, `status --all` stays informational and exits 0.
+    let o = bz(state.path()).args(["status", "--all"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.contains("default"), "{stdout}");
+}
+
+#[test]
+fn status_check_ignores_single_acknowledged_chunk_of_incomplete_file() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let file = tree.path().join("big.bin");
+    std::fs::write(&file, vec![9u8; 4096]).unwrap();
+
+    // A pending (never-completed) file with one acknowledged chunk: the chunk must NOT
+    // count as a completed backup.
+    let default = state.path().join("prefixes/default");
+    std::fs::create_dir_all(default.join("keys")).unwrap();
+    let index = bzengine::index::Index::open(&default.join("index.sqlite")).unwrap();
+    let path_str = file.to_str().unwrap();
+    let stat = bzengine::index::Stat::of(&std::fs::metadata(&file).unwrap());
+    index.mark_pending(path_str, &stat).unwrap();
+    index
+        .record_chunk(&bzengine::index::ChunkRecord {
+            file_id: 1,
+            path: path_str.into(),
+            chunk_index: 0,
+            offset: 0,
+            len: 4096,
+            sealed_key: vec![2; 16],
+            content_sha1: vec![0; 20],
+            batch_fguid: "fg".into(),
+            cvt: "c000_v0000001_t0001".into(),
+            uploaded_at: chrono::Utc::now().timestamp(),
+        })
+        .unwrap();
+    assert_eq!(index.last_backup_at().unwrap(), None);
+    assert_eq!(index.counts().unwrap().uploaded, 0);
+
+    let o = bz(state.path())
+        .args(["status", "--check", "-q"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.is_empty(), "quiet stdout must be empty: {stdout}");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("STALE:"), "{stderr}");
+    assert!(
+        !stderr.contains("last backup ") || !stderr.contains("ago >"),
+        "no false last-backup timestamp: {stderr}"
+    );
+}
+
+#[test]
+fn verify_uses_recorded_sources_without_changing_the_index() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("queued.txt"), b"queued").unwrap();
+    bz(state.path())
+        .args(["--backup", "audit", "backup", "--dry-run"])
+        .arg(tree.path())
+        .assert()
+        .success();
+
+    let index = state.path().join("prefixes/audit/index.sqlite");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::write(tree.path().join("new.txt"), b"new").unwrap();
+    let mut verify = bz(state.path());
+    verify
+        .args(["verify", "--backup", "audit", "--check-sha1"])
+        .env("BZCLIENT_PREFIX", "unused");
+    verify.assert().code(1);
+    let output = out(&mut verify);
+    assert!(
+        output.contains("pending: 1; rejected: 0; untracked: 1"),
+        "{output}"
+    );
+    assert_eq!(std::fs::read(index).unwrap(), before);
+    let status = out(bz(state.path()).args(["--prefix", "audit", "status"]));
+    assert!(status.contains("drive: "), "{status}");
+}
+
+#[test]
+fn recover_keeps_its_remote_backup_argument() {
+    let state = tempfile::tempdir().unwrap();
+    let help = out(bz(state.path()).args(["recover", "--help"]));
+    assert!(
+        help.contains("--prefix") && help.contains("--backup"),
+        "{help}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_hook_fires_once_for_each_transition() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let source = tree.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    bz(state.path())
+        .args(["backup", "--dry-run"])
+        .arg(&source)
+        .assert()
+        .success();
+
+    let hook = tree.path().join("record-alert");
+    let log = tree.path().join("alerts");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$GLAZE_TEST_ALERTS\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let alert = || {
+        bz(state.path())
+            .args(["status", "--all", "--check", "--notify-cmd"])
+            .arg(&hook)
+            .env("GLAZE_TEST_ALERTS", &log)
+            .assert()
+            .code(1);
+    };
+    std::fs::remove_dir(&source).unwrap();
+    alert();
+    alert();
+    std::fs::create_dir(&source).unwrap();
+    alert();
+    alert();
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches("default: DRIVES --").count(), 1, "{log}");
+    assert_eq!(log.matches("default: RESOLVED: DRIVES").count(), 1, "{log}");
 }

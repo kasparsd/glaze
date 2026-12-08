@@ -66,6 +66,10 @@ pub struct DriveCache {
 }
 
 impl DriveCache {
+    pub(crate) fn into_observed(self) -> impl Iterator<Item = Drive> {
+        self.map.into_values()
+    }
+
     /// # Errors
     /// If the path does not exist or cannot be inspected.
     pub fn drive_of(&mut self, path: &Path) -> std::io::Result<Drive> {

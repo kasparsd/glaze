@@ -12,6 +12,7 @@
 //!
 //! Pure Rust and cross-platform; it never touches the network (bzclient does).
 
+pub mod app;
 pub mod catalog;
 pub mod drives;
 pub mod error;
@@ -20,6 +21,7 @@ pub mod index;
 pub mod recovery;
 pub mod scan;
 pub mod upload;
+pub mod verify;
 pub mod watch;
 
 pub use error::{Error, Result};

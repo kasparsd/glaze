@@ -7,18 +7,22 @@
 //! while the current one is in flight, through a 2-slot channel, so memory stays bounded to a few
 //! batches regardless of how much is queued.
 
+use bzengine::app::{
+    evaluate_health, human_age, seal_pipeline, HealthCondition, HealthInputs, HealthReport,
+    HEALTH_CONDITIONS,
+};
 use bzengine::catalog;
 use bzengine::drives::DriveCache;
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
 use bzengine::recovery::{self, EnvelopeKeys, RecoveryKey};
 use bzengine::scan::{self, ScanReport};
-use bzengine::upload::{self, SealedBatch, UploadJob, UploadOptions};
+use bzengine::upload::{self, UploadJob, UploadOptions};
 use bzkit::crypto;
 use bzkit::live_client::{HostSession, LiveClient, LiveEndpoints, LiveIdentity};
 use bzkit::livewire;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -149,11 +153,33 @@ enum Cmd {
         #[arg(long, env = "BZ_RECOVERY_KEY", hide_env_values = true)]
         recovery_key: Option<String>,
     },
-    /// Show identity and index state (use --all for every prefix).
+    /// Audit local files against the existing index without scanning or uploading.
+    Verify {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        check_sha1: bool,
+    },
+    /// Show identity and index state (use --all for every prefix, --check for health conditions).
     Status {
         /// Summarize every prefix under --data, not just the active one.
         #[arg(long)]
         all: bool,
+        /// Evaluate backup health conditions:
+        /// exits 0 if healthy, 1 if any condition holds (printed to stderr), 2 on error.
+        #[arg(long, short = 'c')]
+        check: bool,
+        /// Suppress normal stdout lines; only print holding conditions and errors on stderr.
+        #[arg(long, short = 'q')]
+        quiet: bool,
+        /// Maximum age in hours since last completed upload before `stale` holds (default: 26).
+        #[arg(long, default_value_t = 26)]
+        max_age_hours: u64,
+        /// Maximum days since a known drive was last seen.
+        #[arg(long, default_value_t = 7)]
+        max_drive_absence_days: u64,
+        /// Run this executable with one message argument when a condition changes.
+        #[arg(long, requires = "check")]
+        notify_cmd: Option<PathBuf>,
     },
 }
 
@@ -347,17 +373,46 @@ macro_rules! say {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // Recover has its own existing --backup selector for the remote source. Everywhere
+    // else, --backup names the same local destination as --prefix.
+    let backup = clap::Arg::new("local-backup")
+        .long("backup")
+        .value_name("NAME")
+        .help("Select a local backup (alias: --prefix)");
+    let matches = Cli::command()
+        .arg(backup.clone())
+        .mut_subcommands(|cmd| {
+            if cmd.get_name() == "recover" {
+                cmd
+            } else {
+                cmd.arg(backup.clone().global(true))
+            }
+        })
+        .get_matches();
+    let local_backup = matches
+        .subcommand()
+        .filter(|(name, _)| *name != "recover")
+        .and_then(|(_, args)| args.get_one::<String>("local-backup"))
+        .or_else(|| matches.get_one::<String>("local-backup"));
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    if let Some(name) = local_backup {
+        cli.prefix.clone_from(name);
+    }
+    let is_status_check = matches!(cli.cmd, Cmd::Status { check: true, .. });
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::FAILURE
+            if is_status_check {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
 
-fn run(cli: Cli) -> AnyResult<()> {
+fn run(cli: Cli) -> AnyResult<ExitCode> {
     // Leave a core for the user: backup is background work.
     let threads = cli.threads.unwrap_or_else(|| {
         std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
@@ -371,14 +426,35 @@ fn run(cli: Cli) -> AnyResult<()> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".bzclient")
     });
+    if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
+        return verify(&data_root, &cli.prefix, paths, *check_sha1);
+    }
     std::fs::create_dir_all(&data_root)?;
     if migrate_flat_layout(&data_root)? {
         eprintln!("note: migrated existing backup state into prefixes/default");
     }
 
     // `status --all` reports across prefixes, so it doesn't select one.
-    if let Cmd::Status { all: true } = &cli.cmd {
-        return status_all(&data_root, &cli.prefix);
+    if let Cmd::Status {
+        all: true,
+        check,
+        quiet,
+        max_age_hours,
+        max_drive_absence_days,
+        notify_cmd,
+    } = &cli.cmd
+    {
+        return status_all(
+            &data_root,
+            &cli.prefix,
+            StatusOptions {
+                check: *check,
+                quiet: *quiet,
+                max_age_hours: *max_age_hours,
+                max_drive_absence_days: *max_drive_absence_days,
+                notify_cmd: notify_cmd.as_deref(),
+            },
+        );
     }
 
     let rt = Arc::new(
@@ -394,7 +470,8 @@ fn run(cli: Cli) -> AnyResult<()> {
         Cmd::Scan { sources, .. } | Cmd::Backup { sources, .. } | Cmd::Watch { sources, .. }
             if sources.all =>
         {
-            return run_all(&cli.cmd, &data_root, &rt, &pass_lock);
+            run_all(&cli.cmd, &data_root, &rt, &pass_lock)?;
+            return Ok(ExitCode::SUCCESS);
         }
         _ => {}
     }
@@ -408,11 +485,11 @@ fn run(cli: Cli) -> AnyResult<()> {
             host,
             password,
             code,
-        } => signin(&ctx, server, &email, host, password, code),
-        Cmd::Restore { path, to } => restore(&ctx, &path, &to),
+        } => signin(&ctx, server, &email, host, password, code)?,
+        Cmd::Restore { path, to } => restore(&ctx, &path, &to)?,
         Cmd::Recovery {
             cmd: RecoveryCmd::Setup,
-        } => recovery_setup(&ctx),
+        } => recovery_setup(&ctx)?,
         Cmd::Recover {
             server,
             email,
@@ -427,10 +504,10 @@ fn run(cli: Cli) -> AnyResult<()> {
             backup.as_deref(),
             &Answers { password, code },
             recovery_key,
-        ),
+        )?,
         Cmd::Scan { sources, filters } => {
             let plan = ctx.plan(&sources.paths, &filters, false)?;
-            run_scan(&ctx, &plan)
+            run_scan(&ctx, &plan)?;
         }
         Cmd::Backup {
             sources,
@@ -438,14 +515,14 @@ fn run(cli: Cli) -> AnyResult<()> {
             upload,
         } => {
             let plan = ctx.plan(&sources.paths, &filters, true)?;
-            run_backup(&ctx, &plan, upload)
+            run_backup(&ctx, &plan, upload)?;
         }
         Cmd::Push { files, upload } => {
             let ix = ctx.index()?;
             let none = Excludes::new(Vec::new(), &[], &[])?; // explicit files: no exclude rules
             let r = scan::scan_paths(&ix, &absolute(&files)?, &none)?;
             print_scan(&ctx, &r);
-            pass(&ctx, &ix, upload)
+            pass(&ctx, &ix, upload)?;
         }
         Cmd::Watch {
             sources,
@@ -454,10 +531,30 @@ fn run(cli: Cli) -> AnyResult<()> {
             debounce_ms,
         } => {
             let plan = ctx.plan(&sources.paths, &filters, true)?;
-            watch(&ctx, &plan, upload, debounce_ms)
+            watch(&ctx, &plan, upload, debounce_ms)?;
         }
-        Cmd::Status { all: _ } => status(&ctx),
+        Cmd::Status {
+            all: _,
+            check,
+            quiet,
+            max_age_hours,
+            max_drive_absence_days,
+            notify_cmd,
+        } => {
+            return status(
+                &ctx,
+                StatusOptions {
+                    check,
+                    quiet,
+                    max_age_hours,
+                    max_drive_absence_days,
+                    notify_cmd: notify_cmd.as_deref(),
+                },
+            )
+        }
+        Cmd::Verify { .. } => unreachable!("verify runs before writable state is opened"),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn open_ctx(
@@ -660,18 +757,74 @@ fn read_identity(path: &Path) -> AnyResult<LiveIdentity> {
 }
 
 /// `status --all`: one line per prefix under --data (replaces a separate list command).
-fn status_all(data_root: &Path, active: &str) -> AnyResult<()> {
+/// With `--check`, evaluate health conditions for every prefix (or hold `unregistered` when
+/// no prefixes exist) and exit 1 if any prefix has holding conditions.
+fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> AnyResult<ExitCode> {
+    if !valid_prefix_name(prefix) {
+        return Err(format!("invalid prefix name {prefix:?}").into());
+    }
+    let dir = prefixes_dir(data).join(prefix);
+    // Read pre-prefix installations without migrating them.
+    let dir = if prefix == "default" && !dir.exists() && data.join("index.sqlite").is_file() {
+        data.to_path_buf()
+    } else {
+        dir
+    };
+    let meta = read_meta(&dir, prefix);
+    let paths = if paths.is_empty() {
+        meta.sources.iter().map(PathBuf::from).collect()
+    } else {
+        paths.to_vec()
+    };
+    if paths.is_empty() {
+        return Err("no paths given and backup has no recorded sources".into());
+    }
+    let ix = Index::open_read_only(&dir.join("index.sqlite"))?;
+    let excludes = Excludes::with_defaults(&meta.excludes, &[data])?;
+    let r = bzengine::verify::verify(&ix, &absolute(&paths)?, &excludes, check_sha1)?;
+    println!(
+        "verified: {}; pending: {}; rejected: {}; untracked: {}; modified: {}; excluded: {}; unreadable: {}",
+        r.verified, r.pending, r.rejected, r.untracked, r.modified, r.excluded, r.unreadable
+    );
+    Ok(if r.is_clean() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct StatusOptions<'a> {
+    check: bool,
+    quiet: bool,
+    max_age_hours: u64,
+    max_drive_absence_days: u64,
+    notify_cmd: Option<&'a Path>,
+}
+
+fn status_all(data_root: &Path, active: &str, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
+    let StatusOptions { check, quiet, .. } = options;
     let names = list_prefix_names(data_root)?;
     if names.is_empty() {
+        if check {
+            let holds = vec![(
+                "unregistered",
+                "no prefixes under this --data root yet — run `bzclient signin`".to_string(),
+            )];
+            print_holds("", &holds);
+            return Ok(ExitCode::from(1));
+        }
         println!("no prefixes yet — run a command with --prefix <name> (or just `backup`)");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
+    let mut any_holds = false;
     for n in &names {
         let dir = prefixes_dir(data_root).join(n);
         let identity_path = dir.join("live-identity.json");
-        let registered = identity_path.exists();
+        let identity = read_identity(&identity_path);
+        let registered = identity.is_ok();
         let meta = read_meta(&dir, n);
-        let backblaze = read_identity(&identity_path).map_or_else(
+        let backblaze = identity.as_ref().map_or_else(
             |_| meta.server.as_deref().is_some_and(is_production),
             |id| id.endpoints.cluster_hosts,
         );
@@ -691,16 +844,40 @@ fn status_all(data_root: &Path, active: &str) -> AnyResult<()> {
             1 => "1 path".to_string(),
             k => format!("{k} paths"),
         };
-        println!(
-            "{mark} {n}  ({}; {counts}; {paths})",
-            if registered {
-                "registered"
-            } else {
-                "not registered"
+        if !quiet {
+            println!(
+                "{mark} {n}  ({}; {counts}; {paths})",
+                if registered {
+                    "registered"
+                } else {
+                    "not registered"
+                }
+            );
+        }
+        if check {
+            let ix = Index::open(&dir.join("index.sqlite"))?;
+            let report = health_report(
+                &ix,
+                &dir,
+                &meta,
+                backblaze,
+                identity_path.exists(),
+                registered,
+                options,
+            )?;
+            let holds = report.conditions;
+            notify_transitions(options.notify_cmd, &dir, n, &holds)?;
+            if !holds.is_empty() {
+                any_holds = true;
+                print_holds(&format!("[{n}] "), &holds);
             }
-        );
+        }
     }
-    Ok(())
+    Ok(if check && any_holds {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
@@ -1236,7 +1413,7 @@ async fn upload_pass(
     } else {
         UploadJob::plan
     };
-    let Some(mut job) = plan(ix, &id.hguid, &public_key, &opts)? else {
+    let Some(job) = plan(ix, &id.hguid, &public_key, &opts)? else {
         return Ok(report);
     };
     let hguid = id.hguid.clone();
@@ -1251,63 +1428,56 @@ async fn upload_pass(
 
     // Producer: seal batches on a worker thread, at most 2 ahead of the uploader.
     let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<bzengine::Result<SealedBatch>>(2);
-    let producer_failed = Arc::clone(&failed);
-    let producer = std::thread::spawn(move || {
-        for b in 0..job.batch_count() {
-            let skip = producer_failed
-                .lock()
-                .map(|s| s.clone())
-                .unwrap_or_default();
-            if tx.blocking_send(job.seal(b, &skip)).is_err() {
-                break; // uploader stopped
-            }
-        }
-    });
+    let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed));
 
-    let mut consecutive = 0;
-    while let Some(sealed) = rx.recv().await {
-        let sealed = sealed?;
-        report.changed += sealed.changed.len();
-        if sealed.is_empty() {
-            continue;
-        }
-        let when = chrono::Utc::now();
-        let result = live
-            .upload_batch_of_files(&hs, &targets, |t| {
-                livewire::encode_bzmany2(
-                    &livewire::fguid(&hguid, 0, &t.cvt, when)?,
-                    &sealed.entries,
-                )
-            })
-            .await;
-        match result {
-            Ok(t) => {
-                let fguid = livewire::fguid(&hguid, 0, &t.cvt, when)?;
-                let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
-                upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
-                report.batches_ok += 1;
-                report.bytes += sealed.wire_len() as u64;
-                consecutive = 0;
+    let upload_result: AnyResult<()> = async {
+        let mut consecutive = 0;
+        while let Some(sealed) = rx.recv().await {
+            let sealed = sealed?;
+            report.changed += sealed.changed.len();
+            if sealed.is_empty() {
+                continue;
             }
-            Err(e) => {
-                let reason: String = e.to_string().chars().take(300).collect();
-                let sources = upload::reject_batch(ix, &sealed, &reason)?;
-                if let Ok(mut f) = failed.lock() {
-                    f.extend(sources);
+            let when = chrono::Utc::now();
+            let result = live
+                .upload_batch_of_files(&hs, &targets, |t| {
+                    livewire::encode_bzmany2(
+                        &livewire::fguid(&hguid, 0, &t.cvt, when)?,
+                        &sealed.entries,
+                    )
+                })
+                .await;
+            match result {
+                Ok(t) => {
+                    let fguid = livewire::fguid(&hguid, 0, &t.cvt, when)?;
+                    let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
+                    upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
+                    report.batches_ok += 1;
+                    report.bytes += sealed.wire_len() as u64;
+                    consecutive = 0;
                 }
-                report.batches_refused += 1;
-                report.last_error = Some(reason);
-                consecutive += 1;
-                if consecutive >= max_failures {
-                    report.stopped_early = true;
-                    break;
+                Err(e) => {
+                    let reason: String = e.to_string().chars().take(300).collect();
+                    let sources = upload::reject_batch(ix, &sealed, &reason)?;
+                    if let Ok(mut f) = failed.lock() {
+                        f.extend(sources);
+                    }
+                    report.batches_refused += 1;
+                    report.last_error = Some(reason);
+                    consecutive += 1;
+                    if consecutive >= max_failures {
+                        report.stopped_early = true;
+                        break;
+                    }
                 }
             }
         }
+        Ok(())
     }
+    .await;
     drop(rx);
     producer.join().map_err(|_| "sealer thread panicked")?;
+    upload_result?;
     if !backblaze && report.batches_ok > 0 && ctx.catalog_key().is_some() {
         // Keep the server's catalog current, so this backup stays recoverable. A failure here
         // doesn't fail the pass: the files are uploaded, and the next pass retries.
@@ -1415,17 +1585,122 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
     }
 }
 
-fn status(ctx: &Ctx) -> AnyResult<()> {
+/// Print holding conditions to stderr in the `status --check` format, with an optional
+/// per-prefix tag (`status --all --check`).
+fn print_holds(tag: &str, holds: &[(&'static str, String)]) {
+    for (cond, detail) in holds {
+        eprintln!("{tag}{:<13} {}: {detail}", cond, cond.to_ascii_uppercase());
+    }
+    let names: Vec<&str> = holds.iter().map(|(c, _)| *c).collect();
+    eprintln!(
+        "{tag}!!! {} condition(s) hold: {} [exit 1]",
+        holds.len(),
+        names.join(" ")
+    );
+}
+
+fn health_report(
+    ix: &Index,
+    dir: &Path,
+    meta: &PrefixMeta,
+    backblaze: bool,
+    identity_exists: bool,
+    registered: bool,
+    options: StatusOptions<'_>,
+) -> AnyResult<HealthReport> {
+    let recovery_ready =
+        std::fs::read(dir.join("keys/catalog.key")).is_ok_and(|key| key.len() == 32);
+    Ok(evaluate_health(
+        ix,
+        HealthInputs {
+            backblaze,
+            registered,
+            missing_recovery: identity_exists && !backblaze && !recovery_ready,
+            sources: &meta.sources,
+            max_age_hours: options.max_age_hours,
+            max_drive_absence_days: options.max_drive_absence_days,
+            now: chrono::Utc::now().timestamp(),
+        },
+    )?)
+}
+
+fn notify_transitions(
+    command: Option<&Path>,
+    dir: &Path,
+    prefix: &str,
+    holds: &[HealthCondition],
+) -> AnyResult<()> {
+    let Some(command) = command else {
+        return Ok(());
+    };
+    // Serialize a prefix's notifications across concurrent status invocations. The OS
+    // releases the lock even if a process exits between running the hook and storing it.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("notify.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    for name in HEALTH_CONDITIONS {
+        let marker = dir.join(format!("sent.{name}"));
+        let previous = match std::fs::read_to_string(&marker) {
+            Ok(detail) => Some(detail),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        let current = holds.iter().find(|(condition, _)| condition == name);
+        let label = name.to_ascii_uppercase();
+        let message = match (current, previous) {
+            (Some((_, detail)), None) => format!("{prefix}: {label} -- {detail}"),
+            (None, Some(detail)) => format!("{prefix}: RESOLVED: {label} (was: {detail})"),
+            _ => continue,
+        };
+        let status = std::process::Command::new(command).arg(message).status()?;
+        if status.success() {
+            if let Some((_, detail)) = current {
+                crypto::write_private_file(&marker, detail.as_bytes())?;
+            } else {
+                std::fs::remove_file(marker)?;
+            }
+        } else {
+            eprintln!("notification hook exited with {status} for {prefix}/{name}");
+        }
+    }
+    Ok(())
+}
+
+fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
+    let StatusOptions { check, quiet, .. } = options;
+    let out = |line: &str| {
+        if !quiet {
+            println!("{line}");
+        }
+    };
     let backblaze = ctx.targets_backblaze();
+    let registered = ctx.identity().is_ok();
+    let ix = ctx.index()?;
+    let meta = ctx.meta();
+    let report = health_report(
+        &ix,
+        &ctx.root,
+        &meta,
+        backblaze,
+        ctx.identity_path().exists(),
+        registered,
+        options,
+    )?;
+    let holds = report.conditions;
     match ctx.identity() {
-        Ok(id) => println!(
+        Ok(id) => out(&format!(
             "host: account={} cluster={} hguid={} server={}",
             id.account_id,
             id.cluster_num,
             id.hguid,
             ctx.meta().server.unwrap_or_else(|| "?".into())
-        ),
-        Err(_) => println!("host: not registered (run `bzclient signin`)"),
+        )),
+        Err(_) => {
+            out("host: not registered (run `bzclient signin`)");
+        }
     }
     if ctx.identity_path().exists() {
         let state = if backblaze {
@@ -1435,30 +1710,74 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
         } else {
             "not set up — run `bzclient recovery setup` (this backup's data key is escrowed with the server)"
         };
-        println!("recovery: {state}");
+        out(&format!("recovery: {state}"));
     }
-    let ix = ctx.index()?;
-    let c = upload_counts(&ix, backblaze)?;
+    match report.last_backup_at {
+        Some(ts) => {
+            let age = (chrono::Utc::now().timestamp() - ts).max(0);
+            let when = chrono::DateTime::from_timestamp(ts, 0).map_or_else(
+                || ts.to_string(),
+                |dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            );
+            out(&format!("last backup: {when} ({} ago)", human_age(age)));
+        }
+        None => {
+            if check {
+                out("last backup: none recorded");
+            }
+        }
+    }
+    let c = report.counts;
     let completed = upload_completion_label(backblaze);
     let chunks = if backblaze {
         "chunks recorded"
     } else {
         "chunks stored"
     };
-    println!(
+    out(&format!(
         "index: {} files — {} {completed}, {} pending, {} rejected; {} {chunks}",
         c.total, c.uploaded, c.pending, c.rejected, c.chunks
-    );
+    ));
     for (p, why) in ix.rejected(10)? {
-        println!("  rejected: {p} — {why}");
+        out(&format!("  rejected: {p} — {why}"));
     }
-    println!("prefix: {} (state: {})", ctx.prefix, ctx.root.display());
-    let meta = ctx.meta();
+    let (unreadable_count, unreadable_sample) = ix.unreadable(10)?;
+    if unreadable_count > 0 {
+        out(&format!("unreadable: {unreadable_count} file(s) skipped"));
+        for (p, why) in &unreadable_sample {
+            out(&format!("  unreadable: {p} — {why}"));
+        }
+    }
+    out(&format!(
+        "prefix: {} (state: {})",
+        ctx.prefix,
+        ctx.root.display()
+    ));
     if !meta.sources.is_empty() {
-        println!("sources: {}", meta.sources.join(", "));
+        out(&format!("sources: {}", meta.sources.join(", ")));
+    }
+    for stored in report.drives {
+        out(&format!(
+            "drive: {} ({}, {}; seen {} ago)",
+            stored.drive.label,
+            stored.drive.root.display(),
+            stored.drive.id,
+            human_age(
+                chrono::Utc::now()
+                    .timestamp()
+                    .saturating_sub(stored.last_seen)
+            )
+        ));
     }
     if !meta.excludes.is_empty() {
-        println!("excludes: {}", meta.excludes.join(", "));
+        out(&format!("excludes: {}", meta.excludes.join(", ")));
     }
-    Ok(())
+    if check {
+        notify_transitions(options.notify_cmd, &ctx.root, &ctx.prefix, &holds)?;
+    }
+    if check && !holds.is_empty() {
+        print_holds("", &holds);
+        return Ok(ExitCode::from(1));
+    }
+    Ok(ExitCode::SUCCESS)
 }

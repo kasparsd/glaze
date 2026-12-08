@@ -296,9 +296,11 @@ fn rejected_batches_never_mark_files_uploaded() {
     let ix = Index::open_in_memory().unwrap();
     scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
     let mut pod = Pod::default();
-    // Refuse the first batch only. Files with any chunk in it are rejected — including
-    // sub/large.bin, whose remaining chunks land in later, accepted batches.
-    let (ok, bad) = upload_pass(&ix, &mut pod, |b| b == 0);
+    // Accept the first batch (small files + first chunks of sub/large.bin) and refuse the
+    // second batch (remaining chunks of sub/large.bin). Files completed in batch 0 are marked
+    // uploaded, while sub/large.bin is marked rejected with no completed version despite having
+    // partial chunks stored from batch 0.
+    let (ok, bad) = upload_pass(&ix, &mut pod, |b| b == 1);
     assert_eq!(bad, 1);
     assert!(ok >= 1);
     let c = ix.counts().unwrap();
@@ -358,6 +360,71 @@ fn file_changed_mid_job_is_dropped_not_torn() {
 }
 
 #[test]
+fn upload_orders_smallest_first_with_drive_leads() {
+    let t = tree();
+    let ix = Index::open_in_memory().unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+
+    // Initial pass orders smallest-first (every drive's smallest file is promoted first, then the
+    // rest by (size ASC, path ASC)): empty.bin (0) → sub/notes.md (7) → small.txt (11) → sub/large.bin (3500).
+    let job = UploadJob::plan(&ix, HGUID, &keys().public_key, &opts())
+        .unwrap()
+        .unwrap();
+    let ordered: Vec<_> = job
+        .files()
+        .iter()
+        .map(|f| {
+            Path::new(&f.path)
+                .strip_prefix(&t.root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        ordered,
+        vec!["empty.bin", "sub/notes.md", "small.txt", "sub/large.bin"]
+    );
+
+    // Refuse the last batch (which holds the final chunk of sub/large.bin), after earlier batches
+    // committed the small files and the first chunks of sub/large.bin.
+    let mut pod = Pod::default();
+    let last_batch = job.batch_count() - 1;
+    let (ok, bad) = upload_pass(&ix, &mut pod, |b| b == last_batch);
+    assert!(ok >= 1 && bad == 1);
+
+    // Queue a brand-new small file so both the interrupted multi-chunk file (sub/large.bin) and a
+    // new small file (tiny.txt) are pending at the same time.
+    let tiny = t.root.join("tiny.txt");
+    std::fs::write(&tiny, b"hi").unwrap();
+    scan_paths(&ix, std::slice::from_ref(&tiny), &excludes()).unwrap();
+
+    // Every pass restarts pending files at byte 0 with fresh fileIds, so the next pass is purely
+    // smallest-first again: no mid-file resumption is claimed or scheduled.
+    let next_job = UploadJob::plan(&ix, HGUID, &keys().public_key, &opts())
+        .unwrap()
+        .unwrap();
+    let next_ordered: Vec<_> = next_job
+        .files()
+        .iter()
+        .map(|f| {
+            Path::new(&f.path)
+                .strip_prefix(&t.root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        next_ordered,
+        vec!["tiny.txt", "sub/large.bin"],
+        "new smallest file leads; the interrupted file restarts at byte 0"
+    );
+}
+
+#[test]
 fn scan_paths_handles_watch_events() {
     let t = tree();
     let ix = Index::open_in_memory().unwrap();
@@ -410,4 +477,43 @@ fn native_watcher_reports_changes() {
             "no watch event for the target within 20s; saw {seen:?}"
         );
     }
+}
+
+#[test]
+fn scan_records_drive_and_offline_verify_detects_content_and_stat_changes() {
+    let tree = tree();
+    let index = Index::open_in_memory().unwrap();
+    let root = std::slice::from_ref(&tree.root);
+    scan(&index, root, &excludes()).unwrap();
+    let drive = bzengine::drives::drive_of(&tree.root).unwrap();
+    assert!(index
+        .drives()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.drive == drive));
+
+    let mut pod = Pod::default();
+    upload_pass(&index, &mut pod, |_| false);
+    let good = bzengine::verify::verify(&index, root, &excludes(), true).unwrap();
+    assert!(good.is_clean());
+    assert_eq!(good.verified, 4);
+    assert_eq!(good.excluded, 1);
+
+    let file = tree.root.join("small.txt");
+    std::fs::write(&file, b"changed").unwrap();
+    let changed = bzengine::verify::verify(&index, root, &excludes(), false).unwrap();
+    assert_eq!(changed.modified, 1);
+    assert!(!changed.is_clean());
+    // Simulate an unchanged stat with changed bytes (for example a coarse timestamp).
+    let stat = bzengine::index::Stat::of(&file.metadata().unwrap());
+    index.refresh_stat(&key(&file), &stat).unwrap();
+    assert!(bzengine::verify::verify(&index, root, &excludes(), false)
+        .unwrap()
+        .is_clean());
+    assert_eq!(
+        bzengine::verify::verify(&index, root, &excludes(), true)
+            .unwrap()
+            .modified,
+        1
+    );
 }

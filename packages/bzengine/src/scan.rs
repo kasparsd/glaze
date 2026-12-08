@@ -7,6 +7,7 @@
 //!    re-uploaded. New files are *not* read here at all — they are hashed while being uploaded.
 //! 4. All index writes for a scan happen in one transaction.
 
+use crate::drives::DriveCache;
 use crate::error::Result;
 use crate::excludes::Excludes;
 use crate::index::{FileState, Index, Stat};
@@ -68,7 +69,30 @@ struct Candidate {
 pub fn scan(index: &Index, roots: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
     let mut candidates = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut drives = DriveCache::default();
+    scan_roots(
+        index,
+        roots,
+        excludes,
+        &mut report,
+        &mut candidates,
+        &mut unreadable,
+        &mut drives,
+    )?;
+    settle(index, candidates, &unreadable, true, drives, &mut report)?;
+    Ok(report)
+}
 
+fn scan_roots(
+    index: &Index,
+    roots: &[PathBuf],
+    excludes: &Excludes,
+    report: &mut ScanReport,
+    candidates: &mut Vec<Candidate>,
+    unreadable: &mut Vec<(String, String)>,
+    drives: &mut DriveCache,
+) -> Result<()> {
     for root in roots {
         let pruned = std::cell::Cell::new(0u64);
         let walker = walkdir::WalkDir::new(root).follow_links(false).into_iter();
@@ -85,21 +109,34 @@ pub fn scan(index: &Index, roots: &[PathBuf], excludes: &Excludes) -> Result<Sca
                 None => break,
                 Some(Ok(e)) => e,
                 Some(Err(err)) => {
+                    let path = err
+                        .path()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                    let reason = err
+                        .io_error()
+                        .map(std::string::ToString::to_string)
+                        .unwrap_or_else(|| err.to_string());
+                    unreadable.push((path, reason));
                     report.errors.push(err.to_string());
                     continue;
                 }
             };
+            if (entry.depth() == 0 || entry.file_type().is_file())
+                && !entry.file_type().is_symlink()
+            {
+                let _ = drives.drive_of(entry.path());
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
             report.seen += 1;
-            examine(index, entry.path(), &mut report, &mut candidates)?;
+            examine(index, entry.path(), report, candidates, unreadable)?;
         }
         drop(it);
         report.excluded += pruned.get();
     }
-    settle(index, candidates, &mut report)?;
-    Ok(report)
+    Ok(())
 }
 
 /// Examine specific paths (from file-watch events). Directories are walked; vanished paths are
@@ -110,6 +147,8 @@ pub fn scan(index: &Index, roots: &[PathBuf], excludes: &Excludes) -> Result<Sca
 pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
     let mut candidates = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut drives = DriveCache::default();
     for p in paths {
         let Ok(meta) = std::fs::symlink_metadata(p) else {
             continue;
@@ -119,26 +158,23 @@ pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Resu
             continue;
         }
         if meta.is_dir() {
-            let sub = scan(index, std::slice::from_ref(p), excludes)?;
-            merge(&mut report, sub);
+            scan_roots(
+                index,
+                std::slice::from_ref(p),
+                excludes,
+                &mut report,
+                &mut candidates,
+                &mut unreadable,
+                &mut drives,
+            )?;
         } else if meta.is_file() {
+            let _ = drives.drive_of(p);
             report.seen += 1;
-            examine(index, p, &mut report, &mut candidates)?;
+            examine(index, p, &mut report, &mut candidates, &mut unreadable)?;
         }
     }
-    settle(index, candidates, &mut report)?;
+    settle(index, candidates, &unreadable, false, drives, &mut report)?;
     Ok(report)
-}
-
-fn merge(into: &mut ScanReport, other: ScanReport) {
-    into.seen += other.seen;
-    into.clean += other.clean;
-    into.queued += other.queued;
-    into.still_pending += other.still_pending;
-    into.touched += other.touched;
-    into.excluded += other.excluded;
-    into.non_utf8 += other.non_utf8;
-    into.errors.extend(other.errors);
 }
 
 fn examine(
@@ -146,6 +182,7 @@ fn examine(
     path: &Path,
     report: &mut ScanReport,
     out: &mut Vec<Candidate>,
+    unreadable: &mut Vec<(String, String)>,
 ) -> Result<()> {
     let Some(key) = path.to_str() else {
         report.non_utf8 += 1;
@@ -154,6 +191,7 @@ fn examine(
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
+            unreadable.push((key.to_string(), e.to_string()));
             report.errors.push(format!("{key}: {e}"));
             return Ok(());
         }
@@ -183,7 +221,14 @@ fn examine(
     Ok(())
 }
 
-fn settle(index: &Index, candidates: Vec<Candidate>, report: &mut ScanReport) -> Result<()> {
+fn settle(
+    index: &Index,
+    candidates: Vec<Candidate>,
+    unreadable: &[(String, String)],
+    full_scan: bool,
+    drives: DriveCache,
+    report: &mut ScanReport,
+) -> Result<()> {
     // Hash only the previously-uploaded candidates, in parallel, to spot content-unchanged touches.
     let touched: Vec<bool> = candidates
         .par_iter()
@@ -194,7 +239,21 @@ fn settle(index: &Index, candidates: Vec<Candidate>, report: &mut ScanReport) ->
         .collect();
 
     let tx = index.begin()?;
+    let now = chrono::Utc::now().timestamp();
+    for drive in drives.into_observed() {
+        index.record_drive(&drive, now)?;
+    }
+    if full_scan {
+        index.replace_unreadable(unreadable)?;
+    } else {
+        for (path, reason) in unreadable {
+            index.mark_unreadable(path, reason)?;
+        }
+    }
     for (c, unchanged) in candidates.iter().zip(touched) {
+        if !full_scan {
+            index.clear_unreadable(&c.key)?;
+        }
         if unchanged {
             index.refresh_stat(&c.key, &c.stat)?;
             report.touched += 1;

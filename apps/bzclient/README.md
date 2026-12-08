@@ -17,7 +17,7 @@ cargo build --release -p bzclient --target x86_64-pc-windows-gnu
 ## Commands
 
 ```
-bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
+bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
 
   signin   sign in and register this host with a destination:
            --server <url> (your own server) or --server production (Backblaze)
@@ -28,8 +28,10 @@ bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
            (scan/backup/watch: omit paths to reuse the prefix's recorded ones;
             --all runs every prefix)
   push     upload specific files
-  status   index summary (tracked, pending, uploaded, rejected) and recovery state;
-           --all for every prefix
+  verify   compare local files with the existing backup index
+           [paths...] [--check-sha1]
+  status   index summary, recovery state, and known drives
+           --all for every prefix; --check to evaluate backup health
   recovery setup   create or rotate this backup's recovery key (own server only)
   recover  rebuild a backup on a new machine: --server <url> --email <e>
            [--backup <name|hguid>]; asks for the recovery key (or BZ_RECOVERY_KEY)
@@ -47,8 +49,10 @@ target the same destination; on the server each is namespaced by its hguid, so
 they can't read or correlate each other. This supports both one install driving
 several backups and many installs each with one.
 
-It's just a flag: `--prefix <name>` (or `BZCLIENT_PREFIX`) on any command
-selects the prefix and **creates it on first use** — no separate setup step.
+Use `--backup <name>` to select the local backup. `--prefix <name>` and
+`BZCLIENT_PREFIX` also work. For `recover`, put the local `--backup` before
+the subcommand or use `--prefix`. A `--backup` after `recover` selects the
+remote source.
 
 ```
 bzclient --prefix photos signin --server https://backup.example.com --email you@...
@@ -77,6 +81,23 @@ An older flat `--data` layout is migrated into `prefixes/default/` on first run.
 A prefix is what Backblaze calls a *computer*; the volumes it covers are its *drives*. Prefer
 one prefix per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
 for when a second one is worth it.
+
+## Offline audit and status alerts
+
+```bash
+bzclient --backup photos verify --check-sha1
+bzclient status --all --check --notify-cmd /path/to/alert-hook
+```
+
+`verify` reads the index and checks the supplied paths or recorded sources
+using the backup's exclusions. Add `--check-sha1` to compare file contents.
+Exit 0 means every audited file matched. Exit 1 means at least one path was
+unreadable or a file was pending, rejected, untracked, or modified.
+
+`status --check` flags missing sources and known drives that are missing or
+overdue. The default `--max-drive-absence-days` is 7. The optional executable
+receives a single argument for each new or resolved condition. A failed hook
+is eligible for retry on the next check.
 
 ## Recovery (own server)
 
