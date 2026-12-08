@@ -9,7 +9,10 @@
 //! * [`crypto`] — AES-128-CBC (FEK), RSA-2048 OAEP(SHA-1) seal/unseal, PKCS#1 PEM.
 //! * [`live_client`] — the async production flow (auth → register → session → upload),
 //!   over `reqwest`. Behind the `net` feature (on by default).
+//! * [`bzftp`] — the restore (download) side: `bzftp` framing decoder and the Zip-restore
+//!   URL parser (ported from `packages/protocol-ts/src/bzftp.ts`).
 
+pub mod bzftp;
 pub mod crypto;
 pub mod error;
 pub mod livewire;
