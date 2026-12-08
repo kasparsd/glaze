@@ -327,8 +327,11 @@ impl LiveClient {
         if let Some(ct) = j["clientToken"].as_str() {
             out.client_token = Some(ct.to_string());
         }
-        out.is_authenticated =
-            j["isAuthenticated"].as_bool().unwrap_or(false) || out.client_token.is_some();
+        // A session is authenticated ONLY when the server issued no further challenge. A
+        // non-null clientToken with `isAuthenticated: false` and another challenge means the
+        // loop must continue (e.g. password accepted, SMS/TOTP still pending).
+        out.is_authenticated = out.challenge.is_none()
+            && (j["isAuthenticated"].as_bool().unwrap_or(false) || out.client_token.is_some());
         let prof = if j["info"]["accountProfile"].is_object() {
             &j["info"]["accountProfile"]
         } else {

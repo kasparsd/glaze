@@ -137,7 +137,11 @@ public final class LiveClient {
         if let u = (j["apiUrl"] as? String).flatMap(URL.init(string:)) { out.apiUrl = u }
         out.challenge = Self.challenge(j)
         out.clientToken = j["clientToken"] as? String ?? s.clientToken
-        out.isAuthenticated = (j["isAuthenticated"] as? Bool ?? false) || out.clientToken != nil
+        // A session is authenticated ONLY when the server issued no further challenge. A
+        // non-nil clientToken with `isAuthenticated: false` and another challenge means the
+        // loop must continue (e.g. password accepted, SMS/TOTP still pending).
+        out.isAuthenticated = out.challenge == nil
+            && ((j["isAuthenticated"] as? Bool ?? false) || out.clientToken != nil)
         let prof = ((j["info"] as? [String: Any])?["accountProfile"] ?? j["accountProfile"]) as? [String: Any]
         if let prof, let acc = prof["accountId"] as? String {
             out.accountProfile = AccountProfile(accountId: acc, clusterNum: prof["clusterNum"] as? String ?? "000")
@@ -153,6 +157,10 @@ public final class LiveClient {
         while !s.isAuthenticated && rounds < 6 {
             rounds += 1
             guard let c = s.challenge else { throw BZError.api("no challenge and not authenticated") }
+            if c == "sms" {
+                s = try await presentCredentials(s, credentials: ["credentialsType": "sms", "resendCode": true])
+                if s.isAuthenticated || s.challenge != "sms" { continue }
+            }
             let v = try await answer(c)
             s = try await presentCredentials(s, credentials: c == "password"
                 ? ["credentialsType": "password", "password": v]

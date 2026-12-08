@@ -278,3 +278,123 @@ async fn upload_reports_every_target_failure() {
     assert!(err.contains("all 2 targets"), "{err}");
     assert_eq!(err.matches("interrupted").count(), 2, "{err}");
 }
+
+#[tokio::test]
+async fn sign_in_supports_totp_without_resend_code() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_create_session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "apiUrl": uri, "challenge": {"challengeType": "password"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"credentialsType\":\"password\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "challenge": {"challengeType": "totp"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"credentialsType\":\"totp\""))
+        .and(body_string_contains("\"code\":\"123456\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "isAuthenticated": true, "clientToken": "ct_1_totp",
+            "info": {"accountProfile": {"accountId": "acct_totp", "clusterNum": "000"}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let live = LiveClient::new(LiveEndpoints::server(&uri), None).unwrap();
+    let mut seen_challenges = Vec::new();
+    let session = live
+        .sign_in("totp@example.test", "box", |c| {
+            seen_challenges.push(c.to_string());
+            Ok(match c {
+                "password" => "secret".into(),
+                "totp" => "123456".into(),
+                other => panic!("unexpected challenge {other}"),
+            })
+        })
+        .await
+        .unwrap();
+    assert!(session.is_authenticated);
+    assert_eq!(seen_challenges, vec!["password", "totp"]);
+    assert_eq!(
+        session.account_profile.as_ref().unwrap().account_id,
+        "acct_totp"
+    );
+}
+
+#[tokio::test]
+async fn client_token_with_pending_challenge_does_not_end_sign_in_early() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_create_session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "apiUrl": uri, "challenge": {"challengeType": "password"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"credentialsType\":\"password\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            // Password accepted (clientToken minted) but the server issues another challenge:
+            // the session must NOT be treated as authenticated yet.
+            "authToken": SESSION_TOKEN, "clientToken": "ct_1_pending",
+            "challenge": {"challengeType": "sms"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Production only texts a code when asked: the client triggers SMS delivery first.
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"resendCode\":true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "clientToken": "ct_1_pending",
+            "challenge": {"challengeType": "sms"}, "isAuthenticated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .and(body_string_contains("\"credentialsType\":\"sms\""))
+        .and(body_string_contains("\"code\":\"654321\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": SESSION_TOKEN, "clientToken": "ct_1_pending", "isAuthenticated": true,
+            "info": {"accountProfile": {"accountId": "acct_sms", "clusterNum": "000"}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let live = LiveClient::new(LiveEndpoints::server(&uri), None).unwrap();
+    let mut seen_challenges = Vec::new();
+    let session = live
+        .sign_in("mfa@example.test", "box", |c| {
+            seen_challenges.push(c.to_string());
+            Ok(match c {
+                "password" => "secret".into(),
+                "sms" => "654321".into(),
+                other => panic!("unexpected challenge {other}"),
+            })
+        })
+        .await
+        .unwrap();
+    assert!(session.is_authenticated);
+    assert_eq!(seen_challenges, vec!["password", "sms"]);
+}

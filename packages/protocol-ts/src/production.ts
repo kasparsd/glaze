@@ -75,6 +75,16 @@ async function postJson(url: string, body: unknown, ua: string): Promise<any> {
   return { status: res.status, text, json };
 }
 
+function parseChallenge(c: unknown): string | null {
+  if (typeof c === 'string') return c;
+  if (c && typeof c === 'object') {
+    const o = c as Record<string, unknown>;
+    const t = o.challengeType ?? o.type;
+    if (typeof t === 'string') return t;
+  }
+  return null;
+}
+
 export async function b2CreateSession(email: string, bootstrap = PROD_BOOTSTRAP): Promise<SessionState> {
   const { status, json, text } = await postJson(`${bootstrap}/b2api/v1/b2_create_session`, {
     identity: { identityType: 'accountEmail', email },
@@ -83,30 +93,43 @@ export async function b2CreateSession(email: string, bootstrap = PROD_BOOTSTRAP)
   if (status !== 200 || !json) throw new Error(`b2_create_session failed (${status}): ${text}`);
   return {
     apiUrl: json.apiUrl, authToken: json.authToken, clientToken: json.clientToken ?? null,
-    challenge: json.challenge?.challengeType ?? null,
-    accountProfile: json.info?.accountProfile ?? null,
+    challenge: parseChallenge(json.challenge),
+    accountProfile: json.info?.accountProfile ?? json.accountProfile ?? null,
     isAuthenticated: !!json.isAuthenticated,
   };
 }
 
-/** Present one credential (password, or a second factor). Returns the advanced session. */
+/** Present one credential (password, SMS resend trigger, or SMS/TOTP second factor). Returns the advanced session. */
 export async function b2PresentCredentials(
   s: SessionState,
-  cred: { type: 'password'; password: string } | { type: 'sms' | 'totp'; code: string },
+  cred:
+    | { type: 'password'; password: string }
+    | { type: 'sms'; resendCode: true }
+    | { type: 'sms' | 'totp'; code: string },
 ): Promise<SessionState> {
   const credentials = cred.type === 'password'
     ? { credentialsType: 'password', password: cred.password }
-    : { credentialsType: cred.type, code: cred.code };
+    : 'resendCode' in cred
+      ? { credentialsType: 'sms', resendCode: true }
+      : { credentialsType: cred.type, code: cred.code };
   const { status, json, text } = await postJson(`${s.apiUrl}/b2api/v1/b2_present_credentials`, {
     credentials, infoRequested: ['accountProfile'], authToken: s.authToken,
   }, INSTALLER_UA);
   if (status !== 200 || !json) throw new Error(`b2_present_credentials failed (${status}): ${text}`);
+  if (json.credentialProblem != null) {
+    throw new Error(`credential problem: ${JSON.stringify(json.credentialProblem)}`);
+  }
+  const challenge = parseChallenge(json.challenge);
+  const clientToken = json.clientToken ?? s.clientToken;
   return {
     apiUrl: json.apiUrl ?? s.apiUrl, authToken: json.authToken ?? s.authToken,
-    clientToken: json.clientToken ?? s.clientToken,
-    challenge: json.challenge?.challengeType ?? null,
-    accountProfile: json.info?.accountProfile ?? s.accountProfile,
-    isAuthenticated: !!json.isAuthenticated || json.challenge == null,
+    clientToken,
+    challenge,
+    accountProfile: json.info?.accountProfile ?? json.accountProfile ?? s.accountProfile,
+    // A session is authenticated ONLY when the server issued no further challenge. A
+    // non-null clientToken with `isAuthenticated: false` and another challenge means the
+    // loop must continue (e.g. password accepted, SMS/TOTP still pending).
+    isAuthenticated: challenge == null && (Boolean(json.isAuthenticated) || clientToken != null),
   };
 }
 
@@ -240,8 +263,14 @@ export async function signIn(
 ): Promise<SignedInAccount> {
   let s = await b2CreateSession(email, bootstrap);
   if (s.challenge === 'password') s = await b2PresentCredentials(s, { type: 'password', password });
-  while (s.challenge && (s.challenge === 'sms' || s.challenge === 'totp')) {
+  while (!s.isAuthenticated && s.challenge && (s.challenge === 'sms' || s.challenge === 'totp')) {
     if (!getCode) throw new Error(`second factor required (${s.challenge}) but no getCode provided`);
+    if (s.challenge === 'sms') {
+      // Production only texts an SMS code when explicitly requested via resendCode: true;
+      // TOTP codes are generated locally by the authenticator app and submitted directly.
+      s = await b2PresentCredentials(s, { type: 'sms', resendCode: true });
+      if (s.isAuthenticated || s.challenge !== 'sms') continue;
+    }
     const code = await getCode(s.challenge);
     s = await b2PresentCredentials(s, { type: s.challenge, code });
   }
