@@ -252,3 +252,45 @@ Nothing in the personal-backup path requires business/Groups provisioning. A com
 independent client needs only: the B2 session auth, one `at_install_time_add_host` with a
 self-generated hguid + RSA key, then the `sync_host_info`→`get_b1_upload_urls`→
 `upload_batch_of_files` loop.
+
+---
+
+## 6. Live upload experiments (TS client → prod pod) and the acceptance contract
+
+Driven by `client-ts/src/prod-upload.ts` against `pod-000-*.backblaze.com` with the captured
+`bz_auth_token`. Each row is a real POST to production.
+
+| what was sent | result |
+|---|---|
+| chunk `e`, **original bytes**, **reusing the original fguid** | `500 interrupted` — duplicate fguid |
+| chunk `e`, **original bytes**, **fresh fguid** | `200 result="true"` |
+| chunk `e`, **1 payload byte flipped** (valid JAMCRC + whole-chunk SHA-1), fresh fguid | `500 interrupted` |
+| our own file, **our own AES-128-CBC key/IV**, fresh fguid, fileId `e` | `500 interrupted` |
+| our own content to a **freshly requested** `get_b1_upload_urls` target | `500 interrupted` |
+| our own content after a **fresh `sync_host_info`** (new write token) | `500 interrupted` |
+
+**What this establishes.**
+
+- The reverse-engineered framing is correct end-to-end: a one-entry `bz_many_files_2` batch we
+  build from scratch is accepted (`result="true"`) by a real pod.
+- **`result="true"` means the content's SHA-1 is already in the account's file index** (dedup).
+  The pod returns `interrupted` for any chunk whose `(fileId, contentSha1)` is *not* already
+  registered — proven by the single-byte flip (identical in every way but the hash) being
+  rejected while the untouched bytes succeed.
+- The rejection is **not** a token/target problem: a freshly-minted write token (from a fresh
+  `sync_host_info`) and a freshly-requested upload target both still reject new content.
+- **`sync_host_info` carries no user secret** — `bzchk="1234"`, `bzauthenticatemethod="actualkey"`,
+  authenticated purely by the long-lived `hguid`. So a registered host can refresh a
+  write-capable `bz_auth_token` indefinitely **without re-running 2FA**. (Verified: a verbatim
+  replay returned `result="true"` with a fresh 82-char token days after capture.)
+- **`host_testimony`** ships an XML `bzpostinfo` (host/volume/mountpoint stats, `backup_stage`,
+  selected-file counts) framed as `…</content_testify>_zxqj_end_sha1_<sha1>_zxqk_end_testify_`.
+  It is a host-state attestation, **not** a per-file manifest. `bz_comb_inventory` is a query
+  (returns existing combs). Neither registers new file hashes.
+
+**The one remaining frontier.** To make the pod accept genuinely *new* content, the new
+`(fileId, contentSha1)` must first enter the account's server-side file index. That index is
+populated by the backup-commit path — `upload_bzcomb` (the backup catalog) and
+`upload_backup_state_extras` (the `bzdataz.zip`, itself bzff-encrypted) — whose binary formats
+are not yet decoded. Framing, auth, session refresh and the upload call itself are fully solved;
+persisting brand-new content is gated only on decoding that commit catalog.

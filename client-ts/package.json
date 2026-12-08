@@ -11,6 +11,7 @@
     "validate": "node src/validate.ts",
     "validate:prod": "BZ_PROD=1 node src/validate.ts",
     "prod-flow": "node src/prod-flow.ts",
+    "prod-upload": "node src/prod-upload.ts",
     "bzmany2:verify": "node src/bzmany2-verify.ts",
     "cli": "node src/cli.ts",
     "typecheck": "tsc --noEmit"
