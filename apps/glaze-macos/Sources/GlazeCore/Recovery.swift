@@ -12,9 +12,11 @@ public struct PendingRecoveryKey: Equatable {
     public var key: String
     public var backup: String
     public var origin: Origin
+    /// The engine's note about this key (for example, the catalog republish is still pending).
+    public var warning: String?
 
-    public init(key: String, backup: String, origin: Origin) {
-        self.key = key; self.backup = backup; self.origin = origin
+    public init(key: String, backup: String, origin: Origin, warning: String? = nil) {
+        self.key = key; self.backup = backup; self.origin = origin; self.warning = warning
     }
 
     /// Never print the key by accident (logs, assertion messages, `dump`).
@@ -25,18 +27,40 @@ extension PendingRecoveryKey: CustomDebugStringConvertible, CustomStringConverti
     public var description: String { debugDescription }
 }
 
+/// What `bzclient recovery setup --json` printed.
+public struct NewRecoveryKey: Equatable {
+    public var key: String
+    /// Earlier recovery keys that no longer work.
+    public var retiredKeys: Int
+    /// False while the republish of the encrypted catalog is pending: the key is valid, and the next
+    /// backup pass retries the republish.
+    public var catalogPublished: Bool
+    /// What the user should know, in the engine's words (nil when there is nothing to say).
+    public var warning: String?
+}
+
 public enum RecoveryKeyParser {
-    /// Finds the key in `bzclient recovery setup` output: a line of dash-separated groups of
-    /// letters and digits (`ABCD-EFGH-…`). Surrounding prose, blank lines and extra lines such as
-    /// "data key rotated: …" are ignored, so rewording the text around the key doesn't break us.
-    public static func parse(_ stdout: String) -> String? {
-        for raw in stdout.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            let groups = line.split(separator: "-", omittingEmptySubsequences: false)
-            guard groups.count >= 4,
-                  groups.allSatisfy({ !$0.isEmpty && $0.count <= 8 && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } })
-            else { continue }
-            return line
+    private struct Payload: Decodable {
+        var recoveryKey: String?
+        var retiredKeys: Int?
+        var catalogPublished: Bool?
+        var warning: String?
+    }
+
+    /// Decodes the one JSON line `recovery setup --json` prints. Lines around it (a log line on
+    /// stdout, a trailing newline) are ignored; unknown fields too. Returns nil without a key.
+    public static func parse(_ stdout: String) -> NewRecoveryKey? {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        let lines = stdout.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        for line in lines.reversed() where line.hasPrefix("{") {
+            guard let p = try? d.decode(Payload.self, from: Data(line.utf8)),
+                  let key = p.recoveryKey, !key.isEmpty else { continue }
+            let published = p.catalogPublished ?? true
+            var warning = p.warning?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if warning?.isEmpty == true { warning = nil }
+            if !published, warning == nil { warning = Strings.catalogRepublishPending }
+            return NewRecoveryKey(key: key, retiredKeys: p.retiredKeys ?? 0, catalogPublished: published, warning: warning)
         }
         return nil
     }

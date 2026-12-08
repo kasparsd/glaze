@@ -9,6 +9,7 @@ import GlazeUI
 // (Capturing a real window needs Screen Recording permission, which a build/CI shell lacks.)
 // See docs/approach/macos-app.md.
 Strings.displayLocale = Locale(identifier: "en_US") // reproducible images
+Strings.displayTimeZone = TimeZone(identifier: "UTC")!
 let now = Date(timeIntervalSince1970: 1_765_207_200)
 func at(_ secondsAgo: Double) -> Double { now.timeIntervalSince1970 - secondsAgo }
 
@@ -39,8 +40,8 @@ let fixtures: [(String, StatusReport?, String?)] = [
     ("full-disk-access", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 90000, pending: 30345,
                      lastBackupAt: at(3600),
-                     health: [HealthProblem(condition: "unreadable", detail: "1,204 files can't be read (Operation not permitted)"),
-                              HealthProblem(condition: "pending", detail: "30,345 files waiting")])]), nil),
+                     health: [HealthProblem(condition: "full_disk_access", detail: "macOS is blocking access to Mail and Photos", reportedKind: "problem"),
+                              HealthProblem(condition: "pending", detail: "30,345 files waiting", reportedKind: "progress")])]), nil),
     // Registered, but setup stopped before the folders step: nothing is being backed up.
     ("finish-setup", report(DaemonInfo(running: false, state: "stopped"), [
         BackupStatus(name: "Mum's MacBook", sources: [], lastBackupAt: nil)]), nil),
@@ -53,11 +54,16 @@ let fixtures: [(String, StatusReport?, String?)] = [
     ("first-backup", report(DaemonInfo(state: "uploading"), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 75000, pending: 45345,
                      lastBackupAt: nil,
-                     health: [HealthProblem(condition: "stale", detail: "no completed backup recorded"),
-                              HealthProblem(condition: "pending", detail: "45,345 files waiting")])]), nil),
+                     health: [HealthProblem(condition: "pending", detail: "first backup in progress: 45,345 files waiting", reportedKind: "progress")])]), nil),
     ("moved", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(86400 * 9),
                      health: [HealthProblem(condition: "moved", detail: "registered by host ABC123")])]), nil),
+    // A drive that is unplugged: calm, still green.
+    ("drive-absent", report(DaemonInfo(), [
+        BackupStatus(name: "Mum's MacBook", sources: home + ["/Volumes/Photos SSD"], files: 120345, uploaded: 120345,
+                     lastBackupAt: at(86400), lastCompletePassAt: at(600),
+                     absentSources: [AbsentSource(path: "/Volumes/Photos SSD", label: "Photos SSD", since: at(3 * 86400))],
+                     health: [HealthProblem(condition: "drive_absent", detail: "Photos SSD not connected for 3d0h", reportedKind: "info")])]), nil),
     ("recovery-key-unsaved", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300))]), nil),
     ("update-glaze", StatusReport(v: 2, daemon: DaemonInfo(), backups: [
@@ -89,6 +95,43 @@ typealias SetupFixture = (String, SetupCoordinator)
     ]
 }
 
+
+// MARK: Restore window fixtures
+
+let restoreBackups = [BackupStatus(name: "Mum's MacBook", sources: home),
+                      BackupStatus(name: "Work Mac", sources: ["/Users/me/Work"])]
+func rfile(_ name: String, deleted: Bool = false, size: Int64 = 48_000, daysOld: Double = 30,
+           versions: [Double] = [3600]) -> RestorableFile {
+    RestorableFile(path: "/Users/me/Documents/" + name, size: size, mtime: at(86400 * daysOld), existsLocally: !deleted,
+                   versions: versions.map { RestoreVersion(uploadedAt: at($0), size: size) })
+}
+let restoreFiles: [RestorableFile] = [
+    RestorableFile(path: "/Users/me/Documents/Taxes/2025 return.pdf", size: 1_200_000, mtime: at(86400 * 200), versions: [RestoreVersion(uploadedAt: at(86400 * 3), size: 1_200_000)]),
+    RestorableFile(path: "/Users/me/Documents/Taxes/2024 return.pdf", size: 1_100_000, mtime: at(86400 * 560), existsLocally: false, versions: [RestoreVersion(uploadedAt: at(86400 * 400), size: 1_100_000)]),
+    RestorableFile(path: "/Users/me/Documents/Letters/Dear Anna.pages", size: 220_000, mtime: at(86400 * 90), versions: [RestoreVersion(uploadedAt: at(86400 * 80), size: 220_000)]),
+    rfile("Budget 2026.xlsx", size: 84_000, daysOld: 2, versions: [7200, 86400 * 2, 86400 * 9]),
+    rfile("Cover letter.pdf", deleted: true, size: 132_000, daysOld: 12, versions: [86400 * 12, 86400 * 20, 86400 * 41]),
+    rfile("Holiday plans.pages", size: 3_400_000, daysOld: 60, versions: [86400 * 59]),
+    rfile("Recipe ideas.txt", size: 2_300, daysOld: 400, versions: [86400 * 399]),
+    RestorableFile(path: "/Users/me/Documents/Notes for later.txt", size: 100, mtime: at(60), state: "pending", versions: []),
+]
+@MainActor func restoreFixtures() -> [(String, RestoreBrowserModel)] {
+    let dest = RestoreDestination.defaultFolder(downloads: URL(fileURLWithPath: "/Users/me/Downloads"), home: URL(fileURLWithPath: "/Users/me"))
+    func model(search: String = "", selection: String? = nil, version: Double? = nil, outcome: RestoreBrowserModel.Outcome? = nil,
+               backups: [BackupStatus] = [restoreBackups[0]]) -> RestoreBrowserModel {
+        .fixture(backups: backups, folder: "/Users/me/Documents", files: restoreFiles, search: search, selection: selection,
+                 selectedVersion: version, destination: dest, outcome: outcome)
+    }
+    let cover = "/Users/me/Documents/Cover letter.pdf"
+    return [
+        ("restore-browser", model(backups: restoreBackups)),
+        ("restore-versions", model(selection: cover, version: at(86400 * 20))),
+        ("restore-restored", model(selection: "/Users/me/Documents/Budget 2026.xlsx",
+                                   outcome: .init(text: "Restored “Budget 2026.xlsx”", isError: false,
+                                                  restoredURL: dest.appendingPathComponent("Budget 2026.xlsx")))),
+        ("restore-search", model(search: "return")),
+    ]
+}
 
 let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "snapshots")
 
@@ -153,6 +196,25 @@ struct SetupWindowChrome<Content: View>: View {
     }
 }
 
+/// The restore window as macOS 26 draws it: title bar and toolbar (drawn look-alike) over the content.
+struct RestoreWindowChrome: View {
+    @ObservedObject var model: RestoreBrowserModel
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        VStack(spacing: 0) {
+            RestoreToolbarLook(title: model.title, canGoUp: model.canGoUp,
+                               backupName: model.backupNames.count > 1 ? model.backup : nil, search: model.search)
+            Divider()
+            RestoreBrowserView(model: model, backups: restoreBackups)
+                .frame(width: 860, height: 520)
+        }
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.15)))
+        .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
+    }
+}
+
 @MainActor func renderAll() {
     try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     for (name, rep, err) in fixtures {
@@ -162,6 +224,9 @@ struct SetupWindowChrome<Content: View>: View {
             let view = Backdrop(dark: dark) { PanelChrome { MenuView(store: store, actions: .none) } }
             capture(view, name: name + (dark ? "-dark" : ""), dark: dark)
         }
+    }
+    for (name, model) in restoreFixtures() {
+        capture(Backdrop(dark: false) { RestoreWindowChrome(model: model) }, name: name, dark: false)
     }
     for (name, coordinator) in setupFixtures() {
         for dark in (name == "setup-destination" ? [false, true] : [false]) {

@@ -10,7 +10,7 @@
   import type { Platform } from '../lib/model/types';
 
   const platforms: Platform[] = ['macos', 'windows', 'linux', 'ios'];
-  const surfaces: Surface[] = ['menubar', 'setup', 'settings'];
+  const surfaces: Surface[] = ['menubar', 'setup', 'settings', 'restore'];
   const implemented = Object.entries(scenarios).filter(([, s]) => !s.future);
   const future = Object.entries(scenarios).filter(([, s]) => s.future);
 
@@ -144,6 +144,8 @@
             <div class="cell none"><span>Setup is embedded in Settings › Account while the computer is not set up.</span></div>
           {:else if s === 'setup'}
             <div class="cell none"><span>Sign-in is embedded in the companion app.</span></div>
+          {:else if s === 'restore'}
+            <div class="cell none"><span>The restore browser is macOS only for now.</span></div>
           {/if}
         {/each}
       {/each}

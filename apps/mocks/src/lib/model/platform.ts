@@ -117,7 +117,7 @@ export interface MenuLabels {
 const titleCase: MenuLabels = {
   setUp: 'Set Up Glaze…', start: 'Start Glaze Backups', starting: 'Starting…', openPrivacy: 'Open Privacy Settings…',
   resume: 'Resume Backups', backUpNow: 'Back Up Now', working: 'Working…', pause: 'Pause Backups',
-  restore: 'Restore a File…', logs: 'Open Logs…', quit: 'Quit Glaze',
+  restore: 'Restore Files…', logs: 'Open Logs…', quit: 'Quit Glaze',
   finishSetup: 'Finish setting up Glaze', takeOver: 'Take Over Backup…', chooseFolders: 'Choose Folders…',
   newKey: 'New Recovery Key…', showKey: 'Show Recovery Key…',
 };
@@ -125,7 +125,7 @@ const titleCase: MenuLabels = {
 const sentenceCase: MenuLabels = {
   setUp: 'Set up Glaze…', start: 'Start Glaze backups', starting: 'Starting…', openPrivacy: 'Open privacy settings…',
   resume: 'Resume backups', backUpNow: 'Back up now', working: 'Working…', pause: 'Pause backups',
-  restore: 'Restore a file…', logs: 'Open logs…', quit: 'Quit Glaze',
+  restore: 'Restore files…', logs: 'Open logs…', quit: 'Quit Glaze',
   finishSetup: 'Finish setting up Glaze', takeOver: 'Take over backup…', chooseFolders: 'Choose folders…',
   newKey: 'New recovery key…', showKey: 'Show recovery key…',
 };

@@ -195,6 +195,13 @@ public struct SetupView: View {
     private var recoveryContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             RecoveryKeyBox(key: setup.recoveryKey ?? "", backup: setup.backupInUse, server: setup.serverDisplayName)
+            if let w = setup.recoveryWarning {
+                Label { Text(w).font(.callout).fixedSize(horizontal: false, vertical: true) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .labelStyle(TightLabel())
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             SetupCheckbox(title: "I've saved my recovery key", isOn: $setup.recoveryConfirmed)
         }
     }

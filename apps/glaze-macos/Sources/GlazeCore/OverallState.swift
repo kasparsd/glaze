@@ -50,7 +50,7 @@ public enum OverallState: Equatable {
 
         let pending = active.reduce(0) { $0 + $1.pending }
         let firstBackup = active.contains {
-            $0.lastBackupAt == nil && ($0.pending > 0 || $0.isFirstBackupInProgress(daemonWorking: working))
+            $0.lastProtectedAt == nil && ($0.pending > 0 || $0.isFirstBackupInProgress(daemonWorking: working))
         }
         if firstBackup { return .firstBackup(filesLeft: pending) }
         if working { return .backingUp(filesLeft: pending) }
@@ -58,10 +58,10 @@ public enum OverallState: Equatable {
         let glaze = active.filter { !$0.isBackblaze }
         let backblaze = active.filter(\.isBackblaze)
         func latest(_ list: [BackupStatus]) -> Date? {
-            list.compactMap(\.lastBackupAt).max().map { Date(timeIntervalSince1970: $0) }
+            list.compactMap(\.lastProtectedAt).max().map { Date(timeIntervalSince1970: $0) }
         }
         // A Glaze backup that has never completed isn't "backed up", whatever sits beside it.
-        if glaze.contains(where: { $0.lastBackupAt == nil }) { return .firstBackup(filesLeft: pending) }
+        if glaze.contains(where: { $0.lastProtectedAt == nil }) { return .firstBackup(filesLeft: pending) }
         // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
         if backblaze.isEmpty { return .backedUp(lastBackupAt: latest(glaze)) }
         if glaze.isEmpty { return .uploadedToBackblaze(lastUploadAt: latest(backblaze)) }

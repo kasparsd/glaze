@@ -82,6 +82,9 @@ public final class StatusStore: ObservableObject {
         }
     }
 
+    /// Take Over Backup… is the one thing a moved backup can do, so it must not wait on `canAct`.
+    public var canTakeOver: Bool { backupBelongingToAnotherMac != nil && (runner != nil || isFixture) && !isWorking }
+
     /// Start Glaze Backups needs only the engine, not a running daemon.
     public var canStartService: Bool { (runner != nil || isFixture) && !isWorking }
 
@@ -165,11 +168,22 @@ public final class StatusStore: ObservableObject {
         await perform([isPaused ? "resume" : "pause"], success: isPaused ? "Backups resumed" : "Backups paused")
     }
 
-    /// `bzclient --backup <name> restore <path> --to <dest>`. Returns the outcome (also in `message`)
-    /// so a caller can show bzclient's own error text.
+    /// `bzclient --backup <name> restore <path> --to <dest> [--version <uploaded_at>]`. Returns the
+    /// outcome (also in `message`) so a caller can show bzclient's own error text.
     @discardableResult
-    public func restore(path: String, to destination: String, backup: String) async -> Message? {
-        await perform(["--backup", backup, "restore", path, "--to", destination], success: "Restored to \(destination)")
+    public func restore(path: String, to destination: String, backup: String, version: Double? = nil) async -> Message? {
+        var args = ["--backup", backup, "restore", path, "--to", destination]
+        if let version { args += ["--version", String(Int(version))] }
+        return await perform(args, success: "Restored to \(destination)")
+    }
+
+    /// The window's view of restoring: the same commands as `restore`, listing through `ls`.
+    public func makeRestoreBrowser() -> RestoreBrowserModel {
+        RestoreBrowserModel(
+            catalog: runner.map { RunnerRestoreCatalog(runner: $0) },
+            restore: { [weak self] backup, path, dest, version in
+                await self?.restore(path: path, to: dest, backup: backup, version: version)
+            })
     }
 
     /// `bzclient --backup <name> takeover`: make this Mac the owner of a backup another Mac registered.

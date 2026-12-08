@@ -76,4 +76,85 @@ final class RealContractTests: XCTestCase {
         XCTAssertTrue(conditions.contains("stale"), "got \(conditions)")
         XCTAssertEqual(OverallState.derive(report: report), .notSetUp)
     }
+
+    // MARK: Read-only and edit commands against a backup that doesn't exist
+
+    private func entries(_ url: URL) -> [String] {
+        let fm = FileManager.default
+        guard let e = fm.enumerator(atPath: url.path) else { return [] }
+        return (e.allObjects as? [String] ?? []).sorted()
+    }
+
+    /// A typo (or an empty data directory) is a one-line "no such backup", never a panic, and never
+    /// creates a profile: not for `ls`, `restore`, `sources set`, `takeover` or `recovery setup`.
+    func testCommandsOnAMissingBackupFailCleanlyAndCreateNoProfile() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["GLAZE_BZCLIENT"] != nil, "GLAZE_BZCLIENT is set")
+        let bin = try XCTUnwrap(realBinary(), "no target/debug/bzclient")
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("glaze-real-\(UUID().uuidString)")
+        let data = root.appendingPathComponent("data"), src = root.appendingPathComponent("src")
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let commands: [[String]] = [
+            ["ls", "--json"], ["ls", "--under", src.path, "--json"],
+            ["restore", src.path + "/a.txt", "--to", root.path + "/out.txt"],
+            ["sources", "set", src.path], ["takeover"], ["recovery", "setup", "--json"],
+        ]
+        func check(_ label: String) throws {
+            for c in commands {
+                let r = try run(bin, ["--data", data.path, "--backup", "typo"] + c)
+                XCTAssertNotEqual(r.status, 0, "\(label) \(c)")
+                XCTAssertTrue(r.out.isEmpty, "\(label) \(c): nothing on stdout, got \(String(decoding: r.out, as: UTF8.self))")
+                XCTAssertTrue(r.err.hasPrefix("error: no such backup \"typo\""), "\(label) \(c): \(r.err)")
+                XCTAssertFalse(r.err.contains("panicked") || r.err.contains("RUST_BACKTRACE"), "\(label) \(c): \(r.err)")
+                XCTAssertEqual(r.err.split(separator: "\n").count, 1, "\(label) \(c): one clean line")
+            }
+        }
+        // 1. no data directory at all: still none afterwards
+        try check("empty")
+        XCTAssertFalse(fm.fileExists(atPath: data.path), "no data directory may be created")
+
+        // 2. another backup exists: still only that one
+        let scan = try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path])
+        XCTAssertEqual(scan.status, 0, scan.err)
+        let before = entries(data)
+        try check("with another backup")
+        XCTAssertEqual(entries(data), before, "no profile for the typo")
+        XCTAssertFalse(before.contains { $0.hasSuffix("typo") })
+    }
+
+    /// An existing backup with nothing uploaded lists no files; the app's catalog and models read the
+    /// real output, including the new status fields.
+    func testEmptyBackupListsNothingAndStatusCarriesTheNewFields() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["GLAZE_BZCLIENT"] != nil, "GLAZE_BZCLIENT is set")
+        let bin = try XCTUnwrap(realBinary(), "no target/debug/bzclient")
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("glaze-real-\(UUID().uuidString)")
+        let data = root.appendingPathComponent("data"), src = root.appendingPathComponent("src")
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        try "hello".write(to: src.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: root) }
+        XCTAssertEqual(try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path]).status, 0)
+
+        let catalog = RunnerRestoreCatalog(runner: BZClientRunner(binary: bin, dataDirectory: data))
+        let all = try await catalog.files(backup: "x", under: src.path)
+        XCTAssertTrue(all.isEmpty, "a scanned but never uploaded file isn't restorable yet")
+        do { _ = try await catalog.files(backup: "typo", under: src.path); XCTFail("should throw") }
+        catch { XCTAssertTrue((error as? RestoreFailure)?.message.contains("no such backup") == true, "\(error)") }
+
+        // `sources set` records a folder that isn't there (an unplugged drive) and keeps going.
+        let gone = root.appendingPathComponent("Gone Drive").path
+        let set = try run(bin, ["--data", data.path, "--backup", "x", "sources", "set", src.path, gone])
+        XCTAssertEqual(set.status, 0, set.err)
+        let status = try run(bin, ["--data", data.path, "status", "--all", "--json"])
+        let report = try StatusReport.decode(status.out)
+        let b = try XCTUnwrap(report.backups.first { $0.name == "x" })
+        XCTAssertEqual(b.sources.count, 2)
+        XCTAssertEqual(b.absentSources.map(\.path).map { ($0 as NSString).lastPathComponent }, ["Gone Drive"])
+        XCTAssertNil(b.lastCompletePassAt)
+        XCTAssertFalse(b.health.isEmpty)
+        XCTAssertTrue(b.health.allSatisfy { $0.reportedKind != nil }, "the engine sends `kind` on every entry: \(b.health)")
+        XCTAssertEqual(b.health.first { $0.condition == "pending" }?.reportedKind, "progress")
+    }
 }

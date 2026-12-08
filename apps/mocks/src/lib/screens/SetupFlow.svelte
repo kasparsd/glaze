@@ -122,6 +122,7 @@
         <button class="btn" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
         <button class="btn" onclick={saveText}>{saved ? 'Saved' : 'Save as Text…'}</button>
       </div>
+      {#if setup.recoveryWarning}<p class="warnnote"><Icon name="alert-triangle" size={14} />{setup.recoveryWarning}</p>{/if}
       <label class="confirm">
         <Checkbox checked={setup.recoveryConfirmed} onchange={(v) => (setup.recoveryConfirmed = v)} label="I've saved my recovery key" />
         I've saved my recovery key
@@ -196,6 +197,8 @@
   .field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .field::placeholder { color: var(--text-3); }
   .indent { width: calc(100% - 26px); margin-left: 26px; }
+  .warnnote { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 12px; }
+  .warnnote :global(.g-icon) { color: var(--warn); flex: none; transform: translateY(2px); }
   .busy { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--text-2); }
 
   .folders { list-style: none; margin: 0; padding: 0; border-radius: 8px; background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }

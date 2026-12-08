@@ -1,68 +1,29 @@
 import XCTest
 @testable import GlazeCore
 
-final class RestorePlannerTests: XCTestCase {
+final class CanonicalPathTests: XCTestCase {
     var dir: URL!
     override func setUpWithError() throws {
         // /var/folders is a symlink to /private/var: exactly the canonicalization bzclient does.
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("glaze-restore-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir.appendingPathComponent("home/Photos"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("home/Docs"), withIntermediateDirectories: true)
         try "x".write(to: dir.appendingPathComponent("home/Docs/a.txt"), atomically: true, encoding: .utf8)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
-    func b(_ name: String, _ sources: [String], dest: String = "glaze") -> BackupStatus {
-        BackupStatus(name: name, destination: dest, sources: sources)
-    }
-
-    func testPicksTheBackupWhoseFoldersContainThePath() {
-        let home = RestorePlanner.canonical(dir.appendingPathComponent("home").path)
-        let plan = RestorePlanner.plan(path: dir.appendingPathComponent("home/Docs/a.txt").path,
-                                       backups: [b("other", ["/nowhere"]), b("mine", [home])])
-        XCTAssertEqual(plan, .backup("mine"))
-    }
-
-    func testMatchesThroughSymlinksAndForDeletedFiles() {
-        // sources are canonical (as bzclient records them); the chosen path is not
-        let canonicalHome = RestorePlanner.canonical(dir.appendingPathComponent("home").path)
-        let viaSymlinkPath = dir.appendingPathComponent("home/Docs/../Docs/a.txt").path
-        XCTAssertEqual(RestorePlanner.plan(path: viaSymlinkPath, backups: [b("mine", [canonicalHome])]), .backup("mine"))
-        // a file that no longer exists still resolves through its existing parent
+    func testResolvesSymlinksAndDeletedFiles() {
+        let home = CanonicalPath.canonical(dir.appendingPathComponent("home").path)
+        XCTAssertTrue(home.hasPrefix("/private/var") || !dir.path.hasPrefix("/var"), home)
         let gone = dir.appendingPathComponent("home/Docs/deleted.txt").path
-        XCTAssertEqual(RestorePlanner.plan(path: gone, backups: [b("mine", [canonicalHome])]), .backup("mine"))
-        XCTAssertEqual(RestorePlanner.canonical(gone), canonicalHome + "/Docs/deleted.txt")
+        XCTAssertEqual(CanonicalPath.canonical(gone), home + "/Docs/deleted.txt")
+        XCTAssertEqual(CanonicalPath.canonical(dir.appendingPathComponent("home/Docs/../Docs").path), home + "/Docs")
     }
 
-    func testLongestPrefixWins() {
-        let home = RestorePlanner.canonical(dir.appendingPathComponent("home").path)
-        let photos = home + "/Photos"
-        let plan = RestorePlanner.plan(path: photos + "/x.jpg", backups: [b("all", [home]), b("photos", [photos])])
-        XCTAssertEqual(plan, .backup("photos"))
-    }
-
-    func testPrefixMatchRespectsPathComponents() {
-        XCTAssertFalse(RestorePlanner.contains(root: "/Users/me/Doc", path: "/Users/me/Documents/a"))
-        XCTAssertTrue(RestorePlanner.contains(root: "/Users/me/Doc", path: "/Users/me/Doc/a"))
-        XCTAssertTrue(RestorePlanner.contains(root: "/", path: "/anything"))
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/Documents/a", backups: [b("x", ["/Users/me/Doc"])]),
-                       .ask(candidates: ["x"]))
-    }
-
-    func testAsksWhenNothingMatchesOrTwoMatchEqually() {
-        XCTAssertEqual(RestorePlanner.plan(path: "/Elsewhere/a", backups: [b("a", ["/Users/me"]), b("b", ["/Volumes/x"])]),
-                       .ask(candidates: ["a", "b"]))
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/a", backups: [b("a", ["/Users/me"]), b("b", ["/Users/me"])]),
-                       .ask(candidates: ["a", "b"]))
-    }
-
-    func testSkipsBackblazeAndUnregistered() {
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/a", backups: [b("bb", ["/Users/me"], dest: "backblaze")]), .unavailable)
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/a", backups: []), .unavailable)
-        let gone = BackupStatus(name: "g", registered: false, sources: ["/Users/me"])
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/a", backups: [gone]), .unavailable)
-        XCTAssertEqual(RestorePlanner.plan(path: "/Users/me/a", backups: [b("bb", ["/Users/me"], dest: "backblaze"), b("g", ["/Users/me"])]),
-                       .backup("g"))
+    func testContainmentRespectsPathComponents() {
+        XCTAssertFalse(CanonicalPath.contains(root: "/Users/me/Doc", path: "/Users/me/Documents/a"))
+        XCTAssertTrue(CanonicalPath.contains(root: "/Users/me/Doc", path: "/Users/me/Doc/a"))
+        XCTAssertTrue(CanonicalPath.contains(root: "/Users/me/Doc", path: "/Users/me/Doc"))
+        XCTAssertTrue(CanonicalPath.contains(root: "/", path: "/anything"))
     }
 }
 
@@ -108,6 +69,12 @@ final class StoreBehaviourTests: XCTestCase {
         XCTAssertTrue(calls().contains("--backup Mac restore /h/a --to /d/a"))
     }
 
+    func testRestoreOfAnOlderVersionPassesItsUploadTime() async throws {
+        let s = try store(status: json())
+        await s.restore(path: "/h/a", to: "/d/a", backup: "Mac", version: 1765203600)
+        XCTAssertTrue(calls().contains("--backup Mac restore /h/a --to /d/a --version 1765203600"), "\(calls())")
+    }
+
     func testBackUpNowSaysUploadForBackblaze() async throws {
         let bb = try store(status: json(dest: "backblaze"))
         await bb.refresh()
@@ -138,7 +105,27 @@ final class StoreBehaviourTests: XCTestCase {
     func testTakeOverRunsTheNamedBackupsTakeover() async throws {
         let s = try store(status: json())
         await s.takeOver(backup: "Mac")
-        XCTAssertTrue(calls().contains("--backup Mac takeover"))
+        XCTAssertEqual(calls().filter { $0.contains("takeover") }, ["--backup Mac takeover"])
+        XCTAssertEqual(s.message, StatusStore.Message(text: "This Mac now owns Mac", isError: false))
+    }
+
+    func testTakeOverIsAvailableWhileEverythingElseIsNot() async throws {
+        let s = try store(status: """
+        {"v":1,"daemon":{"running":true,"state":"idle"},"backups":[{"name":"Mac","registered":true,"destination":"glaze","sources":["/h"],"last_backup_at":1765203600,"health":[{"condition":"moved","kind":"problem","detail":"this backup belongs to another Mac"}]}]}
+        """)
+        await s.refresh()
+        XCTAssertEqual(s.overall, .movedToAnotherMac(backup: "Mac"))
+        XCTAssertFalse(s.canAct, "no Back Up Now for a backup that isn't ours")
+        XCTAssertTrue(s.canTakeOver, "but the Take Over Backup… button must be live")
+        let ok = try store(status: json())
+        await ok.refresh()
+        XCTAssertFalse(ok.canTakeOver)
+    }
+
+    func testTakeOverFailureShowsBzclientsError() async throws {
+        let s = try store(status: json(), fail: "takeover")
+        await s.takeOver(backup: "Mac")
+        XCTAssertEqual(s.message, StatusStore.Message(text: "boom: the server is unhappy", isError: true))
     }
 
     func testNewerContractShowsUpdateNoteButKeepsWorking() async throws {

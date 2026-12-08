@@ -2,7 +2,7 @@
 
 A menu bar app that replaces the Backblaze app's UI for a non-technical user. It has **no backup
 logic**: it runs the Rust `bzclient` binary, renders the JSON from `bzclient status --all --json`,
-and sends commands (`backup --all`, `pause`/`resume`, `restore <path> --to <dest>`).
+and sends commands (`backup --all`, `pause`/`resume`, `ls --json`, `restore <path> --to <dest>`).
 
 Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../../docs/approach/macos-app.md).
 
@@ -25,7 +25,7 @@ swift run GlazeSnapshot              # refresh snapshots/
 `bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then
 `target/release|debug/bzclient` above the working dir, then `/usr/local/bin/bzclient`.
 The data dir is `BZCLIENT_DATA` or `~/.bzclient`. Setup runs in the app (`Set Up Glaze…`, opened on first launch):
-it drives `bzclient signin --json` and then `backup --dry-run <folders>` and `service install`
+it drives `bzclient signin --json` and then `sources set <folders>` and `service install`
 (`GlazeCore/Signin.swift`, `SetupCoordinator.swift`, `GlazeUI/SetupView.swift`).
 
 ## Safety rule

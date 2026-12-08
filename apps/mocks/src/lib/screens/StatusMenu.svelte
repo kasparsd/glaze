@@ -8,7 +8,7 @@
    *   hint (Full Disk Access only)
    *   the one primary action the state calls for
    *   Back Up Now (Full Disk Access only), Pause Backups (hidden while paused)
-   *   Restore a File…, Open Logs…
+   *   Restore Files…, Open Logs…
    *   Quit
    *
    * Windows and Linux reuse it with their own button wording; the set never differs.
@@ -21,10 +21,10 @@
   import { status } from '../model/status';
   import { menuLabels, thisComputer, usePlatform } from '../model/platform';
   import {
-    backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
+    absentDriveTexts, backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
   } from '../model/contract';
 
-  let { onsetup, onprivacy }: { onsetup?: (mode?: Purpose) => void; onprivacy?: () => void } = $props();
+  let { onsetup, onprivacy, onrestore }: { onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void } = $props();
 
   const p = usePlatform();
   const L = menuLabels(p);
@@ -66,6 +66,9 @@
           <span class="line">{backupDetailLine(b, nowMs)}</span>
           {#each backupProblems(b, working) as t (t)}
             <span class="note"><Icon name="alert-triangle" size={11} class="warn" />{t}</span>
+          {/each}
+          {#each absentDriveTexts(b) as t (t)}
+            <span class="note quiet"><Icon name="hard-drive" size={11} />{t}</span>
           {/each}
           {#if b.destination === 'backblaze'}
             <span class="note quiet"><Icon name="info" size={11} />{backblazeNote}</span>
@@ -110,7 +113,7 @@
     {#if !store.isPaused}
       <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
     {/if}
-    <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => store.restoreFile()}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
+    <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
     <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
     {#if store.pendingKey || canEdit}
       <hr />

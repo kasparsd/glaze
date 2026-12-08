@@ -1,6 +1,6 @@
 import { store } from './store.svelte';
 import {
-  badPasswordMessage, badServerMessage, exampleRecoveryKey, looksLikeEmail, validateServerURL,
+  badPasswordMessage, badServerMessage, catalogRepublishPending, exampleRecoveryKey, looksLikeEmail, validateServerURL,
 } from './contract';
 
 /**
@@ -41,6 +41,7 @@ export const setupJumps = [
   { id: 'edit-folders', label: 'Choose Folders…' },
   { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
   { id: 'new-key', label: 'New Recovery Key (shown)' },
+  { id: 'new-key-warning', label: 'New Recovery Key (with warning)' },
 ];
 
 export const FOLDER_SUGGESTIONS = ['~/Documents', '/Volumes/Photos SSD', '~/Pictures', '/Volumes/Scratch'];
@@ -58,6 +59,8 @@ class SetupStore {
   folders = $state<string[]>(['~']);
   recoveryKey = $state(exampleRecoveryKey);
   recoveryConfirmed = $state(false);
+  /** The engine's note about the key on screen (`recovery setup --json` `warning`). */
+  recoveryWarning = $state<string | null>(null);
   error = $state<string | null>(null);
   busy = $state(false);
   finishStatus = $state('');
@@ -154,6 +157,7 @@ class SetupStore {
     this.later(900, () => {
       this.busy = false;
       this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789';
+      this.recoveryWarning = null;
       this.recoveryConfirmed = false;
       store.pendingKey = this.recoveryKey;
       this.step = 'recovery-key';
@@ -187,7 +191,7 @@ class SetupStore {
     else this.step = 'destination';
   }
 
-  /** `backup --dry-run <folders>` records the folders; then `service install` starts the daemon. */
+  /** `sources set <folders>` records the folders (keeping the excludes); then `service install` starts the daemon. */
   private beginFinishing() {
     this.step = 'finishing';
     this.error = null;
@@ -203,7 +207,7 @@ class SetupStore {
     this.choice = 'glaze';
     this.serverURL = ''; this.email = ''; this.answer = '';
     this.folders = ['~'];
-    this.recoveryConfirmed = false;
+    this.recoveryConfirmed = false; this.recoveryWarning = null;
     this.error = null; this.busy = false; this.finishStatus = '';
   }
 
@@ -215,6 +219,7 @@ class SetupStore {
     this.answer = '';
     this.finishStatus = '';
     this.recoveryConfirmed = false;
+    this.recoveryWarning = null;
     this.choice = id === 'done-backblaze' ? 'backblaze' : 'glaze';
     this.serverURL = 'https://backup.example.com';
     this.email = this.email || 'mum@example.com';
@@ -225,6 +230,7 @@ class SetupStore {
       case 'edit-folders': this.purpose = 'edit-folders'; this.step = 'folders'; this.folders = ['~/Documents', '~/Pictures']; break;
       case 'new-key-intro': this.purpose = 'new-key'; this.step = 'new-key-intro'; break;
       case 'new-key': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; break;
+      case 'new-key-warning': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; this.recoveryWarning = catalogRepublishPending; break;
       case 'password-error':
         this.step = 'password'; this.answer = 'hunter22'; this.error = badPasswordMessage; break;
       case 'password': this.step = 'password'; break;
@@ -245,7 +251,7 @@ class SetupStore {
     if (this.step === 'folders' && this.purpose === 'finish') return 'finish-folders';
     if (this.step === 'folders' && this.purpose === 'edit-folders') return 'edit-folders';
     if (this.step === 'new-key-intro') return 'new-key-intro';
-    if (this.step === 'recovery-key' && this.purpose === 'new-key') return 'new-key';
+    if (this.step === 'recovery-key' && this.purpose === 'new-key') return this.recoveryWarning ? 'new-key-warning' : 'new-key';
     return this.step;
   }
 }

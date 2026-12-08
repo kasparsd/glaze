@@ -28,6 +28,11 @@ struct GlazeApp: App {
             SetupWindow(store: store)
         }
         .windowResizability(.contentSize)
+
+        Window("Restore Files", id: "restore") {
+            RestoreWindow(store: store)
+        }
+        .defaultSize(width: 860, height: 560)
     }
 }
 
@@ -43,7 +48,29 @@ struct MenuHost: View {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "setup")
         }
+        a.restoreFile = {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "restore")
+        }
         return MenuView(store: store, actions: a)
+    }
+}
+
+/// Hosts the restore browser. The model lives as long as the window; the status feeds it the
+/// backups and their folders.
+struct RestoreWindow: View {
+    @ObservedObject var store: StatusStore
+    @StateObject private var model: RestoreBrowserModel
+
+    init(store: StatusStore) {
+        self.store = store
+        _model = StateObject(wrappedValue: store.makeRestoreBrowser())
+    }
+
+    var body: some View {
+        RestoreBrowserView(model: model, backups: store.registeredBackups)
+            .onAppear { model.configure(backups: store.registeredBackups) }
+            .onChange(of: store.report) { _ in model.configure(backups: store.registeredBackups) }
     }
 }
 

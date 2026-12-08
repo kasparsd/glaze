@@ -19,6 +19,7 @@ public struct MenuView: View {
     private var canEditBackup: Bool {
         guard !store.glazeBackups.isEmpty else { return false }
         if case .needsSetupFinish = store.overall { return false }
+        if case .movedToAnotherMac = store.overall { return false } // not ours to change until taken over
         return true
     }
 
@@ -58,7 +59,7 @@ public struct MenuView: View {
                 if !store.isPaused {
                     MenuRow(title: "Pause Backups", symbol: "pause.circle", enabled: store.canAct, action: actions.togglePause)
                 }
-                MenuRow(title: "Restore a File…", symbol: "arrow.counterclockwise",
+                MenuRow(title: "Restore Files…", symbol: "arrow.counterclockwise",
                         enabled: !store.glazeBackups.isEmpty, action: actions.restoreFile)
                 MenuRow(title: "Open Logs…", symbol: "doc.text.magnifyingglass", action: actions.openLogs)
                 if store.pendingRecoveryKey != nil || canEditBackup {
@@ -112,7 +113,7 @@ public struct MenuView: View {
         } else if case .needsSetupFinish(let name) = store.overall {
             PrimaryButton(title: "Finish setting up Glaze", symbol: "checklist", enabled: true) { open(.finishSetup(backup: name)) }
         } else if case .movedToAnotherMac(let name) = store.overall {
-            PrimaryButton(title: "Take Over Backup…", symbol: "arrow.left.arrow.right", enabled: store.canAct) { actions.takeOver(name) }
+            PrimaryButton(title: "Take Over Backup…", symbol: "arrow.left.arrow.right", enabled: store.canTakeOver) { actions.takeOver(name) }
         } else if store.overall == .daemonStopped {
             PrimaryButton(title: store.isWorking ? "Starting…" : "Start Glaze Backups", symbol: "play.fill",
                           enabled: store.canStartService, action: startOrFinish)
@@ -217,6 +218,14 @@ struct BackupRow: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
                 }
                 .labelStyle(TightLabel())
+            }
+            // An unplugged drive is expected: a calm line, no warning colour.
+            ForEach(backup.absentDriveTexts, id: \.self) { t in
+                Label { Text(t).font(.callout) } icon: {
+                    Image(systemName: "externaldrive").foregroundStyle(.secondary).font(.caption)
+                }
+                .labelStyle(TightLabel())
+                .foregroundStyle(.secondary)
             }
             if let note = backup.destinationNote {
                 Label { Text(note).font(.callout) } icon: {

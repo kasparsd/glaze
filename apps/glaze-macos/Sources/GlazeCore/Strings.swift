@@ -9,6 +9,9 @@ public enum Strings {
     public static let backblazeStillProtects = "Backblaze app still protects this Mac"
     public static let serviceCommand = "bzclient service install"
 
+    /// Time zone for dates in the restore window; pinned in snapshots like the locale.
+    public static var displayTimeZone: TimeZone = .current
+
     /// Locale for numbers; the user's own, except in snapshots, which pin it so images are reproducible.
     public static var displayLocale: Locale = .current
 
@@ -37,6 +40,7 @@ public enum Strings {
     public static let newRecoveryKeyTitle = "Create a new recovery key?"
     public static let newRecoveryKeyDetail = "Your current recovery key will stop working as soon as the new one is created. The new key is shown once, so have somewhere ready to save it."
     public static let newRecoveryKeyDetailFirst = "This backup has no recovery key yet. The new key is shown once, so have somewhere ready to save it."
+    public static let catalogRepublishPending = "The new key works, but Glaze couldn't update your backup's catalog yet. It will try again on the next backup."
     public static let updateGlazeNote = "This Mac's backup engine is newer than Glaze. Update Glaze to see everything."
     public static let backupFinishedAction = "Backup finished"
     public static let uploadFinishedAction = "Upload finished"
@@ -119,6 +123,42 @@ public enum Strings {
         return "Backed up \(relativeTime(from: date, now: now))"
     }
 
+    /// The calm line for an unplugged drive.
+    public static func driveNotConnected(_ name: String) -> String {
+        "\(name) not connected \u{2014} will back up when plugged in"
+    }
+
+    /// "Dec 3, 2026 at 2:02 PM".
+    public static func dateTime(_ date: Date, locale: Locale = Strings.displayLocale, timeZone: TimeZone = Strings.displayTimeZone) -> String {
+        let f = DateFormatter()
+        f.locale = locale; f.timeZone = timeZone
+        f.dateStyle = .medium; f.timeStyle = .short
+        return f.string(from: date)
+    }
+
+    /// "Dec 3, 2026".
+    public static func dateOnly(_ date: Date, locale: Locale = Strings.displayLocale, timeZone: TimeZone = Strings.displayTimeZone) -> String {
+        let f = DateFormatter()
+        f.locale = locale; f.timeZone = timeZone
+        f.dateStyle = .medium; f.timeStyle = .none
+        return f.string(from: date)
+    }
+
+    /// "1.2 MB", "84 KB", "100 bytes": decimal units like Finder, numbers in the display locale.
+    public static func fileSize(_ bytes: Int64, locale: Locale = Strings.displayLocale) -> String {
+        if bytes < 1000 { return plural(Int(bytes), "byte", "bytes", locale: locale) }
+        let units = ["KB", "MB", "GB", "TB"]
+        var value = Double(bytes) / 1000
+        var unit = 0
+        while value >= 1000, unit < units.count - 1 { value /= 1000; unit += 1 }
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = locale
+        f.maximumFractionDigits = unit == 0 ? 0 : 1
+        f.minimumFractionDigits = 0
+        return "\(f.string(from: NSNumber(value: value)) ?? String(Int(value))) \(units[unit])"
+    }
+
     public static func filesLeft(_ n: Int) -> String { plural(n, "file", "files") + " left" }
 
     /// "~/Documents" style for display; the home folder shows as "Home folder".
@@ -196,6 +236,15 @@ public extension BackupStatus {
 
     /// "45 files waiting" or nil.
     var pendingText: String? { pending > 0 ? Strings.plural(pending, "file", "files") + " waiting" : nil }
+
+    /// Unplugged drives that are still within the engine's grace period, as calm info lines. A drive
+    /// that has been gone too long is a `drives` problem instead and isn't repeated here.
+    var absentDriveTexts: [String] {
+        let overdue = health.filter { $0.condition == "drives" }.compactMap(\.detail).joined(separator: " ")
+        return absentSources.map(\.displayName)
+            .filter { !overdue.contains($0) }
+            .map(Strings.driveNotConnected)
+    }
 
     var problemTexts: [String] { problems.map(\.text) }
     func problemTexts(daemonWorking: Bool) -> [String] { activeProblems(daemonWorking: daemonWorking).map(\.text) }

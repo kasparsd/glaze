@@ -22,12 +22,23 @@ export type RecoveryState = 'ready' | 'not_set_up' | 'unsupported' | 'unregister
 /** The conditions `status --check` can report (packages/bzengine HEALTH_CONDITIONS). Empty list = healthy. */
 export type HealthCondition =
   | 'unregistered' | 'recovery' | 'catalog' | 'unverified' | 'stale' | 'pending' | 'rejected' | 'unreadable' | 'drives'
-  /** Not emitted by the engine yet; the app already classifies them. */
-  | 'moved' | 'full_disk_access';
+  | 'moved' | 'full_disk_access' | 'drive_absent';
+
+/** The engine's own verdict on an entry. Older engines don't send it: the app then classifies by name. */
+export type HealthKind = 'problem' | 'progress' | 'info';
 
 export interface HealthItem {
   condition: HealthCondition | (string & {});
   detail?: string | null;
+  kind?: HealthKind | (string & {});
+}
+
+/** A recorded folder that isn't there now (an unplugged drive). */
+export interface AbsentSource {
+  path: string;
+  /** A friendly volume name; can be the path itself. */
+  label: string | null;
+  since: number | null;
 }
 
 export interface DaemonInfo {
@@ -52,6 +63,9 @@ export interface BackupStatus {
   rejected: number;
   /** Epoch seconds of the last completed upload, or null. */
   last_backup_at: number | null;
+  /** Epoch seconds of the last pass that finished with nothing left to do; absent from older engines. */
+  last_complete_pass_at?: number | null;
+  absent_sources?: AbsentSource[];
   health: HealthItem[];
 }
 
@@ -90,25 +104,29 @@ export type FutureKind = 'seeding' | 'offline';
 /** Everything a surface can show. */
 export type Health = OverallKind | FutureKind;
 
-/** Mirrors HealthProblem.kind in Models.swift: every HEALTH_CONDITIONS entry is classified. */
+/** Mirrors HealthProblem.kind in Models.swift. The engine's `kind` wins when it sends one; unknown conditions are problems. */
 type ConditionKind = 'progress' | 'informational' | 'not-set-up' | 'problem';
 function conditionKind(h: HealthItem): ConditionKind {
+  if (h.condition === 'unregistered') return 'not-set-up';
+  switch (h.kind) {
+    case 'problem': return 'problem';
+    case 'progress': return 'progress';
+    case 'info': return 'informational';
+  }
   switch (h.condition) {
     case 'pending': return 'progress';
-    case 'unverified': return 'informational';
-    // The engine reports `catalog` only when publication is overdue.
-    case 'unregistered': return 'not-set-up';
-    default: return 'problem'; // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, unknown
+    case 'unverified': case 'drive_absent': return 'informational';
+    default: return 'problem'; // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, catalog, unknown
   }
 }
 const isProblem = (h: HealthItem) => conditionKind(h) === 'problem';
 const isMoved = (h: HealthItem) => h.condition === 'moved';
 const isNoCompletedBackup = (h: HealthItem) =>
   h.condition === 'stale' && (h.detail ?? '').toLowerCase().includes('no completed backup recorded');
-/** The dedicated condition, or (until the engine emits it) an `unreadable` whose detail says EPERM. */
+/** The engine's `full_disk_access`; the EPERM guess applies only to an older engine's `unreadable` (no `kind`). */
 const isFullDiskAccess = (h: HealthItem) =>
   h.condition === 'full_disk_access'
-  || (h.condition === 'unreadable' && /operation not permitted|eperm/i.test(h.detail ?? ''));
+  || (h.condition === 'unreadable' && !h.kind && /operation not permitted|eperm/i.test(h.detail ?? ''));
 const leadingCount = (d?: string | null) => {
   const m = (d ?? '').trim().match(/^[\d,.]+/);
   return m ? Number(m[0].replace(/[^\d]/g, '')) : null;
@@ -125,12 +143,14 @@ const problemText = (h: HealthItem) => {
   return h.detail ? h.detail : h.condition.replaceAll('_', ' ');
 };
 const isRegistered = (b: BackupStatus) => b.registered && !b.health.some((h) => conditionKind(h) === 'not-set-up');
+/** When the Mac was last known to be fully backed up: the engine's last complete pass, else the last upload (older engines). */
+export const lastProtectedAt = (b: BackupStatus) => b.last_complete_pass_at ?? b.last_backup_at;
 /** “No completed backup recorded” is progress while files wait or a backup runs. */
 const problems = (b: BackupStatus, working = false) =>
-  b.health.filter((h) => isProblem(h) && !(isNoCompletedBackup(h) && (b.pending > 0 || working) && b.last_backup_at === null));
+  b.health.filter((h) => isProblem(h) && !(isNoCompletedBackup(h) && (b.pending > 0 || working) && lastProtectedAt(b) === null));
 const hasPermissionProblem = (b: BackupStatus) => b.health.some(isFullDiskAccess);
 const firstBackupInProgress = (b: BackupStatus, working: boolean) =>
-  b.last_backup_at === null && (b.pending > 0 || (working && b.health.some(isNoCompletedBackup)));
+  lastProtectedAt(b) === null && (b.pending > 0 || (working && b.health.some(isNoCompletedBackup)));
 
 export function deriveOverall(report: StatusReport | null, fetchError: string | null = null): Overall {
   if (fetchError) return { kind: 'needs-attention', reason: fetchError };
@@ -162,9 +182,9 @@ export function deriveOverall(report: StatusReport | null, fetchError: string | 
 
   const glaze = active.filter((b) => b.destination !== 'backblaze');
   const bb = active.filter((b) => b.destination === 'backblaze');
-  const latest = (l: BackupStatus[]) => Math.max(0, ...l.map((b) => b.last_backup_at ?? 0)) || null;
+  const latest = (l: BackupStatus[]) => Math.max(0, ...l.map((b) => lastProtectedAt(b) ?? 0)) || null;
   // A Glaze backup that never completed isn't "backed up", whatever sits beside it.
-  if (glaze.some((b) => b.last_backup_at === null)) return { kind: 'first-backup', filesLeft: pending };
+  if (glaze.some((b) => lastProtectedAt(b) === null)) return { kind: 'first-backup', filesLeft: pending };
   // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
   if (!bb.length) return { kind: 'backed-up', lastBackupAt: latest(glaze) };
   if (!glaze.length) return { kind: 'uploaded-to-backblaze', lastUploadAt: latest(bb) };
@@ -186,6 +206,8 @@ export const newRecoveryKeyDetail =
 export const newRecoveryKeyExplanation =
   'Your previous recovery key no longer works. Keep this one somewhere safe, like a password manager.';
 export const menuBarHint = 'Find Glaze in the menu bar, at the top right of your screen.';
+export const catalogRepublishPending =
+  'The new key works, but Glaze couldn’t update your backup’s catalog yet. It will try again on the next backup.';
 export const updateGlazeNote = 'This Mac’s backup engine is newer than Glaze. Update Glaze to see everything.';
 
 export function count(n: number): string {
@@ -301,13 +323,27 @@ export const tones: Record<Health, Tone> = {
 
 /** A backup row in the menu: "Backed up 5 minutes ago · 45 files waiting" (Uploaded … for Backblaze). */
 export function backupDetailLine(b: BackupStatus, nowMs: number): string {
-  const base = lastBackup(b.last_backup_at, nowMs);
+  const base = lastBackup(lastProtectedAt(b), nowMs);
   return [b.destination === 'backblaze' ? base.replace('Backed up', 'Uploaded') : base, pendingText(b.pending)]
     .filter(Boolean)
     .join(' · ');
 }
 
 export const backupProblems = (b: BackupStatus, working = false) => problems(b, working).map(problemText);
+
+/** The calm line for an unplugged drive. */
+export const driveNotConnected = (name: string) => `${name} not connected — will back up when plugged in`;
+
+const absentName = (a: AbsentSource) => {
+  if (a.label && !a.label.startsWith('/')) return a.label;
+  return a.path.split('/').filter(Boolean).pop() ?? a.path;
+};
+
+/** Unplugged drives within the grace period, as calm info lines. One that's been gone too long is a `drives` problem and isn't repeated. */
+export const absentDriveTexts = (b: BackupStatus) => {
+  const overdue = b.health.filter((h) => h.condition === 'drives').map((h) => h.detail ?? '').join(' ');
+  return (b.absent_sources ?? []).map(absentName).filter((n) => !overdue.includes(n)).map(driveNotConnected);
+};
 
 /** What Back Up Now says when it finishes: never “Backup” for a Backblaze upload. */
 export const backUpNowFinished = (anyBackblaze: boolean) => (anyBackblaze ? 'Upload finished' : 'Backup finished');
@@ -374,7 +410,7 @@ export function looksLikeEmail(text: string): boolean {
 // renders the same sentences as snapshots/<name>.png.
 
 export type ContractFixture = 'backed-up' | 'backing-up' | 'paused' | 'needs-attention' | 'full-disk-access'
-  | 'daemon-stopped' | 'not-set-up' | 'backblaze' | 'finish-setup' | 'mixed' | 'first-backup' | 'moved';
+  | 'daemon-stopped' | 'not-set-up' | 'backblaze' | 'finish-setup' | 'mixed' | 'first-backup' | 'moved' | 'drive-absent';
 
 const HOME = ['/Users/me'];
 const SERVER = 'https://backup.example.com';
@@ -399,28 +435,28 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
     case 'backing-up':
       return wrap({ state: 'uploading' }, [backup({
         uploaded: 120_300, pending: 45, last_backup_at: ago(3 * 3600),
-        health: [{ condition: 'pending', detail: '45 files waiting' }],
+        health: [{ condition: 'pending', detail: '45 files waiting', kind: 'progress' }],
       })]);
     case 'paused':
       return wrap({ state: 'paused', paused: true }, [backup({
         uploaded: 120_258, pending: 87, last_backup_at: ago(3 * 3600 + 720),
-        health: [{ condition: 'pending', detail: '87 files waiting' }],
+        health: [{ condition: 'pending', detail: '87 files waiting', kind: 'progress' }],
       })]);
     case 'needs-attention':
       return wrap({}, [backup({
         uploaded: 120_300, pending: 45, rejected: 3, last_backup_at: ago(2 * 86_400 + 600),
         health: [
-          { condition: 'stale', detail: 'last backup 2d0h ago >24h' },
-          { condition: 'rejected', detail: '3 file(s) rejected' },
-          { condition: 'pending', detail: '45 files waiting' },
+          { condition: 'stale', detail: 'last backup 2d0h ago >24h', kind: 'problem' },
+          { condition: 'rejected', detail: '3 file(s) rejected', kind: 'problem' },
+          { condition: 'pending', detail: '45 files waiting', kind: 'progress' },
         ],
       })]);
     case 'full-disk-access':
       return wrap({}, [backup({
         uploaded: 90_000, pending: 30_345, last_backup_at: ago(3600),
         health: [
-          { condition: 'unreadable', detail: '1,204 files can\'t be read (Operation not permitted)' },
-          { condition: 'pending', detail: '30,345 files waiting' },
+          { condition: 'full_disk_access', detail: 'macOS is blocking access to Mail and Photos', kind: 'problem' },
+          { condition: 'pending', detail: '30,345 files waiting', kind: 'progress' },
         ],
       })]);
     case 'daemon-stopped':
@@ -434,20 +470,26 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
         backup({ last_backup_at: ago(300) }),
         backup({
           name: 'Backblaze', destination: 'backblaze', recovery: 'unsupported', server: null, files: 98_000, uploaded: 98_000,
-          last_backup_at: ago(1500), health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified' }],
+          last_backup_at: ago(1500), health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified', kind: 'info' }],
         }),
       ]);
     case 'first-backup':
       return wrap({ state: 'uploading' }, [backup({
         uploaded: 75_000, pending: 45_345, last_backup_at: null,
-        health: [{ condition: 'stale', detail: 'no completed backup recorded' }, { condition: 'pending', detail: '45,345 files waiting' }],
+        health: [{ condition: 'pending', detail: 'first backup in progress: 45,345 files waiting', kind: 'progress' }],
       })]);
     case 'moved':
-      return wrap({}, [backup({ last_backup_at: ago(9 * 86_400), health: [{ condition: 'moved', detail: 'registered by host ABC123' }] })]);
+      return wrap({}, [backup({ last_backup_at: ago(9 * 86_400), health: [{ condition: 'moved', detail: 'this backup belongs to another Mac', kind: 'problem' }] })]);
+    case 'drive-absent':
+      return wrap({}, [backup({
+        sources: [...HOME, '/Volumes/Photos SSD'], last_backup_at: ago(86_400), last_complete_pass_at: ago(600),
+        absent_sources: [{ path: '/Volumes/Photos SSD', label: 'Photos SSD', since: ago(3 * 86_400) }],
+        health: [{ condition: 'drive_absent', detail: 'Photos SSD not connected for 3d0h', kind: 'info' }],
+      })]);
     case 'backblaze':
       return wrap({}, [backup({
         destination: 'backblaze', recovery: 'unsupported', server: null, files: 98_000, uploaded: 98_000, last_backup_at: ago(1500),
-        health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified' }],
+        health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified', kind: 'info' }],
       })]);
   }
 }

@@ -28,11 +28,12 @@ public struct MenuActions {
                                          openLogs: {}, openPrivacySettings: {}, openSetup: {}, quit: {})
 
     @MainActor
-    public static func live(store: StatusStore, openSetup: @escaping () -> Void = {}) -> MenuActions {
+    public static func live(store: StatusStore, openSetup: @escaping () -> Void = {},
+                            openRestore: @escaping () -> Void = {}) -> MenuActions {
         MenuActions(
             backUpNow: { Task { await store.backUpNow() } },
             togglePause: { Task { await store.togglePause() } },
-            restoreFile: { RestoreFlow.run(store: store) },
+            restoreFile: openRestore,
             openLogs: { openLogs(dataDirectory: store.dataDirectory) },
             openPrivacySettings: { NSWorkspace.shared.open(Strings.privacySettingsURL) },
             openSetup: openSetup,
@@ -63,90 +64,7 @@ public struct MenuActions {
     }
 }
 
-// MARK: - Restore
-
-/// A file the user wants back. `backup` is nil when the picker can't say which backup it lives in
-/// (the open panel picks a path on disk); a browser of backed-up files will fill it in.
-public struct RestoreItem: Equatable {
-    public var path: String
-    public var backup: String?
-    public init(path: String, backup: String? = nil) { self.path = path; self.backup = backup }
-}
-
-/// Where the file to restore comes from. Today: an open panel over the live file system.
-/// Later: a browser of backed-up files (including deleted ones and older versions), backed by
-/// `bzclient ls --backup N --json`, returning the backup it listed. Only this protocol changes.
-public protocol RestoreFilePicking {
-    @MainActor func pickFile(backups: [BackupStatus]) -> RestoreItem?
-}
-
-public struct OpenPanelRestorePicker: RestoreFilePicking {
-    public init() {}
-    @MainActor public func pickFile(backups: [BackupStatus]) -> RestoreItem? {
-        let open = NSOpenPanel()
-        open.title = "Restore a File"
-        open.message = "Choose the file you want to get back."
-        open.prompt = "Choose"
-        open.canChooseFiles = true
-        open.canChooseDirectories = false
-        open.allowsMultipleSelection = false
-        open.showsHiddenFiles = false
-        guard open.runModal() == .OK, let url = open.url else { return nil }
-        return RestoreItem(path: url.path)
-    }
-}
-
-public enum RestoreFlow {
-    /// Pick a file, work out which backup holds it (asking if that's unclear), pick a destination,
-    /// run `bzclient --backup <name> restore <path> --to <dest>`, and show bzclient's own error text if it fails.
-    @MainActor
-    public static func run(store: StatusStore, picker: RestoreFilePicking = OpenPanelRestorePicker()) {
-        NSApp.activate(ignoringOtherApps: true)
-        let backups = store.registeredBackups
-        guard !store.glazeBackups.isEmpty else {
-            alert("Restore isn't available yet",
-                  backups.isEmpty ? "There is no backup to restore from."
-                                  : "Restoring from Backblaze uploads isn't verified yet. Use the Backblaze app to restore files.")
-            return
-        }
-        guard let item = picker.pickFile(backups: backups) else { return }
-
-        let backup: String
-        if let b = item.backup { backup = b } else {
-            switch RestorePlanner.plan(path: item.path, backups: backups) {
-            case .backup(let name): backup = name
-            case .ask(let names):
-                guard let name = BackupChooser.choose(
-                    names: names, title: "Which backup is it in?",
-                    message: "Glaze can't tell which backup holds “\((item.path as NSString).lastPathComponent)”.") else { return }
-                backup = name
-            case .unavailable: return
-            }
-        }
-
-        let save = NSSavePanel()
-        save.title = "Save Restored File"
-        save.message = "Where should the restored copy go?"
-        save.nameFieldStringValue = (item.path as NSString).lastPathComponent
-        save.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-        guard save.runModal() == .OK, let dest = save.url else { return }
-        Task {
-            let outcome = await store.restore(path: item.path, to: dest.path, backup: backup)
-            if let outcome, outcome.isError {
-                alert("Couldn't restore “\((item.path as NSString).lastPathComponent)”", outcome.text)
-            }
-        }
-    }
-
-    @MainActor static func alert(_ title: String, _ text: String) {
-        let a = NSAlert()
-        a.messageText = title
-        a.informativeText = text
-        a.alertStyle = .warning
-        a.addButton(withTitle: "OK")
-        a.runModal()
-    }
-}
+// MARK: - Backups
 
 /// "Which backup?" for the rare Mac with more than one.
 public enum BackupChooser {

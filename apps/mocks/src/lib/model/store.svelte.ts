@@ -10,7 +10,7 @@ import type {
 const { MIN, HOUR, DAY, GB, MB, ago, ahead } = fx;
 
 /**
- * Scenarios are the states a person actually lands in. The first twelve are
+ * Scenarios are the states a person actually lands in. The first thirteen are
  * the states the macOS app derives today (contract.ts, OverallState.swift);
  * every surface on every platform must answer "am I protected, and what should
  * I do?" in each of them. The last two are design-only (Future).
@@ -25,9 +25,10 @@ export const scenarios = {
   'not-set-up': { label: 'Not set up', future: false, blurb: 'No registered backup yet. “Set Up Glaze…” opens the setup window.' },
   backblaze: { label: 'Backblaze alongside', future: false, blurb: 'Destination backblaze: “Uploaded to Backblaze”, never “backed up”. The Backblaze app still protects this Mac.' },
   mixed: { label: 'Server + Backblaze', future: false, blurb: 'A Glaze server backup and a Backblaze upload side by side: “Backed up to your server · Uploaded to Backblaze”, with a blue (never green) badge.' },
-  'first-backup': { label: 'First backup', future: false, blurb: 'Nothing has completed yet: “First backup in progress” with the files left. “No completed backup recorded” is progress here, not a problem.' },
+  'first-backup': { label: 'First backup', future: false, blurb: 'Nothing has completed yet: “First backup in progress” with the files left. The engine reports it as pending progress; a legacy “no completed backup recorded” is progress too.' },
   'finish-setup': { label: 'Finish setup', future: false, blurb: 'Registered, but setup stopped before any folder was chosen. The primary action is “Finish setting up Glaze”, which opens setup at the folders step.' },
-  moved: { label: 'Moved to another Mac', future: false, blurb: 'The backup belongs to another Mac. “Take Over Backup…” runs bzclient takeover (the command and the condition are not in the engine yet).' },
+  moved: { label: 'Moved to another Mac', future: false, blurb: 'The backup belongs to another Mac. “Take Over Backup…” runs `bzclient --backup N takeover`.' },
+  'drive-absent': { label: 'Drive not connected', future: false, blurb: 'A recorded folder lives on an unplugged drive. A calm line, “Photos SSD not connected — will back up when plugged in”: still green, no warning. After the grace period the engine reports `drives`, a problem.' },
   seeding: { label: 'First backup (ETA)', future: true, blurb: 'Future: the implemented first-backup state plus bytes, an ETA and a progress bar. The app shows only the files left.' },
   offline: { label: 'Offline', future: true, blurb: 'Future: no network. The app has no offline state yet; a failed status read shows “Needs attention”.' },
 } as const;
@@ -259,9 +260,9 @@ class MockStore {
     if (this.report.daemon.state === 'stopped') { const d = this.report.daemon; d.running = true; d.pid = 4242; d.state = 'idle'; }
   }
 
-  /** Restore a File…: two macOS panels, then `bzclient restore <path> --to <dest>`. */
+  /** Restore Files…: macOS opens the restore window (restore.svelte.ts); the other mocks have no browser yet. */
   restoreFile() {
-    this.message = { text: 'Restored to ~/Desktop/outline.md', isError: false };
+    this.message = { text: 'Opens the Restore Files window', isError: false };
   }
 
   /** Open Logs…: opens daemon.log in the default app. */

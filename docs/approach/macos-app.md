@@ -52,8 +52,10 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 - `unreadable` is for per-file errors only. The detail starts with the count, then the first path and its reason: "1204 files can't be read: first /Users/me/Library/Mail (Operation not permitted)" ("1 file can't be read: …" for one).
 - Limits: `status` takes `--max-age-hours` and `--max-drive-absence-days`, and also reads the limits the daemon runs with from `daemon.json` (`limits`), so the app sees the same verdict as the daemon. Per value the order is flag, then `daemon.json`, then env (`BZCLIENT_MAX_AGE_HOURS`, `BZCLIENT_MAX_DRIVE_ABSENCE_DAYS`), then the default.
 - Unknown fields must be ignored by readers. `v` bumps only on a breaking change. The app decodes `v`; if `v > 1` it shows a gentle "Update Glaze" note and keeps working with the fields it knows.
-- Conditions the app classifies today: `pending` (progress), `unverified` (info), `unregistered` (not set up), and everything else a problem, including unknown future ones. `moved` ("This backup belongs to another Mac", action Take Over Backup… = `bzclient --backup N takeover`) and `full_disk_access` are classified ahead of the engine emitting them. `stale` with "no completed backup recorded" is progress ("First backup in progress") while files are pending or a backup is running.
-- Full Disk Access is inferred only from `full_disk_access`, or (until it exists) an `unreadable` whose detail says "Operation not permitted"/EPERM. Other `unreadable` errors show as "N files couldn't be read".
+- How the app reads `health`: each entry's `kind` decides (`problem` is a problem, `progress` is progress, `info` is a calm note). Without `kind` (an older engine) it classifies by name: `pending` progress, `unverified` and `drive_absent` info, `unregistered` not set up, everything else a problem, including conditions it has never heard of (a new problem is never hidden). `unregistered` always means "not set up". `moved` is its own state ("This backup belongs to another Mac", action Take Over Backup… = `bzclient --backup N takeover`). A legacy `stale` with "no completed backup recorded" is progress ("First backup in progress") while files are pending or a backup is running.
+- Full Disk Access comes from `full_disk_access`. An older engine (an `unreadable` entry with no `kind`) whose detail says "Operation not permitted"/EPERM is still read as Full Disk Access; an engine that sends `kind` is trusted, so its other `unreadable` entries show as "N files couldn't be read".
+- "Backed up X ago" follows `last_complete_pass_at` when present and non-null, else `last_backup_at`. A backup with neither is a first backup.
+- `absent_sources` (and `drive_absent`) show as a calm line under the backup, "Photos SSD not connected — will back up when plugged in", without changing the green state. `drives` (gone past the grace period) is a problem and its entry's own text is shown; the same drive isn't repeated as a calm line.
 
 **Daemon state file** `D/daemon.json`: the daemon's half of the above (`pid`, `state`,
 `paused`, `started_at`, `last_error`, `updated_at`), rewritten atomically on change. Added fields:
@@ -74,10 +76,10 @@ daemon re-opens its own file instead.
 | `bzclient pause` / `bzclient resume` | create/remove `D/paused`; the daemon finishes the batch in flight and then idles |
 | `bzclient backup --all` | run a pass now (the daemon serializes it via the per-backup lock) |
 | `bzclient --backup <name> ls [--under <path>] --json` | list what can be restored (below) |
-| `bzclient --backup <name> restore <path> --to <dest>` | restore one file. The app names the backup: the one whose `sources` contain the path (longest canonical-prefix match; asks if none or tied). `--version <uploaded_at>` (epoch seconds from `ls`; a number below 10^9 is an index, newest first: 0 is the latest, 1 the one before) restores an older version. Without `--backup`, bzclient picks the only backup, or the one whose index holds the path, and otherwise errors naming the choices. Read-only commands (`restore`, `ls`, `status`) never create a backup: a typo is "no such backup" |
+| `bzclient --backup <name> restore <path> --to <dest>` | restore one file; `--to` must not exist yet, so the app picks a free name. The app always passes `--backup`: the Restore Files window knows which backup it listed. `--version <uploaded_at>` (epoch seconds from `ls`; a number below 10^9 is an index, newest first: 0 is the latest, 1 the one before) restores an older version. Without `--backup`, bzclient picks the only backup, or the one whose index holds the path, and otherwise errors naming the choices. Read-only commands (`restore`, `ls`, `status`) never create a backup: a typo is "no such backup" |
 | `bzclient --backup <name> recovery setup [--json]` | New Recovery Key…: the key is printed the moment the server holds it. With `--json` one line: `{"v":1,"recovery_key":"…","retired_keys":n,"catalog_published":bool,"warning":null\|"…"}`. `catalog_published: false` plus a `warning` means the key is valid but the catalog republish is pending (the next pass retries it). It rotates the data key and the catalog key; the old recovery key stops working |
 | `bzclient --backup <name> sources set <paths…>` | replaces the recorded sources without scanning or uploading; the recorded excludes are kept. A path that is not there is still recorded (an unplugged drive). A running daemon restarts that backup's watch |
-| `bzclient --backup <name> backup --dry-run <folders…>` | records the folders without uploading. Without `--exclude` it now keeps the recorded excludes (it used to reset them); with `--exclude` it replaces them |
+| `bzclient --backup <name> backup --dry-run <folders…>` | records the folders after a stat-only scan, without uploading. Without `--exclude` it now keeps the recorded excludes (it used to reset them); with `--exclude` it replaces them. The app no longer uses it (it uses `sources set`) |
 | `bzclient --backup <name> takeover` | Take Over Backup…: for a backup copied from another Mac. Re-reads the catalog, raises the next fileId by a safety gap (1,000,000) so ids never collide with the other Mac's, and records this Mac's id. Works offline for a backup without recovery |
 | `bzclient service install` / `uninstall` | LaunchAgent `~/Library/LaunchAgents/net.glaze.bzclient.plist` running `bzclient daemon` |
 
@@ -105,11 +107,11 @@ and human text goes to stderr only.
   written to disk by the app.
 - `recovery` is `ready`, `failed` (with `recovery_error`) or `unsupported` (Backblaze).
 
-**Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: destination, email, challenges, **recovery key**, folders, finishing, done. The app then runs `bzclient --backup <name> backup --dry-run <folders…>` to record the folders without uploading, and `bzclient service install` (from the bundled binary) to start the daemon.
+**Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: destination, email, challenges, **recovery key**, folders, finishing, done. The app then runs `bzclient --backup <name> sources set <folders…>` to record the folders (no scan, no upload, excludes kept), and `bzclient service install` (from the bundled binary) to start the daemon.
 
 - The key is held in memory only (never written to disk or logged by the app; "Save as Text…" writes only where the user chooses). "I've saved my recovery key" is required to continue.
 - Closing the window before confirming asks "Your recovery key hasn't been saved yet": Show Key Again, or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu shows "Show Recovery Key…" until it is confirmed.
-- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The window also opens for Choose Folders… (no service restart if the daemon runs) and New Recovery Key… (warns first).
+- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The window also opens for Choose Folders… (`sources set`; no service restart if the daemon runs, which restarts that backup's watch itself) and New Recovery Key… (warns first, then runs `recovery setup --json`; the engine's `warning`, for example a pending catalog republish, is shown under the key, and the key is held with that warning if the window is closed).
 - The setup window sizes to each step's content; the final screen summarises folders, server, "Recovery key saved ✓" and where to find Glaze in the menu bar.
 
 Paths: the CLI records sources and indexes files under their **canonical** path
@@ -118,6 +120,19 @@ Paths: the CLI records sources and indexes files under their **canonical** path
 falls back to the absolute path when the file no longer exists.
 
 **`ls --json`** (added): one object, `{"v":1,"backup":"photos","files":[{"path":"/…","size":123,"mtime":1765000000,"uploaded_at":1765203600,"exists_locally":false,"state":"uploaded","versions":[{"uploaded_at":1765203600,"size":123}]}]}`. It lists every restorable file, including ones deleted from the Mac (`exists_locally: false`), `versions` newest first. `--under <path>` (spelled `--prefix` in the request; `--prefix` is already the global backup alias, so the flag is `--under`, also `--path-prefix`) keeps only paths under that directory or the single file.
+
+## Restore Files
+
+"Restore Files…" in the menu opens a window (`Window("Restore Files", id: "restore")`, native list, detail pane and toolbar; the toolbar is the system's glass on macOS 26). It runs `bzclient --backup <name> ls --under <dir> --json` and nothing else for browsing: the app keeps no catalog.
+
+- **Browse by folder.** A backup's `sources` are the top. One folder opens straight away; several show a list of them first. Opening a folder asks `ls --under <folder>` once, and everything below it is answered from that listing (the engine lists recursively), so navigating deeper doesn't re-run `ls`. Paths are compared canonically (`realpath(3)`, like the engine: `/var` and `/private/var` agree).
+- **Search** by file name looks through the current folder and the folders inside it (at the top, every backed-up folder is loaded first).
+- **Deleted files** (`exists_locally: false`) are greyed with a "Deleted" tag. A file with `state` other than `uploaded` and no versions says "Not backed up yet" and can't be restored.
+- **Versions.** Choosing a file lists `versions` newest first; the latest is chosen by default. Restoring the latest passes no `--version`; an older one passes `--version <uploaded_at>`.
+- **Destination.** `~/Downloads/Restored from Glaze` by default, Change… picks another folder. The app never overwrites: `restore --to` takes a path that doesn't exist, so a taken name becomes "name 2.ext", and an older version is named by its date ("name (2026-12-03 14.02).ext"). The folder is created if needed.
+- **Several backups.** A backup picker joins the toolbar when more than one Glaze backup can restore. Backblaze backups are not offered (restore there is unverified).
+- Errors are bzclient's own stderr text, shown in the window.
+- Folders restore one file at a time: `restore` takes one file.
 
 ## Honesty rule for mixed setups
 

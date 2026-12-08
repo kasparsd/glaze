@@ -55,9 +55,17 @@ public struct DaemonInfo: Codable, Equatable {
 public struct HealthProblem: Codable, Equatable {
     public var condition: String
     public var detail: String?
+    /// The engine's own verdict: `problem` | `progress` | `info`. Nil from older engines, where
+    /// `kind` falls back to the app's table of conditions.
+    public var reportedKind: String?
 
-    public init(condition: String, detail: String? = nil) {
-        self.condition = condition; self.detail = detail
+    public init(condition: String, detail: String? = nil, reportedKind: String? = nil) {
+        self.condition = condition; self.detail = detail; self.reportedKind = reportedKind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case condition, detail
+        case reportedKind = "kind"
     }
 
     public enum Kind: Equatable {
@@ -71,15 +79,21 @@ public struct HealthProblem: Codable, Equatable {
         case problem
     }
 
-    /// Every condition in bzengine's HEALTH_CONDITIONS (plus `moved` and `full_disk_access`,
-    /// which the engine will start to emit), classified; unknown future ones are problems.
+    /// What to do with this entry. `unregistered` always means "not set up". Otherwise the engine's
+    /// `kind` wins when it sends one; for an older engine, a table of the conditions in bzengine's
+    /// HEALTH_CONDITIONS. Anything unknown is a problem: a new condition is never hidden.
     public var kind: Kind {
+        if condition == "unregistered" { return .notSetUp }
+        switch reportedKind {
+        case "problem"?: return .problem
+        case "progress"?: return .progress
+        case "info"?: return .informational
+        default: break // missing, or a kind from the future: classify by name
+        }
         switch condition {
         case "pending": return .progress
-        case "unverified": return .informational
-        // The engine reports `catalog` only when publication is overdue.
-        case "unregistered": return .notSetUp
-        // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, and anything unknown.
+        case "unverified", "drive_absent": return .informational
+        // stale, rejected, unreadable, moved, full_disk_access, drives, recovery, catalog, and anything unknown.
         default: return .problem
         }
     }
@@ -94,11 +108,12 @@ public struct HealthProblem: Codable, Equatable {
         condition == "stale" && (detail ?? "").lowercased().contains("no completed backup recorded")
     }
 
-    /// Files macOS refuses to let Glaze read: the dedicated condition, or (until the engine emits
-    /// it) an `unreadable` whose detail says EPERM. Other unreadable errors are just unreadable files.
+    /// Files macOS refuses to let Glaze read: the engine's `full_disk_access` condition. An engine
+    /// that sends `kind` also sends that condition, so the EPERM guess below applies only to an older
+    /// engine's `unreadable` (no `kind`). Other unreadable errors are just unreadable files.
     public var isFullDiskAccess: Bool {
         if condition == "full_disk_access" { return true }
-        guard condition == "unreadable" else { return false }
+        guard condition == "unreadable", reportedKind == nil else { return false }
         let d = (detail ?? "").lowercased()
         return d.contains("operation not permitted") || d.contains("eperm")
     }
@@ -124,6 +139,25 @@ public struct HealthProblem: Codable, Equatable {
     }
 }
 
+/// A recorded folder that isn't there now, usually a drive that's unplugged.
+public struct AbsentSource: Codable, Equatable {
+    public var path: String
+    /// A friendly volume name ("Photos SSD"); can be the path when the engine has nothing better.
+    public var label: String?
+    public var since: Double?
+
+    public init(path: String, label: String? = nil, since: Double? = nil) {
+        self.path = path; self.label = label; self.since = since
+    }
+
+    /// What to call it: the label, else the last part of the path.
+    public var displayName: String {
+        if let l = label, !l.isEmpty, !l.hasPrefix("/") { return l }
+        let last = (path as NSString).lastPathComponent
+        return last.isEmpty ? path : last
+    }
+}
+
 public struct BackupStatus: Codable, Equatable, Identifiable {
     public var name: String
     public var registered: Bool?
@@ -138,6 +172,11 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
     public var pending: Int
     public var rejected: Int
     public var lastBackupAt: Double?
+    /// Epoch seconds of the last pass that finished with nothing left to do; nil until the first one,
+    /// and absent from older engines.
+    public var lastCompletePassAt: Double?
+    /// Recorded folders that aren't there right now (an unplugged drive).
+    public var absentSources: [AbsentSource]
     public var health: [HealthProblem]
 
     public var id: String { name }
@@ -145,11 +184,13 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
     public init(name: String, registered: Bool? = true, server: String? = nil,
                 destination: String? = "glaze", recovery: String? = "ready",
                 sources: [String] = [], files: Int = 0, uploaded: Int = 0, pending: Int = 0,
-                rejected: Int = 0, lastBackupAt: Double? = nil, health: [HealthProblem] = []) {
+                rejected: Int = 0, lastBackupAt: Double? = nil, lastCompletePassAt: Double? = nil,
+                absentSources: [AbsentSource] = [], health: [HealthProblem] = []) {
         self.name = name; self.registered = registered; self.server = server
         self.destination = destination; self.recovery = recovery; self.sources = sources
         self.files = files; self.uploaded = uploaded; self.pending = pending
-        self.rejected = rejected; self.lastBackupAt = lastBackupAt; self.health = health
+        self.rejected = rejected; self.lastBackupAt = lastBackupAt
+        self.lastCompletePassAt = lastCompletePassAt; self.absentSources = absentSources; self.health = health
     }
 
     public init(from decoder: Decoder) throws {
@@ -165,12 +206,17 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
         pending = try c.decodeIfPresent(Int.self, forKey: .pending) ?? 0
         rejected = try c.decodeIfPresent(Int.self, forKey: .rejected) ?? 0
         lastBackupAt = try c.decodeIfPresent(Double.self, forKey: .lastBackupAt)
+        lastCompletePassAt = try c.decodeIfPresent(Double.self, forKey: .lastCompletePassAt)
+        absentSources = try c.decodeIfPresent([AbsentSource].self, forKey: .absentSources) ?? []
         health = try c.decodeIfPresent([HealthProblem].self, forKey: .health) ?? []
     }
 
     public var isRegistered: Bool { registered != false && !health.contains { $0.kind == .notSetUp } }
     public var isBackblaze: Bool { destination == "backblaze" }
-    public var lastBackupDate: Date? { lastBackupAt.map { Date(timeIntervalSince1970: $0) } }
+    /// When the Mac was last known to be fully backed up: the engine's last complete pass when it
+    /// reports one, else the last upload (older engines).
+    public var lastProtectedAt: Double? { lastCompletePassAt ?? lastBackupAt }
+    public var lastBackupDate: Date? { lastProtectedAt.map { Date(timeIntervalSince1970: $0) } }
     /// Registered but never told which folders to back up (setup was interrupted).
     public var hasNoSources: Bool { sources.isEmpty }
     /// Files Glaze can't read: macOS needs Full Disk Access granted.
@@ -180,13 +226,13 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
     /// "No completed backup recorded" is progress, not a fault, while files are waiting or a
     /// backup is running (the engine will stop emitting it; this keeps working either way).
     public func isFirstBackupInProgress(daemonWorking: Bool) -> Bool {
-        lastBackupAt == nil && (pending > 0 || daemonWorking) && health.contains(where: \.isNoCompletedBackup)
+        lastProtectedAt == nil && (pending > 0 || daemonWorking) && health.contains(where: \.isNoCompletedBackup)
     }
 
     /// Problems to show. `daemonWorking`: whether the daemon is scanning or uploading right now.
     public func activeProblems(daemonWorking: Bool) -> [HealthProblem] {
         let firstBackup = pending > 0 || daemonWorking
-        return health.filter { $0.isProblem && !($0.isNoCompletedBackup && firstBackup && lastBackupAt == nil) }
+        return health.filter { $0.isProblem && !($0.isNoCompletedBackup && firstBackup && lastProtectedAt == nil) }
     }
     public var problems: [HealthProblem] { activeProblems(daemonWorking: false) }
 }

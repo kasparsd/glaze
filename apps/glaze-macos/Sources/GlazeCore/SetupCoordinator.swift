@@ -43,6 +43,8 @@ public final class SetupCoordinator: ObservableObject {
     @Published public var answer = ""
     @Published public private(set) var folders: [String]
     @Published public private(set) var recoveryKey: String?
+    /// The engine's note about the key on screen (`recovery setup --json` `warning`).
+    @Published public private(set) var recoveryWarning: String?
     @Published public var recoveryConfirmed = false
     /// Shown on the current step; the user stays on that step.
     @Published public private(set) var errorMessage: String?
@@ -249,7 +251,7 @@ public final class SetupCoordinator: ObservableObject {
     @discardableResult
     public func continueFromRecoveryKey() -> Bool {
         guard recoveryConfirmed, recoveryKey != nil else { return false }
-        recoveryKey = nil // shown once; don't keep it around
+        recoveryKey = nil; recoveryWarning = nil // shown once; don't keep it around
         recoveryKeySaved = true
         onRecoveryKeyConfirmed()
         switch purpose {
@@ -277,9 +279,9 @@ public final class SetupCoordinator: ObservableObject {
         isBusy = true
         // Not cancelled by closing the window: once it runs, the new key is the only valid one.
         keyTask = Task { [self] in
-            let outcome: Result<String, SetupError>
+            let outcome: Result<NewRecoveryKey, SetupError>
             do {
-                let r = try await runner.run(["--backup", name, "recovery", "setup"])
+                let r = try await runner.run(["--backup", name, "recovery", "setup", "--json"])
                 if !r.succeeded { outcome = .failure(SetupError(r.failureMessage)) }
                 else if let key = RecoveryKeyParser.parse(r.stdout) { outcome = .success(key) }
                 else { outcome = .failure(SetupError("Glaze couldn't read the new recovery key from the engine's output. Run “bzclient --backup \(name) recovery setup” in Terminal to see it.")) }
@@ -288,10 +290,10 @@ public final class SetupCoordinator: ObservableObject {
             }
             isBusy = false
             switch outcome {
-            case .success(let key):
-                onRecoveryKeyHeld(PendingRecoveryKey(key: key, backup: name, origin: .rotation))
+            case .success(let new):
+                onRecoveryKeyHeld(PendingRecoveryKey(key: new.key, backup: name, origin: .rotation, warning: new.warning))
                 if purpose == .recoveryKey(backup: name) {
-                    recoveryKey = key; recoveryConfirmed = false; step = .recoveryKey
+                    recoveryKey = new.key; recoveryWarning = new.warning; recoveryConfirmed = false; step = .recoveryKey
                 }
             case .failure(let e):
                 errorMessage = e.message
@@ -326,7 +328,7 @@ public final class SetupCoordinator: ObservableObject {
             adopt(b, name: pending.backup)
             purpose = (pending.origin == .setup && (b?.hasNoSources ?? true)) ? .finishSetup(backup: pending.backup)
                                                                               : .recoveryKey(backup: pending.backup)
-            recoveryKey = pending.key; recoveryConfirmed = false
+            recoveryKey = pending.key; recoveryWarning = pending.warning; recoveryConfirmed = false
             step = .recoveryKey
             return true
         }
@@ -358,15 +360,15 @@ public final class SetupCoordinator: ObservableObject {
         beginFinishing()
     }
 
-    /// `backup --dry-run <folders>` records the folders without uploading; then the daemon is installed.
+    /// `sources set <folders>` records the folders (keeping the excludes) without scanning or uploading;
+    /// then the daemon is installed. A running daemon notices the change by itself.
     func runFinish() async {
         errorMessage = nil
         guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
         let name = backupInUse ?? backupName
         do {
             finishStatus = "Looking through your folders…"
-            // Records the folders (replacing the old list) without uploading; a running daemon notices.
-            let dry = try await runner.run(["--backup", name, "backup", "--dry-run"] + folders)
+            let dry = try await runner.run(["--backup", name, "sources", "set"] + folders)
             guard dry.succeeded else { errorMessage = dry.failureMessage; return }
             if installsService {
                 finishStatus = "Starting background backups…"
@@ -393,7 +395,7 @@ public final class SetupCoordinator: ObservableObject {
         choice = .glazeServer
         serverURL = ""; email = ""
         folders = [NSHomeDirectory()]
-        registration = nil; recoveryKey = nil; recoveryConfirmed = false
+        registration = nil; recoveryKey = nil; recoveryWarning = nil; recoveryConfirmed = false
         recoveryKeySaved = false; savedFolders = []; installsService = true
         errorMessage = nil; finishStatus = ""; finishTask = nil
     }
@@ -404,11 +406,12 @@ public final class SetupCoordinator: ObservableObject {
                                serverURL: String = "", email: String = "", answer: String = "",
                                folders: [String] = ["/Users/me"], recoveryKey: String? = nil,
                                recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
-                               errorMessage: String? = nil, isBusy: Bool = false) -> SetupCoordinator {
+                               recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me")
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed
         c.recoveryKeySaved = recoveryKeySaved; c.savedFolders = step == .done ? folders : []
+        c.recoveryWarning = recoveryWarning
         c.errorMessage = errorMessage; c.isBusy = isBusy
         c.registration = SigninRegistration(
             server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),

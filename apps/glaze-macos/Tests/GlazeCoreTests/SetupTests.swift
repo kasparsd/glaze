@@ -159,7 +159,7 @@ final class SetupFlowTests: XCTestCase {
             read -r code; echo "stdin:$code" >> "$FAKE_LOG"
             echo '{"event":"registered","backup":"Test-Mac","server":"https://backup.example.com","hguid":"h","account_id":"a","destination":"glaze","recovery":"ready","recovery_key":"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567","future":{"x":1}}'
             ;;
-          *dry-run*)
+          *"sources set"*)
             if [ -n "$FAKE_FAIL" ]; then echo "disk problem" >&2; exit 1; fi
             ;;
         esac
@@ -247,9 +247,9 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertTrue(lines.contains("stdin:wrong"))
         XCTAssertTrue(lines.contains("stdin:secret"))
         XCTAssertTrue(lines.contains("stdin:123456"))
-        XCTAssertTrue(lines.contains("--backup Test-Mac backup --dry-run /tmp/h /tmp/My Docs"), "\(lines)")
+        XCTAssertTrue(lines.contains("--backup Test-Mac sources set /tmp/h /tmp/My Docs"), "\(lines)")
         XCTAssertTrue(lines.contains("service install"))
-        let dry = try XCTUnwrap(lines.firstIndex { $0.contains("dry-run") })
+        let dry = try XCTUnwrap(lines.firstIndex { $0.contains("sources set") })
         let svc = try XCTUnwrap(lines.firstIndex(of: "service install"))
         XCTAssertLessThan(dry, svc)
     }
@@ -432,7 +432,7 @@ final class SetupSafetyTests: XCTestCase {
         c.continueFromFolders()
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
-        XCTAssertEqual(try lines(), ["--backup Mac backup --dry-run \(NSHomeDirectory()) /tmp/Photos", "service install"])
+        XCTAssertEqual(try lines(), ["--backup Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
     }
 
     func testEditFoldersUsesTheExistingCommandAndLeavesTheRunningDaemonAlone() async throws {
@@ -446,19 +446,13 @@ final class SetupSafetyTests: XCTestCase {
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
         // The daemon notices recorded-source changes itself: no `service install`.
-        XCTAssertEqual(try lines(), ["--backup Mac backup --dry-run /b /c"])
+        XCTAssertEqual(try lines(), ["--backup Mac sources set /b /c"])
     }
 
-    func testNewRecoveryKeyWarnsThenRunsRecoverySetupAndHoldsTheKey() async throws {
-        let output = """
-        echo ''
-        echo 'recovery key (shown once — store it in your password manager or on paper):'
-        echo ''
-        echo '    ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567'
-        echo ''
-        echo 'data key rotated: new versions use the new key; 1 earlier key(s) kept for older versions'
-        """
-        let c = SetupCoordinator(runner: try runner(output), backupName: "x", homeFolder: "/h")
+    static let newKeyJSON = #"echo '{"v":1,"recovery_key":"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567","retired_keys":1,"catalog_published":true,"warning":null,"future":1}'"#
+
+    func testNewRecoveryKeyWarnsThenRunsRecoverySetupJsonAndHoldsTheKey() async throws {
+        let c = SetupCoordinator(runner: try runner(SetupSafetyTests.newKeyJSON), backupName: "x", homeFolder: "/h")
         var held: [PendingRecoveryKey] = []
         c.onRecoveryKeyHeld = { held.append($0) }
         c.resume(report: report(sources: ["/h"], running: true), request: .newRecoveryKey(backup: "Mac"), pending: nil)
@@ -468,15 +462,33 @@ final class SetupSafetyTests: XCTestCase {
         c.createNewRecoveryKey()
         XCTAssertTrue(c.isBusy)
         await c.keyTask?.value
-        XCTAssertEqual(try lines(), ["--backup Mac recovery setup"])
+        XCTAssertEqual(try lines(), ["--backup Mac recovery setup --json"])
         XCTAssertEqual(c.step, .recoveryKey)
         XCTAssertEqual(c.recoveryKey, "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
+        XCTAssertNil(c.recoveryWarning)
         XCTAssertEqual(held.first?.origin, .rotation)
         // same confirm flow, then done (not folders)
         XCTAssertFalse(c.continueFromRecoveryKey())
         c.recoveryConfirmed = true
         XCTAssertTrue(c.continueFromRecoveryKey())
         XCTAssertEqual(c.step, .done)
+    }
+
+    func testNewRecoveryKeySurfacesTheEnginesWarning() async throws {
+        let json = #"echo '{"v":1,"recovery_key":"AAAA-BBBB-CCCC-DDDD","retired_keys":0,"catalog_published":false,"warning":"The server could not be reached; the catalog will be republished on the next pass."}'"#
+        let c = SetupCoordinator(runner: try runner(json), backupName: "x", homeFolder: "/h")
+        var held: [PendingRecoveryKey] = []
+        c.onRecoveryKeyHeld = { held.append($0) }
+        c.resume(report: report(sources: ["/h"], running: true), request: .newRecoveryKey(backup: "Mac"), pending: nil)
+        c.createNewRecoveryKey()
+        await c.keyTask?.value
+        XCTAssertEqual(c.step, .recoveryKey, "the key is valid: show it")
+        XCTAssertEqual(c.recoveryWarning, "The server could not be reached; the catalog will be republished on the next pass.")
+        XCTAssertEqual(held.first?.warning, c.recoveryWarning, "the warning survives a closed window")
+        // reopened from the menu: same key, same warning
+        let again = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h")
+        again.resume(report: report(sources: ["/h"], running: true), request: nil, pending: held.first)
+        XCTAssertEqual(again.recoveryWarning, c.recoveryWarning)
     }
 
     func testNewRecoveryKeyFailureShowsBzclientsError() async throws {
@@ -499,13 +511,23 @@ final class SetupSafetyTests: XCTestCase {
         XCTAssertFalse(c.errorMessage?.contains("unexpected") == true)
     }
 
-    func testRecoveryKeyParserIsRobust() {
-        let real = "\nrecovery key (shown once — store it in your password manager or on paper):\n\n    ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567\n\nWith your sign-in, it restores this backup on a new machine (`bzclient recover`).\ndata key rotated: new versions use the new key; 1 earlier key(s) kept for older versions\n"
-        XCTAssertEqual(RecoveryKeyParser.parse(real), "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
-        XCTAssertEqual(RecoveryKeyParser.parse("key:\r\n\tabcd-efgh-ijkl-mnop\r\n"), "abcd-efgh-ijkl-mnop")
-        XCTAssertNil(RecoveryKeyParser.parse("2025-12-08\ndata key rotated: 1 earlier key(s)\n"))
+    func testRecoveryKeyJsonParser() {
+        let ok = RecoveryKeyParser.parse(#"{"v":1,"recovery_key":"ABCD-EFGH","retired_keys":2,"catalog_published":true,"warning":null}"# + "\n")
+        XCTAssertEqual(ok, NewRecoveryKey(key: "ABCD-EFGH", retiredKeys: 2, catalogPublished: true, warning: nil))
+        // a log line before it, extra fields, CRLF
+        let noisy = "note: something\r\n" + #"{"v":2,"recovery_key":"K-1","new_field":[1],"catalog_published":true}"# + "\r\n"
+        XCTAssertEqual(RecoveryKeyParser.parse(noisy)?.key, "K-1")
+        // a pending republish without words still warns
+        let pending = RecoveryKeyParser.parse(#"{"recovery_key":"K-2","catalog_published":false,"warning":null}"#)
+        XCTAssertEqual(pending?.catalogPublished, false)
+        XCTAssertEqual(pending?.warning, Strings.catalogRepublishPending)
+        // a blank warning is no warning
+        XCTAssertNil(RecoveryKeyParser.parse(#"{"recovery_key":"K-3","warning":"  "}"#)?.warning)
+        // not JSON, no key, empty: no key
+        XCTAssertNil(RecoveryKeyParser.parse("ABCD-EFGH-IJKL-MNOP"))
+        XCTAssertNil(RecoveryKeyParser.parse(#"{"recovery_key":""}"#))
+        XCTAssertNil(RecoveryKeyParser.parse(#"{"error":"nope"}"#))
         XCTAssertNil(RecoveryKeyParser.parse(""))
-        XCTAssertNil(RecoveryKeyParser.parse("error: not signed in"))
     }
 
     func testBackblazeDoneSummary() {
