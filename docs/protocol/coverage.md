@@ -22,7 +22,7 @@ client's wire · **RE** = reconstructed from static analysis / public RE, not ye
 | Identifiers (`hguid`, `fguid` 83-char, `cvt`) | **LIVE** | spec §1 |
 | `bz_many_files_2` batch framing | **LIVE** byte-exact | `bzmany2.ts` |
 | `bzff32x` chunk + **JAMCRC** trailer + `bzend` | **LIVE** byte-exact | `bzmany2.ts` |
-| Payload contract (only the trailing `0x71` is validated) | **LIVE** | spec §4 |
+| Payload contract (chunk must end with the `qbzend` marker; its `q`=`0x71`) | **LIVE** | spec §4 |
 | `bzcomb` / `.bzcf` catalog container | **CAPTURED**, decoded | capture-log §4/§6 |
 | `bzftp` restore-download framing (prelude/postlude) | **RE**, decoder shipped | `bzftp.ts` |
 
@@ -48,7 +48,7 @@ client's wire · **RE** = reconstructed from static analysis / public RE, not ye
 | `bz_comb_inventory` (catalog list) | **LIVE** |
 | `upload_bzcomb` / `upload_backup_state_extras` / `ul_backup_state_extras` | **CAPTURED** |
 | `upload_to_vault`, `upload_metadata_archive` | **RE** |
-| Independent client: own AES-128-CBC key → `flag+IV+ct+0x71` → pod `result="true"` | **LIVE** |
+| Independent client: own AES-128-CBC key → `flag+IV+ct` + `qbzend` → pod `result="true"` | **LIVE** |
 
 ## Restore (read)
 

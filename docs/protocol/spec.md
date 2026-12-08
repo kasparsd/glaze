@@ -40,8 +40,8 @@ before allocating, require `totalSize == bufferLength`, and reject trailing byte
 ```
 header  80  ASCII  "bzff32" <typeDigit> "_" <hguid:24> <fileId:16hex> <timestamp:14> <flags:18>
 payload  n  raw    §4
-bzend    5  ASCII  "bzend"
-trailer  4  raw    JAMCRC (little-endian) over header..bzend
+qbzend   6  ASCII  "qbzend"   (end marker; the leading 'q' = 0x71)
+trailer  4  raw    JAMCRC (little-endian) over header..qbzend
 ```
 
 - **typeDigit** — `0` for the batch's first (lead) entry, `1` for every other
@@ -59,17 +59,23 @@ Pipeline for a backed-up file: plaintext → compress → encrypt → `bzff` chu
 An **upload payload** is:
 
 ```
-flag(1) + IV(16) + AES-128-CBC ciphertext + terminator(1)
+flag(1) + IV(16) + AES-128-CBC ciphertext
 ```
 
-- **terminator** — the last payload byte MUST be `0x71`. This is the single
-  payload byte the pod validates on `upload_batch_of_files`; a chunk whose
-  payload does not end in `0x71` is rejected with `interrupted` (CONFIRMED).
+immediately followed by the chunk's `qbzend` end marker (§3).
+
+- **end marker** — the real client writes `qbzend`, not `bzend`; the `q` (`0x71`)
+  is the marker's first byte. The pod requires it: a chunk whose encrypted region
+  is **not** terminated by `q` before `bzend` is rejected with `interrupted`
+  (CONFIRMED). This is what earlier notes called "the last payload byte must be
+  `0x71`" — it is the marker's `q`, not a ciphertext byte. (Proof: for every real
+  chunk `(payloadLen − 1) % 16 == 0`, i.e. the encrypted region is block-aligned
+  and the odd byte out is the marker's `q`.)
 - **flag** — first byte; opaque to the pod (`0x7d`/`0x77`/`0x86` observed).
 - The ciphertext body and the payload length are otherwise opaque to the pod: it
-  validates the framing, `indexSha1`, each chunk's `contentSha1`, the header,
-  `bzend` and the JAMCRC trailer, and the trailing `0x71` — nothing else. It does
-  not decrypt or otherwise verify the ciphertext.
+  validates the framing, `indexSha1`, each chunk's `contentSha1`, the header, and
+  the `qbzend` marker + JAMCRC trailer — nothing else. It does not decrypt or
+  otherwise verify the ciphertext.
 
 An independent client therefore uses its **own** AES key/IV and keeps the key
 itself (the engine seals each per-file key to the host RSA public key in its

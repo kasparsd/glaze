@@ -161,9 +161,9 @@ chunk[count] (chunkLen bytes each):
     <fileId>                           16  hex (matches index)
     <timestamp YYYYMMDDHHMMSS>         14  ASCII
     "000000" "-------" "_n___"         18  ASCII fixed fields         (header = 80 bytes)
-    <encrypted payload>         chunkLen-80-9  raw — 0x7d flag byte + IV(16) + AES-CBC ct  ✓ verified
-    "bzend"                             5  ASCII
-    <trailer>                           4  raw — JAMCRC (~crc32) of header..bzend, little-endian  ✓ verified
+    <encrypted payload>        chunkLen-80-10  raw — 0x7d flag byte + IV(16) + AES-CBC ct  ✓ verified
+    "qbzend"                            6  ASCII — end marker ('q'=0x71; see §7)
+    <trailer>                           4  raw — JAMCRC (~crc32) of header..qbzend, little-endian  ✓ verified
 ```
 
 fguid layout: `<ver>_h<24hex hguid>_f<16hex fileId>_d<YYYYMMDD>_m<HHMMSS>_c<cluster3>_v<vault7>_t<target4>`
@@ -175,9 +175,9 @@ flag bytes and both SHA-1s included — byte-for-byte (`npm run bzmany2:verify`)
 
 - **4-byte trailer = JAMCRC** (CRC-32/JAMCRC = bitwise-NOT of the standard CRC-32: same poly
   `0xEDB88320`, reflected in/out, final XOR `0x00000000`) over the chunk bytes from the first
-  `bzff32` byte up to and including `bzend`, stored **little-endian**. Verified on all 11/11
-  chunks. In Node: `Buffer; crc = ~zlib.crc32(preTrailer) >>> 0`, write LE.
-- **`contentSha1` (index) = SHA-1 of the entire chunk** (header + flag + payload + `bzend` +
+  `bzff32` byte up to and including the `qbzend` marker, stored **little-endian**. Verified on all
+  11/11 chunks. In Node: `Buffer; crc = ~zlib.crc32(preTrailer) >>> 0`, write LE.
+- **`contentSha1` (index) = SHA-1 of the entire chunk** (header + payload + `qbzend` +
   trailer, i.e. the full `chunkLen` bytes) — not of the plaintext. Verified on all 11/11.
 - **payload flag byte = constant `0x7d`** on every chunk.
 
@@ -205,7 +205,7 @@ Measured over all 11 chunks:
   produced zero hits (the many PKCS1v15 "hits" are padding-oracle false positives). The per-file
   key is managed out-of-band (control-plane metadata / `bzdataz`), not shipped per chunk.
 - **Fixed large-file chunk size**: the standard chunk is `3882` AES blocks = **62112 bytes of
-  ciphertext** (62202 total − 80 header − 9 trailer/bzend − 1 flag). Plaintext per chunk is
+  encrypted payload** (62202 total − 80 header − 6 `qbzend` − 4 trailer). Plaintext per chunk is
   therefore ≈ 62 KB (62112 − PKCS7 pad). One chunk (`c`) is `3883` blocks (+16 bytes), i.e. a
   chunk whose plaintext needed one extra block.
 - **The bzff header carries no offset/index/total** — `000000-------_n___` is byte-identical
@@ -271,9 +271,10 @@ Driven by `packages/protocol-ts/src/prod-upload.ts` against `pod-000-*.backblaze
 
 > **Superseded by §7.** The "dedup / file-index" explanation below was the best fit for the
 > replay-only data available at the time. The controlled known-plaintext capture in §7 shows the
-> real rule is simpler: the pod validates **only that the payload's last byte is `0x71`**. The
-> `interrupted` rows below are all explained by that single fact (our hand-built payloads did not
-> end in `0x71`; the real/relocated ones did). Read §7 for the correct, verified contract.
+> real rule is simpler: the pod validates **only that the chunk ends with the `qbzend` marker**
+> (the `0x71` is that marker's `q` — see §7). The `interrupted` rows below are all explained by that
+> single fact (our hand-built chunks did not carry the `q`/`qbzend` marker; the real/relocated ones
+> did). Read §7 for the correct, verified contract.
 
 **What this established at the time (partially superseded — see §7).**
 
@@ -309,7 +310,7 @@ The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
 "bzy" <7 digits>              length/count marker
 "sbsbsbsb"                    record separator
 <bzff32 chunk(s)>             "bzff321_" <hguid> then '-'-filled fileId/timestamp slots,
-                              "_n___", <encrypted payload>, "bzend", <trailer>
+                              "_n___", <encrypted payload>, "qbzend", <trailer>
 ```
 
 i.e. the catalog **records are themselves bzff-encrypted** with the same out-of-band per-file
@@ -359,16 +360,29 @@ dedup, **not** fileId novelty, **not** catalog pre-registration, and it does **n
 verify the ciphertext. The earlier `interrupted` results (§6) were simply payloads that did not
 end in `0x71`.
 
+**Why `0x71` — the end marker is `qbzend`, not `bzend`.** The constant trailing `0x71` is not a
+ciphertext byte or a payload terminator: it is the **`q`** of the client's 6-byte end marker
+**`qbzend`** (`71 62 7a 65 6e 64`), which this capture originally mis-split as "payload ending in
+`0x71`" + `bzend` (5). Byte-exact proof in the chunks themselves: removing the marker's `q`, the
+preceding encrypted region is block-aligned on all 11/11 — `(payloadLen − 1) % 16 == 0` (e.g.
+`721 → 720 = 16×45`), consistent with `IV(16) + AES-CBC ciphertext`; the single odd byte out is the
+marker's `q`. (The constant leading byte `0x7d`/`0x77` is a per-file format/version byte; whether
+it is a distinct flag or `IV[0]` is not independently confirmed — we never decrypted Backblaze's
+own ciphertext.) So the pod's real rule is "**the chunk ends `qbzend` before the JAMCRC trailer**";
+"last payload byte `0x71`" was the same thing seen through the wrong split. The captured bytes, the
+JAMCRC input (`header..qbzend`), and every result above are unchanged — only the boundary label is.
+
 **Session refresh needs no 2FA.** `sync_host_info` carries no user secret (`bzchk="1234"`,
 `bzauthenticatemethod="actualkey"`); a registered `hguid` mints a fresh write-capable
 `bz_auth_token` indefinitely. Verified live days after the original capture.
 
 **Independent client — proven end-to-end.** `packages/protocol-ts/src/prod-upload.ts` (mode `file`) encrypts
-a file with **its own** AES-128-CBC key/IV, frames the payload as `flag + IV + ciphertext + 0x71`,
-builds the batch, refreshes a token via `sync_host_info`, and POSTs to a live pod → `result="true"`
-(the content is opaque to Backblaze). The client then round-trips its own chunk back to the exact
-plaintext locally. So a fully independent client can use Backblaze pods as encrypted object
-storage with client-held keys: the only pod-imposed constraint on the blob is the trailing `0x71`.
+a file with **its own** AES-128-CBC key/IV, frames the chunk as `flag + IV + ciphertext` + the
+`qbzend` marker, builds the batch, refreshes a token via `sync_host_info`, and POSTs to a live pod
+→ `result="true"` (the content is opaque to Backblaze). The client then round-trips its own chunk
+back to the exact plaintext locally. So a fully independent client can use Backblaze pods as
+encrypted object storage with client-held keys: the only pod-imposed constraint on the blob is that
+it end with the `qbzend` marker before the JAMCRC trailer.
 
 ### Encryption key (Backblaze's own format) — not recovered, and not needed
 
