@@ -100,32 +100,31 @@ struct BZClient {
         guard let id = auth.loadLiveIdentity() else { throw BZError.api("not registered — run `bzclient signin --env production` first") }
         let files = positionals(args)
         guard !files.isEmpty else { throw BZError.api("provide at least one file") }
+        let privateKey = try BZCrypto.loadPrivateKey(from: paths.keys.appendingPathComponent("pek_private.der"))
+        guard let publicKey = SecKeyCopyPublicKey(privateKey) else {
+            throw BZError.crypto("could not derive the registration public key")
+        }
 
-        let live = LiveClient(identity: id, session: lowPrioritySession())
-        let hs = try await live.syncHostInfo(bzchk: opt(args, "bzchk") ?? "1234")
-        let targets = try await live.getUploadTargets(hs)
         let base = UInt64(Date().timeIntervalSince1970 * 1000) * 1000
         let ts: String = {
             var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!
             let d = c.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
             return String(format: "%04d%02d%02d%02d%02d%02d", d.year!, d.month!, d.day!, d.hour!, d.minute!, d.second!)
         }()
-        // Upload payload = flag + IV(16) + AES-128-CBC ciphertext + 0x71. The pod checks only the
-        // final 0x71 byte (plus the JAMCRC trailer and both SHA-1s, which buildBzffChunk computes);
-        // the rest is stored opaquely, so our own key works — see docs/protocol/spec.md.
-        // Type digit is 0 for the batch's lead entry, 1 for the rest. NOTE: this one-shot verb
-        // discards the per-file key; use the Rust `bzclient backup` for restorable backups.
         var prepared: [LiveWire.Bzmany2Entry] = []
         for (i, f) in files.enumerated() {
+            // Until the native inner record grammar is known, use the raw file bytes.
             let data = try Data(contentsOf: URL(fileURLWithPath: f))
             let fileId = base + UInt64(i)
-            let fek = BZCrypto.randomBytes(16), iv = BZCrypto.randomBytes(16)
-            var ivAndCipher = iv
-            ivAndCipher.append(try BZCrypto.aesEncrypt(data, key: fek, iv: iv))   // 16 + n·16 → multiple of 16
-            let payload = try LiveWire.frameUploadPayload(ivAndCiphertext: ivAndCipher)
+            let payload = try Bzff32xNative.encodePayload(innerRecord: data, publicKey: publicKey)
             prepared.append(try LiveWire.buildBzffChunk(typeDigit: i == 0 ? 0 : 1, hguid: id.hguid,
                                                         fileId: fileId, timestamp: ts, payload: payload))
         }
+        let warning = "Experimental production upload: uses raw file bytes in the native envelope. Native file records, commit, and restore are unverified.\n"
+        FileHandle.standardError.write(Data(warning.utf8))
+        let live = LiveClient(identity: id, session: lowPrioritySession())
+        let hs = try await live.syncHostInfo(bzchk: opt(args, "bzchk") ?? "1234")
+        let targets = try await live.getUploadTargets(hs)
         let t = try await live.uploadBatchOfFiles(hs, targets: targets) { target in
             try LiveWire.encodeBzmany2(fguid: try LiveWire.fguid(hguid: id.hguid, cvt: target.cvt), entries: prepared)
         }
@@ -249,7 +248,7 @@ struct BZClient {
                    production: B2 session (password → SMS; BZ_PASSWORD/BZ_CODE or prompts) +
                    at_install_time_add_host (client hguid, RSA key escrowed inline)
           push      <files…> --env production [--bzchk X]
-                   sync_host_info → get_b1_upload_urls → upload_batch_of_files (bz_many_files_2)
+                   experimental native envelope upload; commit and restore are unverified
           reconcile <paths…>      one-time index seed (stat only, no hashing)
           backup    <paths…>      reconcile + upload changed files
           watch     <paths…>      event-driven continuous backup (FSEvents)

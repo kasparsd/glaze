@@ -54,7 +54,7 @@ public enum BZCrypto {
                                 keyP.baseAddress, key.count,
                                 ivP.baseAddress,
                                 inP.baseAddress, input.count,
-                                outP.baseAddress, out.count,
+                                outP.baseAddress, outP.count,
                                 &moved)
                     }
                 }

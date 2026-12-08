@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A FileRecord is the cheap stat snapshot used for the dirty-gate.
@@ -50,8 +51,8 @@ public struct FileScanner {
                                                         .contentModificationDateKey, .attributeModificationDateKey]),
               v.isRegularFile == true else { return nil }
         // inode via stat(2) for a stable identity across renames.
-        var st = Foundation.stat()
-        let ino = (path.withCString { Foundation.stat($0, &st) } == 0) ? UInt64(st.st_ino) : 0
+        var st = Darwin.stat()
+        let ino = (path.withCString { Darwin.fstatat(AT_FDCWD, $0, &st, 0) } == 0) ? UInt64(st.st_ino) : 0
         let mtime = Int64((v.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1_000_000_000)
         let ctime = Int64((v.attributeModificationDate ?? .distantPast).timeIntervalSince1970 * 1_000_000_000)
         return FileRecord(path: path, inode: ino, size: UInt64(v.fileSize ?? 0), mtimeNs: mtime, ctimeNs: ctime)

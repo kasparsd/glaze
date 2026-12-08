@@ -96,7 +96,7 @@ public enum LiveWire {
         public let fileId: UInt64           // 16 hex
         public let timestamp: String        // 14 chars YYYYMMDDHHMMSS
         public let flags: String
-        public let payload: Data            // flag + IV + AES-CBC ciphertext (+ 0x71 on upload)
+        public let payload: Data            // includes the marker's leading "q" on upload
         public let trailer: Data            // 4 bytes: JAMCRC (LE) over header..bzend
         public init(typeDigit: Int, hguid: String, fileId: UInt64, timestamp: String,
                     flags: String = "000000-------_n___", payload: Data, trailer: Data) {
@@ -185,13 +185,10 @@ public enum LiveWire {
         return out
     }
 
-    /// The payload flag byte seen in genuine-client chunks (0x7d/0x77/0x86 all observed;
-    /// the pod does not validate it). payload = flag + IV(16) + AES-128-CBC ciphertext.
+    /// Default leading byte for the legacy Glaze upload probe framing.
     public static let bzffFlag: UInt8 = 0x7d
 
-    /// The pod's only payload check: the last payload byte must be 0x71 (CONFIRMED by
-    /// black-box probing — docs/protocol/spec.md). Upload payloads are
-    /// `flag + IV + ciphertext + 0x71`; without it the batch is refused.
+    /// The leading byte of "qbzend", retained in BzffChunk.payload for compatibility.
     public static let bzffPayloadTerminator: UInt8 = 0x71
 
     /// CRC-32/JAMCRC = ~crc32: standard reflected CRC-32 (poly 0xedb88320, init 0xffffffff)
@@ -213,7 +210,7 @@ public enum LiveWire {
         return jamcrc32(Data(b[0..<(n - 4)])) == want
     }
 
-    /// Given a bzff32x header + payload (payload must be `0x7d + IV + AES-CBC`, length ≡ 1 mod 16),
+    /// Given header fields and a payload (including the leading "q" on upload),
     /// produce the full chunk with its JAMCRC trailer, and the index entry whose contentSha1 is
     /// SHA-1 of the WHOLE chunk (header+payload+bzend+trailer) — the server validates that.
     public static func buildBzffChunk(typeDigit: Int, hguid: String, fileId: UInt64, timestamp: String,
@@ -231,19 +228,18 @@ public enum LiveWire {
 
     // --- Large-file chunking (measured from the capture; docs/protocol/capture-log.md §4) ---
     public static let aesBlock = 16
-    /// Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext (62112 bytes).
+    /// Measured 62112-byte encrypted region before the six-byte end marker.
     public static let stdChunkCiphertext = 3882 * 16
-    /// Per-chunk bzff overhead: 80-byte header + 1 flag byte + "bzend"(5) + trailer(4).
+    /// Per-chunk outer overhead: 80-byte header + "qbzend"(6) + trailer(4).
     public static let chunkOverhead = 80 + 1 + 5 + 4
 
-    /// Prepend the 1-byte flag to the body. The real payload is `0x7d + IV(16) + AES-CBC`
-    /// (no per-chunk sealed FEK — the key is Backblaze-escrowed), so pass IV+ciphertext as `ciphertext`.
+    /// Prepend the 1-byte flag to a legacy Glaze probe payload.
     public static func framePayload(flag: UInt8, ciphertext: Data) throws -> Data {
         guard ciphertext.count % aesBlock == 0 else { throw BZError.format("ciphertext must be a multiple of 16") }
         var out = Data([flag]); out.append(ciphertext); return out
     }
 
-    /// What an upload must carry: `framePayload` + the 0x71 terminator the pod checks.
+    /// Legacy Glaze probe payload with the leading "q" of the upload marker.
     public static func frameUploadPayload(flag: UInt8 = bzffFlag, ivAndCiphertext: Data) throws -> Data {
         var out = try framePayload(flag: flag, ciphertext: ivAndCiphertext)
         out.append(bzffPayloadTerminator)

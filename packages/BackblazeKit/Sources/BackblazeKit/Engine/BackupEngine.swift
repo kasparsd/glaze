@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The backup engine. Same wire protocol as the real client (bzff → bzcomb →
@@ -144,8 +145,8 @@ public final class BackupEngine {
     private struct PreparedFile { let deduped: Bool; let row: IndexStore.FileRow; let sha1: String; let fguid: String; let bzff: Data }
 
     static func quickStat(_ path: String) -> FileRecord? {
-        var st = Foundation.stat()
-        guard path.withCString({ Foundation.stat($0, &st) }) == 0 else { return nil }
+        var st = Darwin.stat()
+        guard path.withCString({ Darwin.fstatat(AT_FDCWD, $0, &st, 0) }) == 0 else { return nil }
         let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
         let ctime = Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec)
         return FileRecord(path: path, inode: UInt64(st.st_ino), size: UInt64(st.st_size), mtimeNs: mtime, ctimeNs: ctime)
