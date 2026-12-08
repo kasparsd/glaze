@@ -49,6 +49,12 @@ into a second, incompatible protocol.
 
 ## 2. Losing the disk loses the backup
 
+> **Status (2026-12-08): done for glaze servers.** `signin` prints a recovery key; the
+> data and catalog keys are sealed to it and stored server-side; an encrypted per-drive
+> catalog is published (incrementally, throttled to 15 min in the daemon); `recover` + `restore`
+> work on a fresh machine (e2e). Backblaze destinations: not covered, see
+> `docs/approach/recovery.md` and `docs/approach/backblaze-takeover-verification.md`.
+
 **Evidence.** Each file version gets a fresh AES key, sealed to the host RSA key and stored
 **only** in the local `index.sqlite` (`bzengine/src/upload.rs` → `mark_uploaded(..., sealed_key)`).
 The RSA private key lives only in `prefixes/<name>/keys/pek_private.der`. Nothing uploads
@@ -70,6 +76,10 @@ not a feature gap.
   "key not backed up".
 
 ## 3. Three engines for one team: stop porting features to Swift
+
+> **Status (2026-12-08): done.** Decision in `docs/approach/one-engine.md`. The Swift CLI
+> and BackblazeKit engine are gone; the TS client and emulator stay as reference. UniFFI
+> bindings are not built yet: the macOS app runs the bundled `bzclient` instead.
 
 **Evidence.** The engine and client logic exist three times: the TS reference engine
 (`protocol-ts/src/{engine,index-store,watch,client,cli}.ts`), Rust (`bzengine` + `bzclient`)
@@ -94,6 +104,10 @@ retry, prefix semantics).
 
 ## 4. Orchestration lives in a 900-line CLI file
 
+> **Status (2026-12-08): mostly done.** `bzengine::{profile, daemon, status, service, app}`
+> own profiles, flows, the supervisor and health; the CLI renders. `main.rs` is still ~1,900
+> lines of argument handling and output. A typed event stream is not done.
+
 **Evidence.** `apps/bzclient/src/main.rs` (927 lines) holds the prefix layer, the upload
 pipeline (sealer thread + bounded channel + commit/reject), the watch supervisor and
 output. None of that is reusable by a daemon, a GUI or UniFFI bindings. (Step 2 just added
@@ -105,6 +119,11 @@ management, `Destination`, the upload pipeline and the supervisor, with a typed 
 and the same API is what UniFFI exports.
 
 ## 5. Replace `watch --all` with a daemon, and flags with a config file
+
+> **Status (2026-12-08): daemon done, config file not.** `bzclient daemon`, `pause`/`resume`,
+> `status --all --json` and `service install` (LaunchAgent / systemd user unit) exist.
+> Per-backup state still lives in profile files; there is no `config.toml` or status socket,
+> and no Windows service.
 
 `watch --all` is a daemon in disguise, driven by state replayed from `prefix.json` files
 that CLI flags write as a side effect. Long term:
@@ -118,6 +137,10 @@ that CLI flags write as a side effect. Long term:
 
 ## 6. Conformance is one file
 
+> **Status (2026-12-08): partly done.** The emulator's glaze API has an HTTP check
+> (`scripts/glaze-check.ts`) and the e2e covers behaviour, but `conformance/vectors/` still
+> holds one file. Negative and crypto vectors are still to do.
+
 `conformance/vectors/` contains only `bzmany2-basic.json`. Gaps: bzftp framing, fguid/cvt
 edge cases, deterministic crypto (fixed key/IV → bytes), and **negative** vectors that
 every decoder must reject (truncation, bad JAMCRC, missing 0x71, oversize). Add a second
@@ -125,6 +148,9 @@ layer too: **HTTP scenario fixtures** (request → expected response) that the e
 serves and every client replays. That catches protocol drift in behaviour, not just bytes.
 
 ## 7. Process: retire the agent-coordination machinery
+
+> **Status (2026-12-08): not done.** Branch protection conflicts with the current
+> direct-to-main working agreement and needs the owner's decision.
 
 Today two agent sessions push straight to `main`, coordinate by message pings, and an
 hourly trigger ff-merges and "mirrors" codec changes into the ports. CI only runs after
