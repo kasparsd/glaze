@@ -51,7 +51,9 @@ src/proxy.ts        installs an undici proxy dispatcher so fetch honors HTTPS_PR
 src/cli.ts          CLI (signin/backup/watch/status/restore)
 src/validate.ts     the protocol validation suite (npm run validate[:prod])
 src/production.ts    REAL captured production flow (see ../../LIVE-CAPTURE.md)
+src/bzmany2.ts       byte-exact bz_many_files_2 batch + bzff32x chunk codec
 src/prod-flow.ts     demo/driver for the production flow (npm run prod-flow)
+src/bzmany2-verify.ts round-trips the codec (npm run bzmany2:verify)
 ```
 
 ## Production flow (real, captured)
@@ -72,9 +74,12 @@ npm run prod-flow                 # dry run: verify encoders (hguid/nqhostHex/fg
 BZ_LIVE=1 BZ_EMAIL=… BZ_PASSWORD=… npm run prod-flow   # live: sign in + register + open session
 ```
 
-The only piece not yet byte-exact is the **per-record** framing inside a `bz_many_files_2`
-batch (the ASCII-hex record header seen in the capture); `buildBzMany2Batch` writes the
-confirmed outer framing (magic + `<83-char fguid><record>`) and documents the rest.
+The `bz_many_files_2` batch + `bzff32x` chunk format is now **fully reverse-engineered and
+byte-exact** (`src/bzmany2.ts`): `npm run bzmany2:verify` decodes a captured 563829-byte
+batch and re-encodes it to byte-identical output (index SHA-1 validated). The only field
+not yet pinned is the 4-byte per-chunk trailer checksum; a real upload additionally needs
+the correct chunk-payload encryption (per-file FEK), so `prod-flow` stops after opening the
+session rather than POSTing.
 
 ## Design (same as Swift client, see ../client-swift/README.md)
 Event-driven (fs.watch, no periodic full scans), dirty-gated

@@ -205,29 +205,12 @@ export async function getB1UploadUrls(clusterNum: string, hguid: string, bzAuthT
 // 4. Upload — POST a bz_many_files_2 batch to a pod
 // ---------------------------------------------------------------------------
 
-export const BZMANY2_MAGIC = Buffer.from('bz_many_files_2', 'ascii'); // NO trailing newline (per capture)
-
-export interface BatchEntry { fguid: string; record: Buffer; }
-
-/**
- * Build a bz_many_files_2 batch body.
- *
- * CONFIRMED from the capture (LIVE-CAPTURE.md §4): the body begins with the ASCII magic
- * `bz_many_files_2` (no newline) followed immediately by an 83-char fguid, then a per-record
- * ASCII-hex header (observed `000b 00089a75 000000000000000e 000002aa …`) and the encrypted
- * record bytes. The exact field breakdown of that per-record header is still being
- * reverse-engineered, so `record` must be the fully-framed per-file bytes you want on the wire.
- * This function only writes the outer framing we are certain of (magic + concatenated
- * <fguid><record> entries).
- */
-export function buildBzMany2Batch(entries: BatchEntry[]): Buffer {
-  const parts: Buffer[] = [BZMANY2_MAGIC];
-  for (const e of entries) {
-    if (e.fguid.length !== 83) throw new Error(`fguid must be 83 chars, got ${e.fguid.length}`);
-    parts.push(Buffer.from(e.fguid, 'ascii'), e.record);
-  }
-  return Buffer.concat(parts);
-}
+// The bz_many_files_2 batch + bzff32x chunk format is fully reverse-engineered and
+// byte-exact (LIVE-CAPTURE.md §4); the codec lives in bzmany2.ts.
+export {
+  BZMANY2_MAGIC, encodeBzmany2, decodeBzmany2, encodeBzffChunk, decodeBzffChunk,
+  type Bzmany2Entry, type BzffChunk,
+} from './bzmany2.ts';
 
 export interface UploadResult { ok: boolean; status: number; xml: string; }
 

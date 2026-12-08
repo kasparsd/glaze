@@ -138,15 +138,39 @@ Content-Type: text/xml
 Authorization: <bz_auth_token, REDACTED>
 Content-Length: 563829
 ```
-Body begins with the **ASCII magic `bz_many_files_2`** (the `BzVaultManyUploadFormat`
-batch), immediately followed by an 83-char **fguid** and then concatenated per-file
-encrypted records:
+### Batch format — fully reverse-engineered (byte-exact)
+
+The body is the `BzVaultManyUploadFormat` batch. Decoded from the captured 563829-byte
+body and re-encoded byte-for-byte by `client-ts/src/bzmany2.ts`
+(`npm run bzmany2:verify`). All multi-byte counts/lengths are **ASCII hex**:
+
 ```
-bz_many_files_2
-4_h<hguid>_f0000000000000000_d20261207_m225836_c000_v0001418_t0012   <- 83-char fguid
-<16-hex file id><flags e.g. 0000f2fa><encrypted bzff blob> …          <- repeated
+"bz_many_files_2"                      15  ASCII magic (no newline)
+"0"                                     1  constant lead byte
+<fguid>                                83  ASCII
+<count>                                 4  hex — number of chunks
+<totalSize>                             8  hex — total batch length (incl. this field)
+index[count] × 44 bytes:
+    <fileId>                           16  hex
+    <chunkLen>                          8  hex — full bzff chunk length
+    <contentSha1>                      20  raw — SHA-1 of the plaintext chunk (dedup key)
+<indexSha1>                            20  raw — SHA-1( bytes[0 .. end of index] )   ✓ verified
+chunk[count] (chunkLen bytes each):
+    "bzff32" <'0'|'1'> "_"              8  ASCII — 0: whole small file, 1: large-file chunk
+    <hguid>                            24  hex
+    <fileId>                           16  hex (matches index)
+    <timestamp YYYYMMDDHHMMSS>         14  ASCII
+    "000000" "-------" "_n___"         18  ASCII fixed fields         (header = 80 bytes)
+    <encrypted payload>         chunkLen-80-9  raw
+    "bzend"                             5  ASCII
+    <trailer>                           4  raw — checksum over plaintext (algorithm TBD)
 ```
-fguid layout: `4_h<24hex hguid>_f<16hex fileid>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`
+
+fguid layout: `<ver>_h<24hex hguid>_f<16hex fileId>_d<YYYYMMDD>_m<HHMMSS>_c<cluster3>_v<vault7>_t<target4>`
+
+The captured batch carried one small-file group (ids `e`,`f`) plus a large file split into
+62202-byte chunks (ids `7`–`c`,`10`–`12`). The only field not yet pinned is the 4-byte
+per-chunk trailer (a plaintext checksum, not a CRC32); everything else is reproduced exactly.
 
 Response `200` (98 bytes):
 ```xml
@@ -160,9 +184,9 @@ about to threadpush 563829 bytes … api=upload_batch_of_files
 Leaving bztrans_thread_push - very successful first_attempt … numBytes=563829
 ```
 
-**This matches `client-ts/src/chunk-upload-demo.ts` exactly** (magic `bz_many_files_2`,
-83-char fguid with content sha1, per-file bzff, batch POST → `result="true"`), now
-verified against production rather than only the emulator.
+The reconstructed codec (`client-ts/src/bzmany2.ts`) decodes this captured batch and
+re-encodes it to **byte-identical** output with the index SHA-1 validated — so the batch
+framing is now production-exact, not a stand-in.
 
 ---
 

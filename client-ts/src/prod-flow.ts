@@ -9,9 +9,11 @@
 //     opens a backup session; it does NOT upload unless BZ_UPLOAD=1 is also set.
 
 import { createInterface } from 'node:readline/promises';
+import { createHash } from 'node:crypto';
 import {
   signIn, atInstallTimeAddHost, syncHostInfo, getB1UploadUrls,
-  makeHguid, makeNqhost, hexEncode, BZMANY2_MAGIC, buildBzMany2Batch,
+  makeHguid, makeNqhost, hexEncode,
+  BZMANY2_MAGIC, encodeBzffChunk, encodeBzmany2, decodeBzmany2,
 } from './production.ts';
 import { makeProdFguid } from './bzformat.ts';
 
@@ -39,12 +41,20 @@ function dryRun(): void {
   assert(fguid.startsWith(`4_h${hguid}_f0000000000000000_d20261207_m225836_c000_v0001418_t0012`), 'fguid layout');
   console.log('fguid        ', fguid);
 
-  const batch = buildBzMany2Batch([{ fguid, record: Buffer.from('ENCRYPTED-RECORD-BYTES') }]);
+  const payload = Buffer.from('ENCRYPTED-CHUNK-BYTES-GO-HERE');
+  const chunk = encodeBzffChunk({
+    typeDigit: 0, hguid, fileId: 0x0en, timestamp: '20261207225836',
+    payload, trailer: Buffer.alloc(4),
+  });
+  const batch = encodeBzmany2(fguid, [{ fileId: 0x0en, contentSha1: createHash('sha1').update(payload).digest(), chunk }]);
   assert(batch.subarray(0, BZMANY2_MAGIC.length).equals(BZMANY2_MAGIC), 'batch magic');
-  assert(batch.subarray(BZMANY2_MAGIC.length, BZMANY2_MAGIC.length + 83).toString() === fguid, 'fguid follows magic');
-  console.log('batch head   ', JSON.stringify(batch.subarray(0, 15 + 20).toString('latin1')));
+  const dec = decodeBzmany2(batch);
+  assert(dec.fguid === fguid && dec.indexSha1Valid && dec.entries.length === 1, 'batch round-trips with valid index hash');
+  console.log('batch        ', `${batch.length} bytes, 1 chunk, indexSha1 valid`);
+  console.log('chunk hdr    ', JSON.stringify(chunk.subarray(0, 80).toString('latin1')));
 
-  console.log('\nOK — all shape checks passed. Set BZ_LIVE=1 (+ creds) for the production flow.');
+  console.log('\nOK — all shape checks passed (batch codec is byte-exact: npm run bzmany2:verify).');
+  console.log('Set BZ_LIVE=1 (+ creds) for the production flow.');
 }
 
 async function live(): Promise<void> {
@@ -71,8 +81,9 @@ async function live(): Promise<void> {
     for (const t of targets) console.log(`  target cvt=${t.cvt} url=${t.url}`);
 
     if (process.env.BZ_UPLOAD === '1') {
-      console.log('# NOTE: real upload requires the exact per-record bz_many_files_2 framing');
-      console.log('  (see buildBzMany2Batch docs); skipping actual POST in this demo.');
+      console.log('# NOTE: the bz_many_files_2 batch framing is byte-exact (encodeBzmany2),');
+      console.log('  but a real upload also needs the correct chunk-payload encryption and the');
+      console.log('  4-byte per-chunk trailer checksum (algorithm not yet pinned); skipping POST.');
     }
     console.log('\nDone. Host registered and backup session established against production.');
   } finally {
