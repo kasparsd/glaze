@@ -11,11 +11,21 @@ use bzkit::livewire;
 use rsa::RsaPublicKey;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub struct CatalogOptions<'a> {
     pub key: &'a [u8],
     pub name: &'a str,
+    /// Publish a pending catalog at most this often; zero publishes on every pass. A pass that
+    /// uploads nothing and finds the catalog not yet due makes no network call at all.
+    pub min_interval: Duration,
+}
+
+impl CatalogOptions<'_> {
+    fn due(&self, ix: &Index) -> Result<bool> {
+        ix.catalog_due(self.min_interval.as_secs(), chrono::Utc::now().timestamp())
+    }
 }
 
 pub struct BackupOptions<'a> {
@@ -46,7 +56,25 @@ pub struct PassReport {
     pub catalog_error: Option<String>,
 }
 
-/// Publish all catalog segments, then the metadata. Only record success after every write.
+/// Where catalog blobs go. The live server in production, a fake in tests.
+pub(crate) trait BlobSink {
+    async fn put_blob(&self, name: &str, bytes: Vec<u8>) -> Result<()>;
+}
+
+struct LiveSink<'a> {
+    live: &'a LiveClient,
+    hs: &'a HostSession,
+}
+
+impl BlobSink for LiveSink<'_> {
+    async fn put_blob(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
+        Ok(self.live.put_blob(self.hs, name, bytes).await?)
+    }
+}
+
+/// Publish the catalog segments of the drives that changed since the last publication (all of
+/// them the first time, or when a full republish was requested), then the metadata. Only record
+/// success after every write. Returns the number of files the published catalog covers.
 /// Callers serialize upload and catalog publication for the same backup.
 pub async fn publish_catalog(
     ix: &Index,
@@ -54,29 +82,75 @@ pub async fn publish_catalog(
     hs: &HostSession,
     options: CatalogOptions<'_>,
 ) -> Result<usize> {
-    let snapshot = ix.begin()?;
-    let revision = ix.catalog_revision()?;
     let hguid = &live
         .identity
         .as_ref()
         .ok_or_else(|| Error::Other("not registered".into()))?
         .hguid;
-    let segments = catalog::build(ix, &mut DriveCache::default())?;
-    snapshot.commit()?;
-    let mut files = 0;
-    for seg in &segments {
-        live.put_blob(
-            hs,
-            &seg.blob_name(),
-            catalog::seal(options.key, hguid, seg)?,
-        )
-        .await?;
-        files += seg.files.len();
+    publish_to(ix, &LiveSink { live, hs }, hguid, options).await
+}
+
+pub(crate) async fn publish_to(
+    ix: &Index,
+    sink: &impl BlobSink,
+    hguid: &str,
+    options: CatalogOptions<'_>,
+) -> Result<usize> {
+    let snapshot = ix.begin()?;
+    let mut cache = DriveCache::default();
+    catalog::assign_drives(ix, &mut cache)?;
+    let plan = ix.catalog_plan()?;
+    let next_file_id = ix.next_file_id()?.unwrap_or(0);
+    let mut blobs = Vec::new();
+    let mut rebuilt = Vec::new();
+    for id in &plan.drives {
+        if ix.drive_sample_path(id)?.is_none() {
+            continue; // marked dirty but holds nothing
+        }
+        let info = catalog::drive_info(ix, &mut cache, id)?;
+        if let Some((blob, summary)) =
+            catalog::seal_drive(ix, options.key, hguid, &info, next_file_id)?
+        {
+            blobs.push((format!("catalog/{id}"), blob));
+            rebuilt.push(summary);
+        }
     }
-    live.put_blob(hs, "meta", catalog::meta_json(options.name, &segments)?)
-        .await?;
-    ix.record_catalog_publication(revision)?;
-    Ok(files)
+    let mut listed = if plan.all {
+        Vec::new()
+    } else {
+        // Drives not rebuilt keep their published segment; the meta lists them as recorded.
+        let mut kept = ix.catalog_drive_summaries()?;
+        kept.retain(|d| !plan.drives.contains(&d.id));
+        kept
+    };
+    listed.extend(rebuilt.iter().cloned());
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    let meta = catalog::meta_json(options.name, &listed)?;
+    snapshot.commit()?;
+    for (name, blob) in blobs {
+        sink.put_blob(&name, blob).await?;
+    }
+    sink.put_blob("meta", meta).await?;
+    ix.record_catalog_publication(&plan, &rebuilt)?;
+    Ok(listed.iter().map(|d| d.files as usize).sum())
+}
+
+/// Publish a pending catalog now, regardless of the throttle (clean daemon shutdown). Does
+/// nothing, and doesn't touch the network, when nothing is pending.
+///
+/// # Errors
+/// On a network or index failure; the catalog then stays pending.
+pub async fn flush_catalog(
+    ix: &Index,
+    id: LiveIdentity,
+    options: CatalogOptions<'_>,
+) -> Result<Option<usize>> {
+    if id.endpoints.cluster_hosts || !ix.catalog_pending()? {
+        return Ok(None);
+    }
+    let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
+    let hs = live.sync_host_info("1234", "none", false).await?;
+    publish_catalog(ix, &live, &hs, options).await.map(Some)
 }
 
 /// Upload pending files and publish any outstanding catalog changes.
@@ -101,7 +175,9 @@ pub async fn upload_pass(
         UploadJob::plan
     };
     let job = plan(ix, &id.hguid, public_key, &opts)?;
-    if job.is_none() && (backblaze || catalog.is_none() || !ix.catalog_pending()?) {
+    if job.is_none()
+        && (backblaze || catalog.is_none() || !catalog.as_ref().map_or(Ok(false), |c| c.due(ix))?)
+    {
         return Ok(report);
     }
     let hguid = id.hguid.clone();
@@ -187,7 +263,7 @@ pub async fn upload_pass(
         upload_result?;
     }
     if let Some(catalog) = catalog.filter(|_| !backblaze) {
-        if ix.catalog_pending()? {
+        if catalog.due(ix)? {
             match publish_catalog(ix, &live, &hs, catalog).await {
                 Ok(files) => {
                     event(BackupEvent::CatalogPublished { files });
@@ -204,4 +280,389 @@ pub async fn upload_pass(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drives::Drive;
+    use crate::index::{interval_elapsed, ChunkRecord, Stat};
+    use bzkit::crypto;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    const HGUID: &str = "0123456789abcdef01234567";
+
+    /// A server stand-in: blobs by name, a log of writes, and an optional failing blob name.
+    #[derive(Default)]
+    struct FakeSink {
+        blobs: RefCell<BTreeMap<String, Vec<u8>>>,
+        puts: RefCell<Vec<String>>,
+        fail_on: RefCell<Option<String>>,
+    }
+
+    impl BlobSink for FakeSink {
+        async fn put_blob(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
+            if self.fail_on.borrow().as_deref() == Some(name) {
+                return Err(Error::Other(format!("put {name}: boom")));
+            }
+            self.puts.borrow_mut().push(name.to_string());
+            self.blobs.borrow_mut().insert(name.to_string(), bytes);
+            Ok(())
+        }
+    }
+
+    impl FakeSink {
+        fn take_puts(&self) -> Vec<String> {
+            std::mem::take(&mut *self.puts.borrow_mut())
+        }
+    }
+
+    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    struct Fixture {
+        ix: Index,
+        key: Vec<u8>,
+        next_id: u64,
+    }
+
+    const DRIVE_A: &str = "mnt-aaaaaaaaaaaaaaaa";
+    const DRIVE_B: &str = "mnt-bbbbbbbbbbbbbbbb";
+
+    impl Fixture {
+        /// Two synthetic drives whose files don't exist on disk: their identity is the stored
+        /// drive column and the `drives` table, as after uploads from real volumes.
+        fn new() -> Self {
+            let ix = Index::open_in_memory().unwrap();
+            for (id, root) in [(DRIVE_A, "/fake/a"), (DRIVE_B, "/fake/b")] {
+                ix.record_drive(
+                    &Drive {
+                        id: id.into(),
+                        label: format!("Volume {id}"),
+                        root: PathBuf::from(root),
+                        stable: false,
+                    },
+                    1,
+                )
+                .unwrap();
+            }
+            Self {
+                ix,
+                key: crypto::random_bytes(32),
+                next_id: ix_seed(),
+            }
+        }
+
+        /// Complete an upload of `path` on `drive`, as `commit_batch` does.
+        fn upload(&mut self, drive: &str, path: &str, content: &[u8]) {
+            let st = Stat {
+                size: content.len() as u64,
+                mtime_ns: 5,
+                inode: 1,
+                ctime_ns: 1,
+            };
+            let key = format!("key-{}", self.next_id).into_bytes();
+            self.ix.mark_uploaded(path, &st, &[7; 20], &key).unwrap();
+            self.ix
+                .record_chunk(&ChunkRecord {
+                    file_id: self.next_id,
+                    path: path.into(),
+                    chunk_index: 0,
+                    offset: 0,
+                    len: content.len(),
+                    sealed_key: key,
+                    content_sha1: vec![9; 20],
+                    batch_fguid: "fg".into(),
+                    cvt: "cvt".into(),
+                    uploaded_at: 100,
+                })
+                .unwrap();
+            self.next_id += 1;
+            self.ix.set_file_drive(path, drive).unwrap();
+            self.ix.mark_catalog_dirty(&[drive]).unwrap();
+        }
+
+        fn publish(&self, sink: &FakeSink) -> Result<usize> {
+            run(publish_to(
+                &self.ix,
+                sink,
+                HGUID,
+                CatalogOptions {
+                    key: &self.key,
+                    name: "work",
+                    min_interval: Duration::ZERO,
+                },
+            ))
+        }
+    }
+
+    fn ix_seed() -> u64 {
+        1_000
+    }
+
+    fn meta_of(sink: &FakeSink) -> serde_json::Value {
+        serde_json::from_slice(&sink.blobs.borrow()["meta"]).unwrap()
+    }
+
+    #[test]
+    fn only_dirty_drives_are_rebuilt() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        fx.upload(DRIVE_A, "/fake/a/one.txt", b"one");
+        fx.upload(DRIVE_A, "/fake/a/two.txt", b"two");
+        fx.upload(DRIVE_B, "/fake/b/three.txt", b"three");
+
+        // First publication writes every drive.
+        assert_eq!(fx.publish(&sink).unwrap(), 3);
+        assert_eq!(
+            sink.take_puts(),
+            [
+                format!("catalog/{DRIVE_A}"),
+                format!("catalog/{DRIVE_B}"),
+                "meta".into()
+            ]
+        );
+        assert!(!fx.ix.catalog_pending().unwrap());
+
+        // A change on A rewrites A and the meta only; the meta still counts B from the record.
+        fx.upload(DRIVE_A, "/fake/a/four.txt", b"four!");
+        assert!(fx.ix.catalog_pending().unwrap());
+        assert_eq!(fx.publish(&sink).unwrap(), 4);
+        assert_eq!(
+            sink.take_puts(),
+            [format!("catalog/{DRIVE_A}"), "meta".into()]
+        );
+        let meta = meta_of(&sink);
+        let drives = meta["drives"].as_array().unwrap();
+        assert_eq!(drives.len(), 2);
+        assert_eq!(drives[0]["id"], DRIVE_A);
+        assert_eq!(drives[0]["files"], 3);
+        assert_eq!(drives[0]["bytes"], 11);
+        assert_eq!(drives[1]["id"], DRIVE_B);
+        assert_eq!(drives[1]["files"], 1);
+        assert!(!fx.ix.catalog_pending().unwrap());
+
+        // A change on B rewrites B only.
+        fx.upload(DRIVE_B, "/fake/b/three.txt", b"three v2");
+        fx.publish(&sink).unwrap();
+        assert_eq!(
+            sink.take_puts(),
+            [format!("catalog/{DRIVE_B}"), "meta".into()]
+        );
+
+        // A requested full republish rewrites everything.
+        fx.ix.request_catalog_publication().unwrap();
+        fx.publish(&sink).unwrap();
+        assert_eq!(sink.take_puts().len(), 3);
+    }
+
+    #[test]
+    fn failed_publish_stays_pending_and_retries() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        fx.upload(DRIVE_A, "/fake/a/one.txt", b"one");
+        fx.publish(&sink).unwrap();
+        sink.take_puts();
+
+        fx.upload(DRIVE_A, "/fake/a/two.txt", b"two");
+        let since = fx.ix.catalog_pending_since().unwrap();
+        assert!(since.is_some());
+
+        // The segment lands but the meta write fails: nothing is recorded as published.
+        *sink.fail_on.borrow_mut() = Some("meta".into());
+        assert!(fx.publish(&sink).is_err());
+        assert!(fx.ix.catalog_pending().unwrap());
+        assert_eq!(fx.ix.catalog_pending_since().unwrap(), since);
+        // Failing on the segment itself behaves the same.
+        *sink.fail_on.borrow_mut() = Some(format!("catalog/{DRIVE_A}"));
+        assert!(fx.publish(&sink).is_err());
+        assert!(fx.ix.catalog_pending().unwrap());
+
+        // The retry rebuilds the same dirty drive and completes.
+        *sink.fail_on.borrow_mut() = None;
+        sink.take_puts();
+        assert_eq!(fx.publish(&sink).unwrap(), 2);
+        assert_eq!(
+            sink.take_puts(),
+            [format!("catalog/{DRIVE_A}"), "meta".into()]
+        );
+        assert!(!fx.ix.catalog_pending().unwrap());
+        assert_eq!(fx.ix.catalog_pending_since().unwrap(), None);
+    }
+
+    #[test]
+    fn a_change_during_publication_stays_dirty() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        fx.upload(DRIVE_A, "/fake/a/one.txt", b"one");
+        fx.upload(DRIVE_B, "/fake/b/two.txt", b"two");
+        fx.publish(&sink).unwrap();
+        fx.upload(DRIVE_A, "/fake/a/three.txt", b"three");
+        let plan = fx.ix.catalog_plan().unwrap();
+        // B changes after the plan was fixed (revision moves on): it must not be marked clean.
+        fx.upload(DRIVE_B, "/fake/b/four.txt", b"four");
+        fx.ix.record_catalog_publication(&plan, &[]).unwrap();
+        assert!(fx.ix.catalog_pending().unwrap());
+        let next = fx.ix.catalog_plan().unwrap();
+        assert!(!next.all);
+        assert_eq!(next.drives, [DRIVE_B]);
+    }
+
+    #[test]
+    fn throttle_respects_the_interval_and_a_forced_publish() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        // Nothing pending: never due, whatever the interval.
+        assert!(!fx.ix.catalog_due(0, 0).unwrap());
+
+        fx.upload(DRIVE_A, "/fake/a/one.txt", b"one");
+        let t0 = chrono::Utc::now().timestamp();
+        // Never published: due at once, even with a long interval.
+        assert!(fx.ix.catalog_due(900, t0).unwrap());
+        fx.publish(&sink).unwrap();
+        let published = fx.ix.catalog_published_at().unwrap().unwrap();
+
+        fx.upload(DRIVE_A, "/fake/a/two.txt", b"two");
+        let interval = 15 * 60;
+        // Pending, but the last publication is recent: held back.
+        assert!(!fx.ix.catalog_due(interval, published + 1).unwrap());
+        assert!(!fx.ix.catalog_due(interval, published + 899).unwrap());
+        // Due once the interval has passed.
+        assert!(fx.ix.catalog_due(interval, published + 900).unwrap());
+        // Interval 0 (one-off commands, a forced publish on shutdown) is always due.
+        assert!(fx.ix.catalog_due(0, published).unwrap());
+        assert!(interval_elapsed(None, interval, 0));
+        assert!(!interval_elapsed(Some(100), interval, 101));
+    }
+
+    #[test]
+    fn incremental_catalog_recovers_like_a_full_rebuild() {
+        let mut fx = Fixture::new();
+        let sink = FakeSink::default();
+        let mut paths = Vec::new();
+        for i in 0..6 {
+            let (drive, root) = if i % 2 == 0 {
+                (DRIVE_A, "/fake/a")
+            } else {
+                (DRIVE_B, "/fake/b")
+            };
+            let p = format!("{root}/dir {i}/file-{i}.txt");
+            fx.upload(drive, &p, format!("content {i}").as_bytes());
+            paths.push(p);
+        }
+        fx.publish(&sink).unwrap();
+        // Several incremental rounds: re-uploads of old files and new files on either drive.
+        fx.upload(DRIVE_A, &paths[0], b"zero, rewritten");
+        fx.upload(DRIVE_A, "/fake/a/new.txt", b"new on a");
+        paths.push("/fake/a/new.txt".into());
+        fx.publish(&sink).unwrap();
+        fx.upload(DRIVE_B, &paths[3], b"three, rewritten twice");
+        fx.upload(DRIVE_B, &paths[3], b"three, rewritten twice, again");
+        fx.publish(&sink).unwrap();
+        // A newer, still-incomplete upload must not displace the recoverable version.
+        fx.ix
+            .mark_pending(
+                &paths[1],
+                &Stat {
+                    size: 99,
+                    ..Stat::default()
+                },
+            )
+            .unwrap();
+        fx.ix
+            .record_chunk(&ChunkRecord {
+                file_id: 9_999,
+                path: paths[1].clone(),
+                chunk_index: 0,
+                offset: 0,
+                len: 99,
+                sealed_key: b"incomplete".to_vec(),
+                content_sha1: vec![1; 20],
+                batch_fguid: "fg".into(),
+                cvt: "cvt".into(),
+                uploaded_at: 200,
+            })
+            .unwrap();
+        fx.ix.mark_catalog_dirty(&[DRIVE_B]).unwrap();
+        fx.publish(&sink).unwrap();
+
+        let recover = |blobs: &BTreeMap<String, Vec<u8>>| {
+            let dst = Index::open_in_memory().unwrap();
+            for (name, blob) in blobs {
+                if let Some(id) = name.strip_prefix("catalog/") {
+                    let seg = catalog::open(&fx.key, HGUID, id, blob).unwrap();
+                    catalog::import(&dst, &seg).unwrap();
+                }
+            }
+            dst
+        };
+        let incremental = recover(&sink.blobs.borrow());
+
+        // A full rebuild from the same index, sealed the old way.
+        let full_blobs: BTreeMap<String, Vec<u8>> =
+            catalog::build(&fx.ix, &mut DriveCache::default())
+                .unwrap()
+                .iter()
+                .map(|s| (s.blob_name(), catalog::seal(&fx.key, HGUID, s).unwrap()))
+                .collect();
+        let full = recover(&full_blobs);
+
+        for p in &paths {
+            let want = fx.ix.latest_version(p).unwrap();
+            let want = if p == &paths[1] {
+                // Its version is complete in the catalog even though the file row is pending.
+                let w = incremental.latest_version(p).unwrap();
+                assert_eq!(w.len(), 1);
+                assert_ne!(w[0].sealed_key, b"incomplete");
+                w
+            } else {
+                want
+            };
+            assert!(!want.is_empty(), "{p}");
+            assert_eq!(incremental.latest_version(p).unwrap(), want, "{p}");
+            assert_eq!(full.latest_version(p).unwrap(), want, "{p}");
+        }
+        assert_eq!(
+            incremental.next_file_id().unwrap(),
+            full.next_file_id().unwrap()
+        );
+    }
+
+    #[test]
+    fn streamed_seal_opens_as_the_built_segment() {
+        let mut fx = Fixture::new();
+        fx.upload(DRIVE_A, "/fake/a/x/one.txt", b"one");
+        fx.upload(DRIVE_A, "/fake/a/two.txt", b"two");
+        let info = catalog::drive_info(&fx.ix, &mut DriveCache::default(), DRIVE_A).unwrap();
+        let built = catalog::build_drive(&fx.ix, &info, 77).unwrap();
+        assert_eq!(built.files.len(), 2);
+        let (blob, summary) = catalog::seal_drive(&fx.ix, &fx.key, HGUID, &info, 77)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            catalog::open(&fx.key, HGUID, DRIVE_A, &blob).unwrap(),
+            built
+        );
+        assert_eq!(summary, built.summary());
+        // A drive with nothing catalogued yields no blob.
+        assert!(
+            catalog::seal_drive(&fx.ix, &fx.key, HGUID, &info_for(DRIVE_B), 77)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    fn info_for(id: &str) -> catalog::DriveInfo {
+        catalog::DriveInfo {
+            id: id.into(),
+            label: "x".into(),
+            root: "/fake/b".into(),
+        }
+    }
 }

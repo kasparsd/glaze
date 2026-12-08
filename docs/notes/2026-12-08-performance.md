@@ -170,3 +170,46 @@ which agrees), warm cache, synthetic data with random contents (so it says nothi
 compression behaviour), a local emulator rather than a network, an SSD, and no concurrent user
 activity. Step b is the median of three; other steps are single runs. Do not generalise the
 absolute numbers to other hardware.
+
+## After the catalog fix
+
+Anomaly 1 is fixed in two parts that matter in different places: publication is throttled in
+`watch`/`daemon`, and building a segment is cheap. Same machine, tree and commands as above, release
+build, `BENCH_FULL=1` at the default size. Raw output: `bench/results-2026-12-08-after-catalog-fix.md`.
+`backup`, `push` and `recovery setup` still publish at once, so steps e and h3 (which use `backup`)
+still pay for one publication; that is the cost being measured.
+
+| Step | What | Before: wall / CPU / RSS | After: wall / CPU / RSS |
+|---|---|---|---|
+| e | 10 files modified, 5,000 indexed | 0.69 s / 0.51 s / 34 MB | 0.35 s / 0.27 s / 27 MB |
+| h3 | 10 files modified, 100,000 indexed | 6.61 s / 5.99 s / 225 MB | 4.25 s / 3.63 s / 95 MB |
+
+Other steps are unchanged within noise (a 1.37 s, b 0.95 s, h2 2.04 s wall / 1.18 s CPU). A first
+run with only the per-drive gate and the set-based query gave h3 = 6.48 s / 5.85 s / 95 MB, so
+those two changes saved memory (225 to 95 MB) and almost no CPU.
+
+What the CPU was. A synthetic 100,000-file, one-chunk-each segment built and sealed in 3.1 s in a
+release build, of which the SQLite query was 0.22 s. The rest was serde writing about 100 small
+fragments per entry straight into the deflate encoder. Serializing each entry into a buffer and
+writing it once takes the same seal to 0.62 s (default compression level kept; size 1.6 MB).
+
+What did not get faster, and why:
+
+- **Per-drive gating does nothing on a one-volume Mac.** The benchmark tree, like a typical home
+  folder, is on one drive, so every change dirties the only segment. The gate helps multi-volume
+  setups (an external photo disk that did not change is not re-sent). The segment format is one
+  blob per drive, so a smaller unit would be a format change; not done.
+- **h3 still costs about 2.4 s of CPU above the nothing-changed pass** (h2). Build and seal is
+  about 0.6 s of that; the rest was not broken down (the 1.6 MB upload to the emulator, the
+  catalog and index statements, process start). It is paid once per one-off command.
+
+Where the user-visible win is: in the daemon, a debounced save no longer publishes. Publication
+happens at most once per `BZCLIENT_CATALOG_INTERVAL_MIN` (default 15) minutes and on clean
+shutdown, so an all-day editing session costs one 3.6 s publication per 15 minutes instead of one
+per save (about 6 s per save before). That was verified functionally in `npm run e2e` (the daemon
+leaves the catalog pending after an upload, reports `catalog_pending` without a health condition,
+and a SIGTERM publishes it). It was not timed over a long session. At 300k-1M files the publication
+cost scales roughly linearly (extrapolated from 100k, not measured): about 11 s of CPU per publication at 300k.
+
+Not measured: peak RSS of a publication at 300k+ files, and the daemon's behaviour over a full
+interval on the 100k tree.

@@ -68,8 +68,52 @@ Server blob `catalog/<drive id>`:
   `/System/Volumes/Data`).
 - `next_file_id` is the index's counter, so a recovered backup never reuses a fileId (the server
   stores chunks by `(hguid, fileId)`).
-- After every upload pass that committed at least one batch, the client rebuilds and uploads
-  every drive's segment (v1: full segments; incremental is later work), then the `meta` blob.
+- A segment always lists its whole drive (the format has no deltas), but a publication rewrites
+  only the drives that changed; see "Publication" below. Because clean drives keep the
+  `next_file_id` they were published with, a segment's value can be older than the index's.
+  Recovery takes the largest `next_file_id` across segments, and every publication rewrites at
+  least one segment, so the maximum is always the newest.
+
+### Publication
+
+- **Per-drive dirty marker.** The index records the drive of each completed file
+  (`files.drive`). Committing an uploaded file marks its drive dirty (`catalog_dirty`) and bumps
+  the catalog revision. A file whose drive can't be determined at commit marks every drive
+  dirty. Rows from before drive tracking, and rows imported by `recover`, have no drive; the
+  next publication assigns them from the local filesystem (one probe per volume).
+- **What is rebuilt.** A publication fixes the revision R, then rebuilds and uploads the
+  segments of the dirty drives, then `meta`. Drives that aren't dirty keep the segment already
+  on the server, and `meta` lists them from the counts recorded when they were last published
+  (`catalog_drives`). Everything is rebuilt the first time (no record of a published catalog),
+  after `recovery setup`, after `recover`, and for an index whose revision is ahead with no
+  drive marked.
+- **Failure and retry.** The published revision, the per-drive counts, and the cleared dirty
+  markers are recorded together, only after every write succeeded. A failed publication leaves
+  everything dirty and pending; the next one rebuilds the same drives. A drive that changes
+  while a publication runs keeps its marker (it only clears markers at or below R).
+- **Building a segment** is one set-based query per drive (files joined to the chunks of their
+  completed version, in path order), streamed through the encoder, so memory holds one file's
+  entries plus the compressed segment, not the whole catalog.
+- **Throttling.** One-off commands (`backup`, `push`, `recovery setup`) publish at the end of
+  the command, so the backup is recoverable when they return. `watch` and `daemon` publish at
+  most once every `BZCLIENT_CATALOG_INTERVAL_MIN` minutes (default 15; 0 publishes on every
+  pass), counted from the last successful publication (stored in the index, so it survives a
+  restart). A pass that uploads nothing and finds the catalog not yet due makes no network call.
+  The watch loop checks every 30 s whether a held-back publication has come due, and a clean
+  daemon shutdown publishes whatever is pending. After a crash or a forced kill, up to one
+  interval of uploads isn't in the catalog yet. The files are on the server; the next run
+  publishes them.
+- **Health.** `catalog_pending` and `catalog_pending_since` are in every backup's
+  `status --json` entry. The `catalog` health condition (what `status --check` and the menu bar
+  treat as "needs attention") is emitted only when publication is overdue: pending for longer
+  than twice the interval (any time, when the interval is 0). Its detail reads like "recovery
+  catalog not published for 2h 10m". A pending state with no recorded age starts its clock the
+  first time health sees it and isn't flagged then. A normal throttled wait never raises the
+  condition, so an emitted `catalog` is always actionable.
+- **One drive is still one segment.** A typical Mac keeps everything on one volume, so every
+  change dirties that drive's whole segment. The per-drive gate helps multi-volume setups;
+  for the common case the throttle and the cheap build carry the load. Splitting a drive into
+  several blobs would be a format change.
 
 **Plaintext `meta` blob** (what a glaze server may show; paths are never in it):
 
@@ -103,10 +147,12 @@ the token's host; a token never reaches another host's blobs.
   `data_keys`); upload the envelope. A backup signed in before this design has D = E. Setup
   moves it to a fresh D, so new versions are no longer readable by the server. Old versions
   remain sealed to the escrowed key; re-uploading them is a later option.
-- **`backup` / `watch`**: record the catalog revision in the same index transaction as
-  completed file uploads. Publish the catalog segments and `meta`, then record the
-  published revision. A later pass retries outstanding publication even if no files
-  need uploading. `status --check` reports the pending catalog.
+- **`backup` / `watch`**: record the catalog revision and the file's drive as dirty in the same
+  index transaction as completed file uploads. Publish the dirty drives' segments and `meta`,
+  then record the published revision (`backup` at once, `watch` and `daemon` throttled; see
+  "Publication"). A later pass retries outstanding publication even if no files need
+  uploading. `status` reports the pending catalog, and `status --check` flags it once it is
+  overdue.
 - **`recover --server <url> --email <e> [--backup <name|hguid>]`** on a fresh machine:
   1. Sign in (password and second factor, as usual).
   2. `GET /glaze/v1/hosts`, then choose: by `--backup` (matches `meta.name` or the hguid), or
@@ -128,7 +174,7 @@ the token's host; a token never reaches another host's blobs.
 - Recording the backup's source paths for the recovered machine: after `recover`, run
   `backup <paths>` once.
 
-- Incremental catalog segments (v1 re-uploads a drive's whole segment).
+- Delta or sharded segments within a drive (publication is incremental per drive only).
 - Re-keying old versions that were sealed to an escrowed key.
 - Passphrase-derived keys (Argon2id). The random recovery key is stronger and needs no KDF
   tuning. A passphrase option can wrap the same envelope later.

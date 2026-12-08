@@ -47,6 +47,12 @@ pub struct BackupReport {
     pub pending: u64,
     pub rejected: u64,
     pub last_backup_at: Option<i64>,
+    /// The recovery catalog lags the index. Normal between throttled publications; it becomes
+    /// a `catalog` health condition only after twice the publication interval.
+    #[serde(default)]
+    pub catalog_pending: bool,
+    #[serde(default)]
+    pub catalog_pending_since: Option<i64>,
     pub health: Vec<Health>,
 }
 
@@ -111,6 +117,8 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
         pending: 0,
         rejected: 0,
         last_backup_at: None,
+        catalog_pending: false,
+        catalog_pending_since: None,
         health: Vec::new(),
     };
     let index_path = dir.join("index.sqlite");
@@ -139,6 +147,8 @@ fn backup_report(store: &Store, name: &str, limits: HealthLimits) -> BackupRepor
             r.pending = h.counts.pending;
             r.rejected = h.counts.rejected;
             r.last_backup_at = h.last_backup_at;
+            r.catalog_pending = h.catalog_pending;
+            r.catalog_pending_since = h.catalog_pending_since;
             r.health = h
                 .conditions
                 .into_iter()

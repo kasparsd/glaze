@@ -433,13 +433,27 @@ pub fn commit_batch(
             ..r.clone()
         })?;
     }
-    let mut catalog_changed = false;
+    // Drives that gained a catalogued version; `unknown` when one's drive can't be told, which
+    // falls back to republishing every drive.
+    let mut cache = DriveCache::default();
+    let mut dirty = std::collections::BTreeSet::new();
+    let mut unknown = false;
     for c in b.completed.iter().filter(|c| !failed.contains(&c.source)) {
         index.mark_uploaded(&c.path, &c.stat, &c.sha1, &c.sealed_key)?;
-        catalog_changed |= c.sealed_key.len() != NATIVE_VERSION_TAG_SIZE;
+        if c.sealed_key.len() != NATIVE_VERSION_TAG_SIZE {
+            match crate::catalog::drive_for(&mut cache, std::path::Path::new(&c.path)) {
+                Ok(d) => {
+                    index.set_file_drive(&c.path, &d.id)?;
+                    dirty.insert(d.id);
+                }
+                Err(_) => unknown = true,
+            }
+        }
     }
-    if catalog_changed {
+    if unknown {
         index.request_catalog_publication()?;
+    } else if !dirty.is_empty() {
+        index.mark_catalog_dirty(&dirty.into_iter().collect::<Vec<_>>())?;
     }
     tx.commit()?;
     Ok(())

@@ -103,6 +103,49 @@ pub struct Counts {
     pub chunks: u64,
 }
 
+/// One joined catalog row: a file's state plus one chunk of its catalogued version.
+pub(crate) struct CatalogRow {
+    pub path: String,
+    pub stat: Stat,
+    pub sha1: Option<Vec<u8>>,
+    pub state: FileState,
+    pub chunk: ChunkRecord,
+}
+
+/// Marker standing for every drive in the dirty set.
+pub(crate) const ALL_DRIVES: &str = "*";
+
+/// What a catalog publication has to write, fixed when it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CatalogPlan {
+    /// The index revision the publication will record as published.
+    pub revision: i64,
+    /// Every drive is rebuilt (and the stored drive summaries are replaced).
+    pub all: bool,
+    pub drives: Vec<String>,
+}
+
+/// One drive's published segment, as the `meta` blob lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogDrive {
+    pub id: String,
+    pub label: String,
+    pub root: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// A publication is due when none ever happened or the last one is at least `min_secs` old.
+#[must_use]
+pub fn interval_elapsed(last: Option<i64>, min_secs: u64, now: i64) -> bool {
+    match last {
+        Some(t) if min_secs > 0 => {
+            now.saturating_sub(t) >= i64::try_from(min_secs).unwrap_or(i64::MAX)
+        }
+        _ => true,
+    }
+}
+
 pub struct Index {
     conn: Connection,
 }
@@ -193,8 +236,25 @@ impl Index {
                path       TEXT PRIMARY KEY,
                reason     TEXT NOT NULL,
                scanned_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS catalog_dirty(
+               drive_id TEXT PRIMARY KEY,
+               revision INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS catalog_drives(
+               id TEXT PRIMARY KEY, label TEXT NOT NULL, root TEXT NOT NULL,
+               files INTEGER NOT NULL, bytes INTEGER NOT NULL
              );",
         )?;
+        // The drive a completed file belongs to, so the catalog can be built per drive without
+        // touching the filesystem. NULL until first uploaded or first catalogued (older indexes).
+        let has_drive = conn
+            .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'drive'")?
+            .exists([])?;
+        if !has_drive {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN drive TEXT")?;
+        }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS files_drive ON files(drive, path);")?;
         Ok(Index { conn })
     }
 
@@ -240,12 +300,41 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Persist a request to publish the catalog on a subsequent backup pass.
+    /// Persist a request to republish the whole catalog (every drive) on a subsequent pass.
+    ///
+    /// # Errors
+    /// On a database error.
     pub fn request_catalog_publication(&self) -> Result<()> {
+        self.mark_catalog_dirty(&[ALL_DRIVES])
+    }
+
+    /// Record that `drives` have completed versions the published catalog lacks. One revision
+    /// bump covers the whole set. [`ALL_DRIVES`] means "every drive".
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn mark_catalog_dirty<S: AsRef<str>>(&self, drives: &[S]) -> Result<()> {
+        // No transaction of its own: callers inside one (a batch commit) stay atomic, and
+        // outside one a crash between statements leaves a revision with no drive marked, which
+        // the next publication treats as "rebuild everything".
         self.conn.execute(
             "INSERT INTO meta(k, v) VALUES ('catalog_revision', 1)
              ON CONFLICT(k) DO UPDATE SET v = v + 1",
             [],
+        )?;
+        let revision = self.catalog_revision()?;
+        for d in drives {
+            self.conn.execute(
+                "INSERT INTO catalog_dirty(drive_id, revision) VALUES (?1, ?2)
+                 ON CONFLICT(drive_id) DO UPDATE SET revision = excluded.revision",
+                params![d.as_ref(), revision],
+            )?;
+        }
+        // Remember when the catalog first fell behind (health waits before calling it a problem).
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('catalog_pending_since', ?1)
+             ON CONFLICT(k) DO NOTHING",
+            [Self::now()],
         )?;
         Ok(())
     }
@@ -259,6 +348,9 @@ impl Index {
     }
 
     /// Check for completed versions that still need to be published.
+    ///
+    /// # Errors
+    /// On a database error.
     pub fn catalog_pending(&self) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(
@@ -274,12 +366,221 @@ impl Index {
         )?)
     }
 
-    pub(crate) fn record_catalog_publication(&self, revision: i64) -> Result<()> {
+    fn meta_value(&self, key: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT v FROM meta WHERE k=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Unix time the catalog was last published, if ever.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn catalog_published_at(&self) -> Result<Option<i64>> {
+        self.meta_value("catalog_published_at")
+    }
+
+    /// Unix time the catalog first fell behind, while it is pending. `None` when it isn't, or
+    /// for a pending state older than this bookkeeping.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn catalog_pending_since(&self) -> Result<Option<i64>> {
+        self.meta_value("catalog_pending_since")
+    }
+
+    /// Start the pending-age clock at `now` if none is running (a pending state that predates
+    /// the bookkeeping).
+    ///
+    /// # Errors
+    /// On a database error (including a read-only index).
+    pub fn note_catalog_pending_since(&self, now: i64) -> Result<()> {
         self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('catalog_pending_since', ?1) ON CONFLICT(k) DO NOTHING",
+            [now],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conn_for_test(&self, sql: &str) {
+        self.conn.execute(sql, []).unwrap();
+    }
+
+    /// Whether a publication is owed *and* due: pending, and either `min_interval_secs` is 0,
+    /// nothing was ever published, or the last publication is at least that old.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn catalog_due(&self, min_interval_secs: u64, now: i64) -> Result<bool> {
+        if !self.catalog_pending()? {
+            return Ok(false);
+        }
+        Ok(interval_elapsed(
+            self.catalog_published_at()?,
+            min_interval_secs,
+            now,
+        ))
+    }
+
+    pub(crate) fn set_file_drive(&self, path: &str, drive_id: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE files SET drive=?2 WHERE path=?1 AND drive IS NOT ?2")?
+            .execute(params![path, drive_id])?;
+        Ok(())
+    }
+
+    /// Catalogued files whose drive isn't recorded yet (uploaded before drives were stored).
+    pub(crate) fn catalog_paths_without_drive(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path FROM files WHERE drive IS NULL AND sha1 IS NOT NULL
+               AND length(version_key) != ?1",
+        )?;
+        let rows = st.query_map([NATIVE_VERSION_TAG_SIZE], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Drives that hold catalogued files.
+    pub(crate) fn catalog_drive_ids(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT DISTINCT drive FROM files WHERE drive IS NOT NULL AND sha1 IS NOT NULL
+               AND length(version_key) != ?1 ORDER BY drive",
+        )?;
+        let rows = st.query_map([NATIVE_VERSION_TAG_SIZE], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn drive_sample_path(&self, drive_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path FROM files WHERE drive = ?1 LIMIT 1",
+                [drive_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn recorded_drive(&self, id: &str) -> Result<Option<crate::drives::Drive>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT label, root, stable FROM drives WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(crate::drives::Drive {
+                        id: id.to_string(),
+                        label: row.get(0)?,
+                        root: std::path::PathBuf::from(row.get::<_, String>(1)?),
+                        stable: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// What the next publication has to rebuild: every drive, or just the dirty ones.
+    ///
+    /// Everything is rebuilt when a full republish was requested, when no per-drive record of
+    /// the published catalog exists (first publication, or an index from before drive tracking),
+    /// or when the revision is ahead of the published one with no drive marked (old bookkeeping).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub(crate) fn catalog_plan(&self) -> Result<CatalogPlan> {
+        let revision = self.catalog_revision()?;
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT drive_id FROM catalog_dirty ORDER BY drive_id")?;
+        let marked: Vec<String> = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let published: bool =
+            self.conn
+                .query_row("SELECT EXISTS (SELECT 1 FROM catalog_drives)", [], |r| {
+                    r.get(0)
+                })?;
+        let all = marked.is_empty() || !published || marked.iter().any(|d| d == ALL_DRIVES);
+        Ok(CatalogPlan {
+            revision,
+            all,
+            drives: if all {
+                self.catalog_drive_ids()?
+            } else {
+                marked
+            },
+        })
+    }
+
+    /// Per-drive summaries recorded by the last publications (labels, roots, counts).
+    pub(crate) fn catalog_drive_summaries(&self) -> Result<Vec<CatalogDrive>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, label, root, files, bytes FROM catalog_drives ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(CatalogDrive {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                root: r.get(2)?,
+                files: from_db(r.get(3)?),
+                bytes: from_db(r.get(4)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Record a completed publication of `plan`: `rebuilt` are the drives just written (a drive
+    /// in the plan but absent from `rebuilt` has no catalogued files). The published revision
+    /// moves only here, after every write succeeded. Drives marked dirty after the plan's
+    /// revision stay dirty.
+    pub(crate) fn record_catalog_publication(
+        &self,
+        plan: &CatalogPlan,
+        rebuilt: &[CatalogDrive],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        if plan.all {
+            tx.execute("DELETE FROM catalog_drives", [])?;
+        } else {
+            for d in &plan.drives {
+                tx.execute("DELETE FROM catalog_drives WHERE id = ?1", [d])?;
+            }
+        }
+        for d in rebuilt {
+            tx.execute(
+                "INSERT INTO catalog_drives(id, label, root, files, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET label=excluded.label, root=excluded.root,
+                   files=excluded.files, bytes=excluded.bytes",
+                params![d.id, d.label, d.root, to_db(d.files), to_db(d.bytes)],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM catalog_dirty WHERE revision <= ?1",
+            [plan.revision],
+        )?;
+        tx.execute(
             "INSERT INTO meta(k, v) VALUES ('catalog_published', ?1)
              ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)",
-            [revision],
+            [plan.revision],
         )?;
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES ('catalog_published_at', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [Self::now()],
+        )?;
+        if self.catalog_revision()? <= plan.revision {
+            tx.execute("DELETE FROM meta WHERE k='catalog_pending_since'", [])?;
+        } else {
+            // Changed again while publishing: the new debt starts now.
+            tx.execute(
+                "INSERT INTO meta(k, v) VALUES ('catalog_pending_since', ?1)
+                 ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                [Self::now()],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -502,21 +803,63 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn latest_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
-        self.version_chunks(path, false)
+        self.version_chunks(path)
     }
 
-    pub(crate) fn catalog_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
-        self.version_chunks(path, true)
+    /// One query for a drive's whole catalog: every file with a completed (or, while a newer
+    /// upload is incomplete, the last completed) version joined to that version's chunks, by
+    /// path then chunk order. Rows stream to `each` without being collected.
+    pub(crate) fn catalog_rows(
+        &self,
+        drive_id: &str,
+        mut each: impl FnMut(CatalogRow) -> Result<()>,
+    ) -> Result<()> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT f.path, f.size, f.mtime_ns, f.sha1, f.state,
+                    c.file_id, c.chunk_index, c.offset, c.len, c.sealed_key, c.content_sha1,
+                    c.batch_fguid, c.cvt, c.uploaded_at
+             FROM files f JOIN chunks c ON c.path = f.path AND c.sealed_key = f.version_key
+             WHERE f.drive = ?1 AND f.sha1 IS NOT NULL AND length(f.version_key) != ?2
+             ORDER BY f.path, c.file_id",
+        )?;
+        let mut rows = st.query(params![drive_id, NATIVE_VERSION_TAG_SIZE])?;
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(0)?;
+            each(CatalogRow {
+                stat: Stat {
+                    size: from_db(r.get(1)?),
+                    mtime_ns: r.get(2)?,
+                    inode: 0,
+                    ctime_ns: 0,
+                },
+                sha1: r.get(3)?,
+                state: FileState::from_i64(r.get(4)?),
+                chunk: ChunkRecord {
+                    file_id: from_db(r.get(5)?),
+                    path: String::new(),
+                    chunk_index: r.get(6)?,
+                    offset: from_db(r.get(7)?),
+                    len: usize::try_from(from_db(r.get(8)?)).unwrap_or(usize::MAX),
+                    sealed_key: r.get(9)?,
+                    content_sha1: r.get(10)?,
+                    batch_fguid: r.get(11)?,
+                    cvt: r.get(12)?,
+                    uploaded_at: r.get(13)?,
+                },
+                path,
+            })?;
+        }
+        Ok(())
     }
 
-    fn version_chunks(&self, path: &str, include_dirty: bool) -> Result<Vec<ChunkRecord>> {
+    fn version_chunks(&self, path: &str) -> Result<Vec<ChunkRecord>> {
         let mut st = self.conn.prepare_cached(
             "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
              FROM chunks WHERE path = ?1 AND sealed_key = (
-               SELECT version_key FROM files WHERE path = ?1 AND (state = 1 OR ?2))
+               SELECT version_key FROM files WHERE path = ?1 AND state = 1)
              ORDER BY file_id",
         )?;
-        let rows = st.query_map(params![path, include_dirty], |r| {
+        let rows = st.query_map(params![path], |r| {
             Ok(ChunkRecord {
                 file_id: from_db(r.get(0)?),
                 path: path.to_string(),
@@ -581,37 +924,28 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn uploaded(&self) -> Result<Vec<FileRow>> {
-        self.completed_files(false)
+        self.completed_files()
     }
 
-    pub(crate) fn catalog_files(&self) -> Result<Vec<FileRow>> {
-        self.completed_files(true)
-    }
-
-    fn completed_files(&self, for_catalog: bool) -> Result<Vec<FileRow>> {
+    fn completed_files(&self) -> Result<Vec<FileRow>> {
         let mut st = self.conn.prepare_cached(
             "SELECT path, size, mtime_ns, inode, ctime_ns, sha1, state FROM files
-             WHERE (NOT ?1 AND state = 1)
-                OR (?1 AND sha1 IS NOT NULL AND length(version_key) != ?2)
-             ORDER BY path",
+             WHERE state = 1 ORDER BY path",
         )?;
-        let rows = st.query_map(
-            [i64::from(for_catalog), NATIVE_VERSION_TAG_SIZE as i64],
-            |r| {
-                Ok(FileRow {
-                    path: r.get(0)?,
-                    stat: Stat {
-                        size: from_db(r.get(1)?),
-                        mtime_ns: r.get(2)?,
-                        inode: from_db(r.get(3)?),
-                        ctime_ns: r.get(4)?,
-                    },
-                    sha1: r.get(5)?,
-                    state: FileState::from_i64(r.get(6)?),
-                    reason: None,
-                })
-            },
-        )?;
+        let rows = st.query_map([], |r| {
+            Ok(FileRow {
+                path: r.get(0)?,
+                stat: Stat {
+                    size: from_db(r.get(1)?),
+                    mtime_ns: r.get(2)?,
+                    inode: from_db(r.get(3)?),
+                    ctime_ns: r.get(4)?,
+                },
+                sha1: r.get(5)?,
+                state: FileState::from_i64(r.get(6)?),
+                reason: None,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -781,6 +1115,33 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_from_before_drive_tracking_is_migrated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL,
+                   mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, ctime_ns INTEGER NOT NULL,
+                   sha1 BLOB, version_key BLOB, state INTEGER NOT NULL, reason TEXT,
+                   updated_at INTEGER NOT NULL);
+                 CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+                 INSERT INTO files VALUES('/a', 1, 1, 1, 1, x'01', x'6b6579', 1, NULL, 1);
+                 INSERT INTO meta VALUES('catalog_revision', 3), ('catalog_published', 2);",
+            )
+            .unwrap();
+        }
+        let ix = Index::open(&path).unwrap();
+        // Pending from the old bookkeeping, with no drive marked: everything is rebuilt.
+        assert!(ix.catalog_pending().unwrap());
+        let plan = ix.catalog_plan().unwrap();
+        assert!(plan.all && plan.revision == 3);
+        assert_eq!(ix.catalog_paths_without_drive().unwrap(), ["/a"]);
+        assert!(ix.catalog_pending_since().unwrap().is_none());
+        Index::open(&path).unwrap(); // reopening is a no-op
+    }
 
     fn st(size: u64, mtime: i64) -> Stat {
         Stat {

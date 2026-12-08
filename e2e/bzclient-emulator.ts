@@ -299,6 +299,11 @@ async function checkDaemon(): Promise<void> {
       && (b.last_backup_at ?? 0) > (before.last_backup_at ?? 0) && b;
   });
   check(uploaded !== false, 'daemon: new file uploaded by an event-driven pass (pending 0, last_backup_at advanced)', JSON.stringify(statusJson().backups) + '\n' + dump());
+  // The daemon throttles catalog publication (default: once per 15 min), so the upload leaves
+  // it pending; that is reported but is not a health condition yet.
+  const throttled = defaultBackup(statusJson()) as unknown as { catalog_pending?: boolean; health: Array<{ condition: string }> };
+  check(throttled.catalog_pending === true && !throttled.health.some((h) => h.condition === 'catalog'),
+    'daemon: the catalog is held back by the throttle (pending, not a health condition)', JSON.stringify(throttled));
   const restoredAdded = path.join(tmp, 'restored-added.txt');
   // FSEvents reports canonical paths (/private/var/... for a /var/... tmpdir); restore canonicalizes
   // the plain tree path the same way.
@@ -344,6 +349,8 @@ async function checkDaemon(): Promise<void> {
   const stopped = statusJson();
   check(!stopped.daemon.running && stopped.daemon.state === 'stopped' && stopped.daemon.pid === null, 'daemon: status shows running false after SIGTERM', JSON.stringify(stopped.daemon));
   daemon = null;
+  const flushed = defaultBackup(stopped) as unknown as { catalog_pending?: boolean };
+  check(flushed.catalog_pending === false, 'daemon: a clean shutdown publishes the pending catalog', JSON.stringify(flushed));
 }
 
 try {
@@ -390,8 +397,17 @@ try {
   r = bz(['backup']);
   check(r.ok && /1 new\/changed/.test(r.out) && /1 batch\(es\) accepted/.test(r.out), 'second backup uploads only the change', r.out);
   check(r.out.includes('catalog upload failed'), 'catalog failure survives accepted file upload', r.out);
+  // Pending is reported either way; it is a health condition only past 2x the (default 15 min)
+  // publication interval, or at once when publication is unthrottled.
   r = bz(['status', '--check']);
-  check(!r.ok && r.out.includes('CATALOG:'), 'status flags outstanding catalog publication', r.out);
+  check(r.ok && !r.out.includes('CATALOG:'), 'a freshly pending catalog is not yet a health condition', r.out);
+  r = bz(['status', '--all', '--json']);
+  const pendingBackup = JSON.parse(r.out).backups.find((b: { name: string }) => b.name === 'default');
+  check(pendingBackup?.catalog_pending === true && typeof pendingBackup.catalog_pending_since === 'number'
+    && !pendingBackup.health.some((h: { condition: string }) => h.condition === 'catalog'),
+  'status --json reports the pending catalog without a catalog condition', r.out);
+  r = bz(['status', '--check'], { BZCLIENT_CATALOG_INTERVAL_MIN: '0' });
+  check(!r.ok && r.out.includes('CATALOG:'), 'unthrottled, status flags outstanding catalog publication', r.out);
   fs.rmdirSync(catalogPath);
   fs.renameSync(originalCatalog, catalogPath);
 

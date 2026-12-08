@@ -568,6 +568,7 @@ pub async fn setup_recovery(p: &Profile) -> Result<RecoverySetup> {
         CatalogOptions {
             key: &keys.catalog_key,
             name: &p.name,
+            min_interval: std::time::Duration::ZERO,
         },
     )
     .await?;

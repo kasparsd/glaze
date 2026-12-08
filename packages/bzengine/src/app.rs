@@ -29,6 +29,8 @@ pub struct HealthInputs<'a> {
     pub sources: &'a [String],
     pub max_age_hours: u64,
     pub max_drive_absence_days: u64,
+    /// The publication throttle; a pending catalog is a problem only after twice this long.
+    pub catalog_interval_secs: u64,
     pub now: i64,
 }
 
@@ -37,6 +39,9 @@ pub struct HealthReport {
     pub counts: Counts,
     pub drives: Vec<StoredDrive>,
     pub last_backup_at: Option<i64>,
+    /// Completed versions the published catalog lacks (normal between throttled publications).
+    pub catalog_pending: bool,
+    pub catalog_pending_since: Option<i64>,
 }
 
 /// Evaluate health for a profile directory: reads the recovery key's presence from disk, so
@@ -61,6 +66,7 @@ pub fn evaluate_profile_health(
             sources: &meta.sources,
             max_age_hours: limits.max_age_hours,
             max_drive_absence_days: limits.max_drive_absence_days,
+            catalog_interval_secs: crate::catalog::publish_interval().as_secs(),
             now: chrono::Utc::now().timestamp(),
         },
     )
@@ -93,12 +99,43 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
     if inputs.backblaze {
         conditions.push(("unverified", "Backblaze destination: pod acknowledgement confirms transport only; restore is unverified".into()));
     }
-    if inputs.registered
-        && !inputs.backblaze
-        && !inputs.missing_recovery
-        && index.catalog_pending()?
-    {
-        conditions.push(("catalog", "recovery catalog publication is pending".into()));
+    let watching_catalog = inputs.registered && !inputs.backblaze && !inputs.missing_recovery;
+    let catalog_pending = watching_catalog && index.catalog_pending()?;
+    let mut catalog_pending_since = if catalog_pending {
+        index.catalog_pending_since()?
+    } else {
+        None
+    };
+    if catalog_pending {
+        // Throttled publication leaves the catalog pending for up to one interval by design.
+        // Emit the condition only once it is overdue (pending longer than twice the interval).
+        // A pending state with no recorded age (from before it was tracked) starts its clock now.
+        let known = catalog_pending_since.is_some();
+        let since = if let Some(t) = catalog_pending_since {
+            t
+        } else {
+            // Best effort: a read-only index just starts the clock again on the next check.
+            let _ = index.note_catalog_pending_since(inputs.now);
+            catalog_pending_since = Some(inputs.now);
+            inputs.now
+        };
+        let patience =
+            i64::try_from(inputs.catalog_interval_secs.saturating_mul(2)).unwrap_or(i64::MAX);
+        let waited = inputs.now.saturating_sub(since).max(0);
+        let overdue = if inputs.catalog_interval_secs == 0 {
+            true
+        } else {
+            waited > patience
+        };
+        if overdue && known {
+            conditions.push((
+                "catalog",
+                format!(
+                    "recovery catalog not published for {}",
+                    human_duration(waited)
+                ),
+            ));
+        }
     }
     let counts = if inputs.backblaze {
         index.counts_backblaze()?
@@ -172,7 +209,18 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
         counts,
         drives,
         last_backup_at,
+        catalog_pending,
+        catalog_pending_since,
     })
+}
+
+fn human_duration(secs: i64) -> String {
+    let m = secs.max(0) / 60;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
 }
 
 pub fn human_age(secs: i64) -> String {
@@ -210,4 +258,79 @@ pub fn seal_pipeline(
         }
     });
     (rx, producer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(now: i64, interval_secs: u64) -> HealthInputs<'static> {
+        HealthInputs {
+            backblaze: false,
+            registered: true,
+            missing_recovery: false,
+            sources: &[],
+            max_age_hours: 26,
+            max_drive_absence_days: 7,
+            catalog_interval_secs: interval_secs,
+            now,
+        }
+    }
+
+    fn has_catalog(r: &HealthReport) -> bool {
+        r.conditions.iter().any(|(c, _)| *c == "catalog")
+    }
+
+    #[test]
+    fn a_throttled_pending_catalog_is_not_a_problem_until_twice_the_interval() {
+        let ix = Index::open_in_memory().unwrap();
+        ix.request_catalog_publication().unwrap();
+        let since = ix.catalog_pending_since().unwrap().unwrap();
+        let interval = 15 * 60;
+
+        // Still reported as pending, but not as a health condition.
+        let r = evaluate_health(&ix, inputs(since + 60, interval)).unwrap();
+        assert!(r.catalog_pending && r.catalog_pending_since == Some(since));
+        assert!(!has_catalog(&r));
+        assert!(!has_catalog(
+            &evaluate_health(&ix, inputs(since + 2 * 15 * 60, interval)).unwrap()
+        ));
+        // Past 2x the interval it is.
+        let r = evaluate_health(&ix, inputs(since + 2 * 15 * 60 + 1, interval)).unwrap();
+        assert!(has_catalog(&r) && r.catalog_pending);
+        // With the throttle off, any pending catalog is flagged as before.
+        assert!(has_catalog(
+            &evaluate_health(&ix, inputs(since + 1, 0)).unwrap()
+        ));
+    }
+
+    #[test]
+    fn an_unknown_pending_age_starts_its_clock_instead_of_flagging() {
+        let ix = Index::open_in_memory().unwrap();
+        // Pending by the old bookkeeping, with no recorded age.
+        ix.conn_for_test(
+            "INSERT INTO meta VALUES('catalog_revision', 2), ('catalog_published', 1)",
+        );
+        assert!(ix.catalog_pending().unwrap() && ix.catalog_pending_since().unwrap().is_none());
+        let interval = 900;
+        let r = evaluate_health(&ix, inputs(10_000, interval)).unwrap();
+        assert!(r.catalog_pending && !has_catalog(&r));
+        assert_eq!(ix.catalog_pending_since().unwrap(), Some(10_000));
+        assert_eq!(r.catalog_pending_since, Some(10_000));
+        // From then on it ages normally, and the detail is readable.
+        assert!(!has_catalog(
+            &evaluate_health(&ix, inputs(10_000 + 1800, interval)).unwrap()
+        ));
+        let r = evaluate_health(&ix, inputs(10_000 + 7800, interval)).unwrap();
+        let (_, detail) = r.conditions.iter().find(|(c, _)| *c == "catalog").unwrap();
+        assert_eq!(detail, "recovery catalog not published for 2h 10m");
+    }
+
+    #[test]
+    fn no_catalog_condition_when_nothing_is_pending() {
+        let ix = Index::open_in_memory().unwrap();
+        let r = evaluate_health(&ix, inputs(1_000_000, 900)).unwrap();
+        assert!(!r.catalog_pending && r.catalog_pending_since.is_none());
+        assert!(!has_catalog(&r));
+    }
 }

@@ -7,7 +7,7 @@
 
 use crate::drives::{Drive, DriveCache};
 use crate::error::{Error, Result};
-use crate::index::{ChunkRecord, FileState, Index, Stat};
+use crate::index::{CatalogDrive, ChunkRecord, FileState, Index, Stat};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use bzkit::crypto;
@@ -15,9 +15,24 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+
+/// Environment variable: minutes between catalog publications in daemon/watch mode (0 = every
+/// pass).
+pub const INTERVAL_ENV: &str = "BZCLIENT_CATALOG_INTERVAL_MIN";
+/// Default minutes between catalog publications in daemon/watch mode.
+pub const DEFAULT_INTERVAL_MIN: u64 = 15;
+
+/// The catalog publication throttle: `BZCLIENT_CATALOG_INTERVAL_MIN` minutes (default 15).
+#[must_use]
+pub fn publish_interval() -> std::time::Duration {
+    let minutes = std::env::var(INTERVAL_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_INTERVAL_MIN);
+    std::time::Duration::from_secs(minutes.saturating_mul(60))
+}
 
 /// Hard cap on an inflated segment, against a hostile or corrupt blob.
 const MAX_INFLATED: u64 = 4 << 30;
@@ -73,6 +88,18 @@ impl Segment {
         self.files.iter().map(|f| f.size).sum()
     }
 
+    /// The drive summary the `meta` blob lists.
+    #[must_use]
+    pub fn summary(&self) -> CatalogDrive {
+        CatalogDrive {
+            id: self.drive.id.clone(),
+            label: self.drive.label.clone(),
+            root: self.drive.root.clone(),
+            files: self.files.len() as u64,
+            bytes: self.bytes(),
+        }
+    }
+
     /// The absolute path of `f` on this machine.
     #[must_use]
     pub fn path_of(&self, f: &FileEntry) -> PathBuf {
@@ -87,7 +114,7 @@ impl Segment {
 }
 
 /// The drive of `path`, walking up to the nearest existing ancestor (the file may be gone).
-fn drive_for(cache: &mut DriveCache, path: &Path) -> Result<Drive> {
+pub(crate) fn drive_for(cache: &mut DriveCache, path: &Path) -> Result<Drive> {
     let mut cur = Some(path);
     while let Some(p) = cur {
         if let Ok(d) = cache.drive_of(p) {
@@ -115,64 +142,186 @@ fn relative(root: &Path, path: &Path) -> String {
     }
 }
 
-/// Build one segment per drive from the index's uploaded files.
+/// Record the drive of every catalogued file that has none yet (rows uploaded before drives
+/// were stored, or imported). One filesystem probe per volume, not per file.
+///
+/// # Errors
+/// On a database error, or a path whose drive can't be determined.
+pub fn assign_drives(index: &Index, cache: &mut DriveCache) -> Result<()> {
+    for path in index.catalog_paths_without_drive()? {
+        let drive = drive_for(cache, Path::new(&path))?;
+        index.set_file_drive(&path, &drive.id)?;
+    }
+    Ok(())
+}
+
+/// Describe the drive `id` for a segment: probe a file known to live on it, else fall back to
+/// what the index recorded about the volume. The probed drive must carry the same id.
+///
+/// # Errors
+/// If the drive holds no files and isn't recorded.
+pub fn drive_info(index: &Index, cache: &mut DriveCache, id: &str) -> Result<DriveInfo> {
+    let probed = index
+        .drive_sample_path(id)?
+        .and_then(|p| drive_for(cache, Path::new(&p)).ok())
+        .filter(|d| d.id == id);
+    let drive = match probed {
+        Some(d) => d,
+        None => index
+            .recorded_drive(id)?
+            .ok_or_else(|| Error::Other(format!("drive {id}: unknown")))?,
+    };
+    Ok(DriveInfo {
+        id: drive.id,
+        label: drive.label,
+        root: drive.root.to_string_lossy().into_owned(),
+    })
+}
+
+/// Stream one drive's catalog entries, in path order, to `emit`: one set-based query, one entry
+/// in memory at a time.
+fn stream_drive(
+    index: &Index,
+    drive: &DriveInfo,
+    mut emit: impl FnMut(FileEntry) -> Result<()>,
+) -> Result<()> {
+    let root = Path::new(&drive.root);
+    let mut current: Option<(String, FileEntry, u64, bool)> = None;
+    let mut finish = |cur: Option<(String, FileEntry, u64, bool)>| -> Result<()> {
+        if let Some((_, mut entry, end, derive)) = cur {
+            if derive {
+                // The row's stat describes the changed local file. Keep the last completed
+                // bytes, and let the next scan reconcile their stat after recovery.
+                entry.size = end;
+                entry.mtime_ns = 0;
+            }
+            emit(entry)?;
+        }
+        Ok(())
+    };
+    index.catalog_rows(&drive.id, |row| {
+        if current.as_ref().map(|c| c.0.as_str()) != Some(row.path.as_str()) {
+            finish(current.take())?;
+            let uploaded = row.state == FileState::Uploaded;
+            current = Some((
+                row.path.clone(),
+                FileEntry {
+                    p: relative(root, Path::new(&row.path)),
+                    size: if uploaded { row.stat.size } else { 0 },
+                    mtime_ns: if uploaded { row.stat.mtime_ns } else { 0 },
+                    sha1: hex::encode(row.sha1.unwrap_or_default()),
+                    chunks: Vec::new(),
+                },
+                0,
+                !uploaded,
+            ));
+        }
+        let c = row.chunk;
+        if let Some((_, entry, end, _)) = current.as_mut() {
+            *end = (*end).max(c.offset.saturating_add(c.len as u64));
+            entry.chunks.push(ChunkEntry {
+                fid: format!("{:016x}", c.file_id),
+                i: c.chunk_index,
+                off: c.offset,
+                len: c.len,
+                sk: B64.encode(&c.sealed_key),
+                cs: hex::encode(&c.content_sha1),
+                fg: c.batch_fguid,
+                cvt: c.cvt,
+                at: c.uploaded_at,
+            });
+        }
+        Ok(())
+    })?;
+    finish(current.take())
+}
+
+/// Build one drive's segment in memory.
+///
+/// # Errors
+/// On a database error.
+pub fn build_drive(index: &Index, drive: &DriveInfo, next_file_id: u64) -> Result<Segment> {
+    let mut files = Vec::new();
+    stream_drive(index, drive, |f| {
+        files.push(f);
+        Ok(())
+    })?;
+    Ok(Segment {
+        v: 1,
+        drive: drive.clone(),
+        next_file_id,
+        files,
+    })
+}
+
+/// Build one segment per drive from the index's uploaded files (a full rebuild).
 ///
 /// # Errors
 /// On a database error, or a path whose drive can't be determined.
 pub fn build(index: &Index, cache: &mut DriveCache) -> Result<Vec<Segment>> {
+    assign_drives(index, cache)?;
     let next_file_id = index.next_file_id()?.unwrap_or(0);
-    let mut by_drive: BTreeMap<String, Segment> = BTreeMap::new();
-    for row in index.catalog_files()? {
-        let chunks = index.catalog_version(&row.path)?;
-        if chunks.is_empty() {
-            continue;
+    let mut segments = Vec::new();
+    for id in index.catalog_drive_ids()? {
+        let info = drive_info(index, cache, &id)?;
+        let seg = build_drive(index, &info, next_file_id)?;
+        if !seg.files.is_empty() {
+            segments.push(seg);
         }
-        let path = Path::new(&row.path);
-        let drive = drive_for(cache, path)?;
-        let seg = by_drive.entry(drive.id.clone()).or_insert_with(|| Segment {
-            v: 1,
-            drive: DriveInfo {
-                id: drive.id.clone(),
-                label: drive.label.clone(),
-                root: drive.root.to_string_lossy().into_owned(),
-            },
-            next_file_id,
-            files: Vec::new(),
-        });
-        let (size, mtime_ns) = if row.state == FileState::Uploaded {
-            (row.stat.size, row.stat.mtime_ns)
-        } else {
-            // The row's stat describes the changed local file. Keep the last completed
-            // bytes, and let the next scan reconcile their stat after recovery.
-            let size = chunks
-                .iter()
-                .map(|c| c.offset.saturating_add(c.len as u64))
-                .max()
-                .unwrap_or(0);
-            (size, 0)
-        };
-        seg.files.push(FileEntry {
-            p: relative(&drive.root, path),
-            size,
-            mtime_ns,
-            sha1: hex::encode(row.sha1.unwrap_or_default()),
-            chunks: chunks
-                .iter()
-                .map(|c| ChunkEntry {
-                    fid: format!("{:016x}", c.file_id),
-                    i: c.chunk_index,
-                    off: c.offset,
-                    len: c.len,
-                    sk: B64.encode(&c.sealed_key),
-                    cs: hex::encode(&c.content_sha1),
-                    fg: c.batch_fguid.clone(),
-                    cvt: c.cvt.clone(),
-                    at: c.uploaded_at,
-                })
-                .collect(),
-        });
     }
-    Ok(by_drive.into_values().collect())
+    Ok(segments)
+}
+
+/// Build and seal one drive's segment without holding it in memory: entries are serialized
+/// straight into the deflate stream. The bytes open as the same [`Segment`] `build_drive` +
+/// [`seal`] would produce. `None` when the drive has no catalogued files.
+///
+/// # Errors
+/// On a database, encoding or crypto failure.
+pub fn seal_drive(
+    index: &Index,
+    key: &[u8],
+    hguid: &str,
+    drive: &DriveInfo,
+    next_file_id: u64,
+) -> Result<Option<(Vec<u8>, CatalogDrive)>> {
+    let enc = |e: serde_json::Error| Error::Other(format!("catalog: {e}"));
+    let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
+    z.write_all(b"{\"v\":1,\"drive\":")?;
+    serde_json::to_writer(&mut z, drive).map_err(enc)?;
+    write!(z, ",\"next_file_id\":{next_file_id},\"files\":[")?;
+    let (mut files, mut bytes) = (0_u64, 0_u64);
+    let mut line = Vec::with_capacity(4096);
+    stream_drive(index, drive, |f| {
+        if files > 0 {
+            z.write_all(b",")?;
+        }
+        // One write per entry: serde's many tiny writes are costly through the encoder.
+        line.clear();
+        serde_json::to_writer(&mut line, &f).map_err(enc)?;
+        z.write_all(&line)?;
+        files += 1;
+        bytes += f.size;
+        Ok(())
+    })?;
+    if files == 0 {
+        return Ok(None);
+    }
+    z.write_all(b"]}")?;
+    let (nonce, ct) = crypto::aead_seal(key, &z.finish()?, &aad(hguid, &drive.id))?;
+    let mut out = Vec::with_capacity(12 + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(Some((
+        out,
+        CatalogDrive {
+            id: drive.id.clone(),
+            label: drive.label.clone(),
+            root: drive.root.clone(),
+            files,
+            bytes,
+        },
+    )))
 }
 
 fn aad(hguid: &str, drive_id: &str) -> Vec<u8> {
@@ -217,7 +366,8 @@ pub fn open(key: &[u8], hguid: &str, drive_id: &str, blob: &[u8]) -> Result<Segm
     Ok(seg)
 }
 
-/// Rebuild index rows from a segment. Returns the number of files imported.
+/// Rebuild index rows from a segment. Returns the number of files imported. Rows get no drive:
+/// the first publication from this machine assigns them to its own volumes.
 ///
 /// # Errors
 /// On a malformed entry or a database error.
@@ -262,13 +412,13 @@ pub fn import(index: &Index, seg: &Segment) -> Result<usize> {
 ///
 /// # Errors
 /// On an encoding failure.
-pub fn meta_json(name: &str, segments: &[Segment]) -> Result<Vec<u8>> {
-    let drives: Vec<_> = segments
+pub fn meta_json(name: &str, drives: &[CatalogDrive]) -> Result<Vec<u8>> {
+    let drives: Vec<_> = drives
         .iter()
-        .map(|s| {
+        .map(|d| {
             serde_json::json!({
-                "id": s.drive.id, "label": s.drive.label, "root": s.drive.root,
-                "files": s.files.len(), "bytes": s.bytes(),
+                "id": d.id, "label": d.label, "root": d.root,
+                "files": d.files, "bytes": d.bytes,
             })
         })
         .collect();
@@ -352,7 +502,7 @@ mod tests {
         import(&dst, &seg).unwrap(); // idempotent
 
         let meta: serde_json::Value =
-            serde_json::from_slice(&meta_json("work", &segs).unwrap()).unwrap();
+            serde_json::from_slice(&meta_json("work", &[segs[0].summary()]).unwrap()).unwrap();
         assert_eq!(meta["drives"][0]["files"], 2);
         // A later incomplete replacement must not erase the recoverable version.
         src.mark_pending(&fp, &Stat { size: 99, ..st }).unwrap();
@@ -368,8 +518,10 @@ mod tests {
         assert_eq!(file.sha1, hex::encode([1; 20]));
         assert_eq!(file.chunks[0].fid, format!("{first:016x}"));
         assert_eq!(file.chunks.len(), 1);
-        assert!(!String::from_utf8(meta_json("work", &segs).unwrap())
-            .unwrap()
-            .contains("a b.txt"));
+        assert!(
+            !String::from_utf8(meta_json("work", &[segs[0].summary()]).unwrap())
+                .unwrap()
+                .contains("a b.txt")
+        );
     }
 }

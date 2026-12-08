@@ -11,7 +11,7 @@ use bzengine::app::{
     evaluate_profile_health, human_age, HealthCondition, HealthLimits, HealthReport, ProfileFlags,
     HEALTH_CONDITIONS,
 };
-use bzengine::backup::{upload_pass, BackupOptions, CatalogOptions};
+use bzengine::backup::{flush_catalog, upload_pass, BackupOptions, CatalogOptions};
 use bzengine::daemon::{self, DaemonState, Supervisor};
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
@@ -545,7 +545,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             let none = Excludes::new(Vec::new(), &[], &[])?; // explicit files: no exclude rules
             let r = scan::scan_paths(&ix, &absolute(&files)?, &none)?;
             print_scan(&ctx, &r);
-            pass(&ctx, &ix, upload)?;
+            pass(&ctx, &ix, upload, Duration::ZERO)?;
         }
         Cmd::Watch {
             sources,
@@ -619,7 +619,7 @@ fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
     let ix = ctx.profile.index()?;
     let r = scan::scan(&ix, &plan.roots, &ctx.profile.excludes(&plan.excludes)?)?;
     print_scan(ctx, &r);
-    pass(ctx, &ix, upload)
+    pass(ctx, &ix, upload, Duration::ZERO)
 }
 
 // ============================================================================
@@ -1207,7 +1207,9 @@ fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
     }
 }
 
-fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
+/// One upload pass. `catalog_interval` throttles catalog publication (watch and daemon pass the
+/// configured interval); one-off commands pass zero, so the backup is recoverable when they end.
+fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> AnyResult<()> {
     let opts = UploadOptions {
         chunk_plaintext: CHUNK_PLAINTEXT_DEFAULT,
         max_batch_bytes: args.max_batch_bytes,
@@ -1250,6 +1252,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
             catalog: catalog_key.as_deref().map(|key| CatalogOptions {
                 key,
                 name: &ctx.profile.name,
+                min_interval: catalog_interval,
             }),
         },
         |_| {},
@@ -1315,6 +1318,8 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
 const RETRY_AFTER: Duration = Duration::from_secs(120);
 /// How often a daemon's watch loop wakes to poll for pause, stop and recorded-source changes.
 const TICK: Duration = Duration::from_secs(1);
+/// How often a watch loop checks whether a throttled catalog publication has come due.
+const CATALOG_CHECK: Duration = Duration::from_secs(30);
 
 /// What a watch loop owes: a pass held back by a pause, a retry after a failure, the next
 /// full rescan. Only the daemon (a `Supervisor`) uses these.
@@ -1323,6 +1328,7 @@ struct Owed {
     retry_at: Option<Instant>,
     next_rescan: Option<Instant>,
     next_meta_check: Instant,
+    next_catalog_check: Instant,
 }
 
 /// Back up, then keep backing up as files change. With a `Supervisor` (the daemon) it also
@@ -1346,6 +1352,16 @@ fn watch(
             s.set_phase(name, p);
         }
     };
+    // Catalog publication is throttled here (see docs/approach/recovery.md); one-off commands
+    // publish at once.
+    let catalog_interval = bzengine::catalog::publish_interval();
+    let catalog_due = || -> bool {
+        !args.dry_run
+            && ctx.profile.catalog_key().is_some()
+            && ix
+                .catalog_due(catalog_interval.as_secs(), chrono::Utc::now().timestamp())
+                .unwrap_or(false)
+    };
     let full_scan = || -> bzengine::Result<()> {
         phase(DaemonState::Scanning);
         let r = scan::scan(&ix, roots, &excludes);
@@ -1362,7 +1378,7 @@ fn watch(
         owed.pass = false;
         owed.retry_at = None;
         phase(DaemonState::Uploading);
-        let r = pass(ctx, &ix, args);
+        let r = pass(ctx, &ix, args, catalog_interval);
         if let Some(s) = sup {
             s.finish_pass(name, r.as_ref().err().map(ToString::to_string));
         }
@@ -1376,6 +1392,7 @@ fn watch(
         retry_at: None,
         next_rescan: rescan.map(|d| Instant::now() + d),
         next_meta_check: Instant::now() + Duration::from_secs(30),
+        next_catalog_check: Instant::now() + CATALOG_CHECK,
     };
 
     full_scan()?;
@@ -1412,11 +1429,7 @@ fn watch(
                 if r.queued > 0 {
                     say!(ctx, "{} change(s) queued", r.queued);
                 }
-                if r.queued > 0
-                    || (!args.dry_run
-                        && ix.catalog_pending()?
-                        && ctx.profile.catalog_key().is_some())
-                {
+                if r.queued > 0 || catalog_due() {
                     if let Err(e) = attempt(&mut owed) {
                         // Keep watching through transient failures (network down, token refresh, …).
                         warn!(
@@ -1427,8 +1440,17 @@ fn watch(
                 }
             }
             WatchEvent::Tick => {
-                let Some(s) = sup else { return Ok(true) };
                 let now = Instant::now();
+                // A throttled catalog comes due with no file event to trigger a pass.
+                if now >= owed.next_catalog_check && !sup.is_some_and(Supervisor::paused) {
+                    owed.next_catalog_check = now + CATALOG_CHECK;
+                    if !sup.is_some_and(Supervisor::should_stop) && catalog_due() {
+                        if let Err(e) = attempt(&mut owed) {
+                            warn!(ctx, "catalog publication failed: {e}; will retry");
+                        }
+                    }
+                }
+                let Some(s) = sup else { return Ok(true) };
                 if s.should_stop() {
                     return Ok(false);
                 }
@@ -1467,7 +1489,52 @@ fn watch(
         }
         Ok(true)
     })?;
+    // Stopping cleanly (daemon shutdown, changed sources): don't leave the catalog behind.
+    if !args.dry_run {
+        flush_pending_catalog(ctx, &ix);
+    }
     Ok(())
+}
+
+/// Publish a pending catalog now, ignoring the throttle. Failure is only a warning: the catalog
+/// stays pending and the next run publishes it.
+fn flush_pending_catalog(ctx: &Ctx, ix: &Index) {
+    let Some(key) = ctx.profile.catalog_key() else {
+        return;
+    };
+    if !ix.catalog_pending().unwrap_or(false) {
+        return;
+    }
+    let _guard = ctx
+        .pass_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let result = ctx
+        .profile
+        .lock()
+        .map_err(Into::into)
+        .and_then(|_prefix_lock| {
+            let id = ctx.profile.identity()?;
+            ctx.rt
+                .block_on(flush_catalog(
+                    ix,
+                    id,
+                    CatalogOptions {
+                        key: &key,
+                        name: &ctx.profile.name,
+                        min_interval: Duration::ZERO,
+                    },
+                ))
+                .map_err(Box::<dyn std::error::Error + Send + Sync>::from)
+        });
+    match result {
+        Ok(Some(n)) => say!(ctx, "  catalog: {n} file(s) recoverable"),
+        Ok(None) => {}
+        Err(e) => warn!(
+            ctx,
+            "final catalog publication failed: {e}; it stays pending"
+        ),
+    }
 }
 
 // ============================================================================
