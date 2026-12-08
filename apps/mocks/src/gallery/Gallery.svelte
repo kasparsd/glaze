@@ -1,6 +1,7 @@
 <script lang="ts">
   import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
+  import { Logo } from '../lib/ui';
   import Showcase, { showcaseSize } from '../lib/platforms/Showcase.svelte';
   import { availabilityLabel, availabilityShort, notes, platformAvailability } from './notes';
   import { setup, setupJumps } from '../lib/model/setup.svelte';
@@ -81,7 +82,7 @@
 
 <div class="gallery">
   <header class="bar">
-    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; }}><strong>Glaze</strong> <span>platform mocks</span></a>
+    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; }}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
 
     <nav class="views">
       <button class:on={!focus && !showcase} onclick={() => { focus = null; showcase = false; }}>All platforms</button>
