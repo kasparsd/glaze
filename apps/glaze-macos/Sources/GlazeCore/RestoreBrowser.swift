@@ -233,7 +233,7 @@ public final class RestoreBrowserModel: ObservableObject {
 
     /// Back to the start of the current backup: one backed-up folder opens straight away, several show a list.
     private func restart(load: Bool) {
-        cache = [:]; selection = nil; search = ""; outcome = nil; loadError = nil
+        cache = [:]; selection = nil; search = ""; outcome = nil; loadError = nil; forwardStack = []
         folder = roots.count == 1 ? roots[0] : nil
         rebuild()
         if load { loadIfNeeded() }
@@ -254,14 +254,34 @@ public final class RestoreBrowserModel: ObservableObject {
 
     public func open(_ path: String) {
         folder = path; search = ""; selection = nil; outcome = nil
+        forwardStack = []
         rebuild(); loadIfNeeded()
     }
 
     public func goUp() {
         guard let folder, canGoUp else { return }
         let parent = (folder as NSString).deletingLastPathComponent
+        forwardStack.append(folder)
         self.folder = roots.contains(folder) ? nil : parent
         search = ""; selection = nil
+        rebuild(); loadIfNeeded()
+    }
+
+    /// The list of backed-up folders (several folders only).
+    public func openTop() {
+        guard roots.count > 1 else { return }
+        folder = nil; search = ""; selection = nil; outcome = nil
+        forwardStack = []
+        rebuild(); loadIfNeeded()
+    }
+
+    /// Places left with Back, most recent last: Forward returns to them.
+    private var forwardStack: [String] = []
+    public var canGoForward: Bool { !forwardStack.isEmpty }
+
+    public func goForward() {
+        guard let next = forwardStack.popLast() else { return }
+        folder = next; search = ""; selection = nil
         rebuild(); loadIfNeeded()
     }
 
@@ -271,7 +291,7 @@ public final class RestoreBrowserModel: ObservableObject {
         rebuild(); loadIfNeeded()
     }
 
-    func displayName(_ path: String) -> String {
+    public func displayName(_ path: String) -> String {
         path == home ? "Home folder" : ((path as NSString).lastPathComponent.isEmpty ? path : (path as NSString).lastPathComponent)
     }
 

@@ -7,7 +7,7 @@
    *   one row per backup (name, last upload, files waiting, problems, Backblaze note)
    *   hint (Full Disk Access only)
    *   the one primary action the state calls for
-   *   Back Up Now (Full Disk Access only), Pause Backups (hidden while paused)
+   *   Back Up Now (Full Disk Access only), Pause Backups (a switch on macOS)
    *   Restore Files…, Open Logs…
    *   Quit
    *
@@ -15,7 +15,7 @@
    * The CPU sparkline, progress bar, Settings… and Open Glaze that earlier mocks had
    * are not in the app: they are Future and live in the Settings mock only.
    */
-  import { Icon } from '../ui';
+  import { Icon, Toggle } from '../ui';
   import type { Purpose } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
   import { status } from '../model/status';
@@ -110,7 +110,13 @@
     {#if kind === 'needs-full-disk-access'}
       <button class="row" disabled={!store.canAct} onclick={() => store.backUpNow()}><Icon name="upload" size={15} />{L.backUpNow}</button>
     {/if}
-    {#if !store.isPaused}
+    {#if p === 'macos'}
+      {#if !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(kind)}
+        <!-- A standard Toggle (switch style): on while paused. -->
+        <div class="row switch"><Icon name="pause-circle" size={15} />{L.pause}<span class="grow"></span>
+          <Toggle checked={store.isPaused} label={L.pause} onchange={() => store.canAct && store.togglePause()} /></div>
+      {/if}
+    {:else if !store.isPaused}
       <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
     {/if}
     <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
@@ -169,18 +175,19 @@
   .row:hover :global(.g-icon), .row:hover kbd { color: inherit; }
   hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 0; }
 
-  /* macOS 26: glass badge for the state, system glass-prominent capsule button, rounded menu highlights.
-     MenuView.swift: StatusHeader.badge, PrimaryButton, MenuRow. */
-  :global(.p-macos) header > :global(.g-icon) {
-    width: 44px; height: 44px; padding: 12px; box-sizing: border-box; border-radius: 50%; flex: none;
-    color: #fff; background: color-mix(in srgb, var(--tone) 88%, transparent); box-shadow: var(--glass-edge), 0 2px 8px rgba(0,0,0,.15);
-  }
-  :global(.p-macos) header.tone-muted > :global(.g-icon) { color: var(--text-2); background: var(--glass-fill); }
+  /* macOS 26 (MenuView.swift): a MenuBarExtra in .window style, so the system draws the glass panel.
+     Inside: a tinted SF Symbol (no drawn badge), a standard borderedProminent button, borderless Button rows
+     (no custom hover highlight: no standard style provides one in a window panel), a Toggle for Pause. */
+  :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--tone); }
+  :global(.p-macos) header.tone-muted > :global(.g-icon) { color: var(--text-2); }
   :global(.p-macos) .backups { gap: 12px; }
-  :global(.p-macos) .cap { background: var(--glass-fill); box-shadow: var(--glass-edge); padding: 2px 7px; font-size: 10px; }
-  :global(.p-macos) .primary { border-radius: 999px; padding: 9px 0; box-shadow: var(--glass-edge), 0 2px 8px rgba(10,132,255,.3); }
+  :global(.p-macos) .primary { border-radius: 999px; padding: 9px 0; }
   :global(.p-macos) .actions { gap: 0; padding: 8px 8px 8px; }
-  :global(.p-macos) .row { padding: 6px 10px; border-radius: 8px; }
+  :global(.p-macos) .row { padding: 5px 8px; border-radius: 8px; }
+  :global(.p-macos) .row:hover { background: none; color: var(--text); }
+  :global(.p-macos) .row:hover :global(.g-icon), :global(.p-macos) .row:hover kbd { color: var(--text-2); }
+  :global(.p-macos) .row.switch { pointer-events: auto; }
+  .grow { flex: 1; }
   :global(.p-macos) .div { margin: 0 16px; }
 
   :global(.p-windows) .row { padding: 8px 10px; border-radius: 4px; }

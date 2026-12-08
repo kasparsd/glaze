@@ -73,8 +73,8 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       availability: 'implemented',
       summary: 'Source: apps/glaze-macos (RestoreBrowser.swift, RestoreView.swift); data from `bzclient --backup N ls --under <dir> --json`.',
       notes: [
-        'A native window (860 × 560): a list, a detail pane and a toolbar with back, refresh and a search field; a backup picker joins them when more than one Glaze backup can restore. The toolbar is the system’s own glass on macOS 26.',
-        'Browse by folder: one backed-up folder opens straight away, several show a list first (try the Drive not connected scenario). A folder opens with one click. Search looks at file names in the current folder and the folders inside it.',
+        'A native window (860 × 560) built from standard components: a NavigationSplitView (sidebar of backed-up folders when there are several), a Table (Name, Date Modified, Size) and an inspector with a grouped Form. The toolbar has back, forward, refresh, a Details toggle and the system search field (.searchable); a backup picker joins them when more than one Glaze backup can restore. The system draws the toolbar and sidebar as glass on macOS 26; the window chrome here follows light and dark.',
+        'Browse by folder: one backed-up folder opens straight away, several show a list first (try the Drive not connected scenario). A folder opens with a double-click or Return, like Finder’s list view. Search looks at file names in the current folder and the folders inside it.',
         'Deleted files (gone from the Mac, still in the backup) are greyed with a “Deleted” tag. A file the engine hasn’t uploaded yet says “Not backed up yet” and can’t be restored.',
         'Choosing a file lists its versions, newest first (`restore --version <uploaded_at>`). The latest is chosen by default.',
         'Restore copies into ~/Downloads/Restored from Glaze by default (Change… picks another folder). It never overwrites: a name that is taken gets a number, and an older version is named by its date. bzclient’s own error text is shown if a restore fails; on success, Show in Finder.',

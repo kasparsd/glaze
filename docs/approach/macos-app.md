@@ -160,27 +160,48 @@ are in [backblaze-takeover-verification.md](backblaze-takeover-verification.md).
 
 ## Design
 
-The app follows the current macOS design language (Liquid Glass, macOS 26) using system components, not custom drawing.
+The app is built from the platform's standard SwiftUI/AppKit components, so the system supplies Liquid Glass on macOS 26 and the classic look before. Rules: [`AGENTS.md`](../../AGENTS.md). Nothing is drawn to imitate a control: there are no custom-drawn views (the state glyphs are plain SF Symbols).
 
-**HIG rules applied (menu bar extra, windows, controls)**
+### Component choices per surface
 
-- The menu is a `MenuBarExtra` in `.window` style: the system supplies the glass panel, so the views draw no panel background of their own. Content sits on it with standard margins and `Divider`s.
-- Glass is for controls and status chrome, not content: the state badge, the Backblaze capsule, the setup choice cards and the buttons. Text and lists stay on the system background.
-- One prominent action per surface (`.glassProminent`), everything else secondary (`.glass`) or a plain menu row. Menu rows keep the standard menu look: accent highlight under the pointer or keyboard focus, and a real `⌘Q` shortcut on Quit.
-- The menu bar icon is a plain SF Symbol, so the system renders it as a template image (tinted for light/dark bars and wallpapers). Each state has its own shape, so status never depends on colour. It pulses while backing up, unless Reduce Motion is on.
-- Type uses text styles (`.body`, `.callout`, `.headline`), not fixed point sizes. Colours are semantic (`.primary`, `.secondary`, system green/orange/red, the accent colour); nothing is hard-coded except white on tinted glass.
-- Accessibility: the header is one labelled element, decorative badges are hidden from VoiceOver, icon-only buttons have labels, choice rows carry the selected trait, rows are focusable for keyboard navigation, and animations check Reduce Motion. Glass respects Reduce Transparency and Increase Contrast automatically; the fallback surfaces add a hairline outline when Increase Contrast is on.
-- Honest wording is unchanged: a Backblaze destination says "Uploaded", never "backed up".
+| Surface | Components | Why (HIG) |
+|---|---|---|
+| Menu bar panel | `MenuBarExtra(.window)`: `Label` + SF Symbol status header, `ProgressView(value:)` while uploading, `Button(.borderedProminent)` for the one primary action, borderless `Button` rows, `Toggle(.switch)` for Pause, `Divider` | [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar): menu bar extras. The system draws the panel, glass included on 26. |
+| Restore Files | `NavigationSplitView` (sidebar `List` of backed-up folders, shown only when there are several), detail `Table` (Name, Date Modified, Size, double-click or Return opens a folder), `.toolbar` (back, forward, backup `Picker`, refresh, Details), `.searchable`, `.navigationTitle`, `.inspector` with a grouped `Form` (version `Picker(.radioGroup)`, destination `LabeledContent`, default-action Restore), `ContentUnavailableView` | [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), [Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [Windows](https://developer.apple.com/design/human-interface-guidelines/windows). The system draws toolbar, sidebar and search as glass on 26. |
+| Setup | `Form(.grouped)`, `Picker(.radioGroup)` for the destination, `TextField` / `SecureField`, `LabeledContent`, `GroupBox` with a selectable monospaced `Text` for the recovery key, `Toggle(.checkbox)`, footer `Button`s: primary `.defaultAction` + `.borderedProminent`, Cancel `.cancelAction` | [Windows](https://developer.apple.com/design/human-interface-guidelines/windows), [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos): dialog buttons and default actions. |
 
-**Availability strategy**
+**Menu style decision: `.window`, not `.menu`.** Time Machine, Wi-Fi and Battery use plain menus because their status is a word or two. Glaze's header is a headline plus a sentence, each backup has a last-backup line, a pending count, a progress bar and several wrapped problem lines (for example the Full Disk Access instructions), and one primary action must stand out. An `NSMenu` item cannot wrap text or show a progress bar, so the same content would become truncated disabled items. A `.menu` would also drop the window-visibility probe that makes polling fast only while the panel is open. The panel therefore stays a `MenuBarExtra(.window)` that carries system controls only. Trade-off: no standard button style gives hover highlight in a window panel, so rows are `.borderless` buttons without one (accent highlight was bespoke drawing). If the status header ever shrinks to a single line, switch to `.menu`.
 
-`Package.swift` still targets macOS 13. Glass-era APIs (`glassEffect`, `.glass` / `.glassProminent` button styles) are used only behind `if #available(macOS 26, *)`, inside the small helpers in `GlazeUI/GlassSupport.swift` (`glazeSurface`, `glazeButton`). Older systems get a thin material with a hairline and `.bordered` / `.borderedProminent` buttons from the same call sites, so there is one view tree. Symbol effects are gated at macOS 14/15 the same way.
+### Availability matrix
 
-**How snapshots are rendered**
+Deployment target macOS 13. The build has zero availability warnings (the compiler enforces gating at this target).
 
-`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png` (light, plus `-dark` for `backed-up` and `setup-destination`; `setup-close-prompt` is the real `NSAlert` drawn by AppKit) with `ImageRenderer`. SwiftUI glass does render there, with two caveats:
+| Feature | Minimum macOS | Fallback |
+|---|---|---|
+| `NavigationSplitView`, `Table`, `Form(.grouped)`, `.searchable`, `.toolbar`, `MenuBarExtra`, `Picker(.radioGroup)`, `Toggle(.switch/.checkbox)` | 13 | none needed |
+| `.inspector` | 14 | `HSplitView` with the same detail view as a trailing pane |
+| `ContentUnavailableView` | 14 | a `VStack` of symbol, title and detail |
+| `buttonBorderShape(.capsule)` | 14 | system default rounded-rectangle button |
+| Symbol content transition `.replace` | 14 | no transition |
+| `symbolEffect(.pulse)` while backing up | 15 | static symbol (the symbol shape already differs per state) |
+| Liquid Glass on toolbar, sidebar, buttons, menu bar panel | 26 | the system's classic materials and bordered buttons (automatic) |
 
-- Glass is composited by the window server. `ImageRenderer` draws it as empty until the process has shown a window, so the tool keeps a tiny transparent window up for the run, and it must run outside a sandbox.
-- AppKit-backed controls (buttons, text fields, checkboxes) don't render, so `glazeSnapshotMode` swaps in drawn look-alikes. The menu panel and setup window chrome are drawn around the views over a wallpaper-like backdrop, to show translucency.
+`GlazeUI/GlassSupport.swift` holds these gates and the `glazeLegacyStyle` environment value (default: not available on 26). Views read it for choices that are theirs to make (today: button shape). Light/dark, Reduce Motion, Reduce Transparency and Increase Contrast come from the system components.
 
-Capturing a real window instead (`screencapture`, ScreenCaptureKit) needs Screen Recording permission, which a build shell lacks. The images show the intended look; they are not screenshots of the live panel.
+### Universal binaries
+
+`scripts/build-app.sh` builds Glaze with `swift build -c release --arch arm64 --arch x86_64` and bzclient for `aarch64-apple-darwin` and `x86_64-apple-darwin` joined by `lipo`. Both use `MACOSX_DEPLOYMENT_TARGET=13.0`. The script prefers rustup's toolchain (a Homebrew `rustc` has only the host std) and prints `lipo -info` and `vtool` minos for every slice. CI builds the app, then fails if any binary lacks a slice or has minos above 13, and smoke-tests the x86_64 bzclient under Rosetta.
+
+### How snapshots are rendered
+
+`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png`; `GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy` writes the legacy set. Each scenario is hosted in a real offscreen `NSWindow` (`NSHostingController` for the setup and restore windows, so SwiftUI toolbars, search and inspector become real `NSToolbar` items; `NSHostingView` inside an effect view for the menu panel) and captured with `bitmapImageRepForCachingDisplay` + `cacheDisplay`. Real AppKit controls appear; there are no look-alikes in the product views or the tool.
+
+Limitations, stated plainly:
+
+- The tool process is not the active app, so controls draw in their inactive look: no accent on the prominent button, dimmed title text and traffic lights.
+- `cacheDisplay` does not capture window-server glass. The 26 set therefore shows the toolbar and panel as flat system fills, not Liquid Glass, and the glass panel stand-in (`NSGlassEffectView`) desaturates the tinted symbols. The legacy menu images use a popover-material view and show symbol tints.
+- `GLAZE_SNAPSHOT_LEGACY=1` flips the choices the views make themselves. It cannot make macOS 27 draw macOS 13 controls: the legacy images show this system's controls with the legacy-style environment value, not a pre-26 OS.
+- The menu panel's own chrome is not part of the SwiftUI view, so it is a stand-in in the tool (glass or material view). The real panel is the system's.
+- Needs to run outside a sandbox (in a sandbox the windows render empty). Dark menu images use the material stand-in.
+- The live running app is the final proof; these images are not screenshots of it.
+

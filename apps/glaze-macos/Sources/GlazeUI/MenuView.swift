@@ -2,14 +2,19 @@ import SwiftUI
 import AppKit
 import GlazeCore
 
+/// The menu bar panel. It is a `MenuBarExtra` in `.window` style, so the system draws the panel (glass on
+/// macOS 26); the content is standard controls only: `Button` (borderedProminent for the one primary action,
+/// borderless for rows), `Toggle` for Pause, `Label`, `ProgressView` and `Divider`.
 public struct MenuView: View {
     @ObservedObject var store: StatusStore
     let actions: MenuActions
-    @Environment(\.glazeSnapshotMode) private var snapshot
+    /// The snapshot tool renders without the window probe (there is no menu bar panel to watch).
+    var observesWindow = true
 
-    public init(store: StatusStore, actions: MenuActions) {
+    public init(store: StatusStore, actions: MenuActions, observesWindow: Bool = true) {
         self.store = store
         self.actions = actions
+        self.observesWindow = observesWindow
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
@@ -51,35 +56,47 @@ public struct MenuView: View {
             }
 
             Divider().padding(.horizontal, 16)
-            primaryButton.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 6)
-            VStack(spacing: 0) {
+            primaryButton.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+            VStack(alignment: .leading, spacing: 0) {
                 if store.overall == .needsFullDiskAccess {
-                    MenuRow(title: "Back Up Now", symbol: "arrow.up.circle", enabled: store.canAct, action: actions.backUpNow)
+                    MenuItem(title: "Back Up Now", symbol: "arrow.up.circle", enabled: store.canAct, action: actions.backUpNow)
                 }
-                if !store.isPaused {
-                    MenuRow(title: "Pause Backups", symbol: "pause.circle", enabled: store.canAct, action: actions.togglePause)
+                if showsPauseToggle {
+                    Toggle(isOn: Binding(get: { store.isPaused }, set: { _ in actions.togglePause() })) {
+                        Label("Pause Backups", systemImage: "pause.circle")
+                    }
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(!store.canAct)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
                 }
-                MenuRow(title: "Restore Files…", symbol: "arrow.counterclockwise",
-                        enabled: !store.glazeBackups.isEmpty, action: actions.restoreFile)
-                MenuRow(title: "Open Logs…", symbol: "doc.text.magnifyingglass", action: actions.openLogs)
+                MenuItem(title: "Restore Files…", symbol: "arrow.counterclockwise",
+                         enabled: !store.glazeBackups.isEmpty, action: actions.restoreFile)
+                MenuItem(title: "Open Logs…", symbol: "doc.text.magnifyingglass", action: actions.openLogs)
                 if store.pendingRecoveryKey != nil || canEditBackup {
-                    Divider().padding(.vertical, 4).padding(.horizontal, 4)
+                    Divider().padding(.vertical, 4)
                     if store.pendingRecoveryKey != nil {
-                        MenuRow(title: "Show Recovery Key…", symbol: "key.fill") { open(.showRecoveryKey) }
+                        MenuItem(title: "Show Recovery Key…", symbol: "key.fill") { open(.showRecoveryKey) }
                     }
                     if canEditBackup {
-                        MenuRow(title: "Choose Folders…", symbol: "folder.badge.gearshape") { chooseFolders() }
-                        MenuRow(title: "New Recovery Key…", symbol: "key") { newRecoveryKey() }
+                        MenuItem(title: "Choose Folders…", symbol: "folder.badge.gearshape") { chooseFolders() }
+                        MenuItem(title: "New Recovery Key…", symbol: "key") { newRecoveryKey() }
                     }
                 }
-                Divider().padding(.vertical, 4).padding(.horizontal, 4)
-                MenuRow(title: "Quit Glaze", symbol: "power", shortcut: "⌘Q", key: "q", action: actions.quit)
+                Divider().padding(.vertical, 4)
+                MenuItem(title: "Quit Glaze", symbol: "power", shortcut: "⌘Q", key: "q", action: actions.quit)
             }
             .padding(.horizontal, 8).padding(.bottom, 8)
         }
         .frame(width: 330)
-        // ImageRenderer can't draw AppKit-backed views, so snapshots leave the probe out.
-        .background { if !snapshot { WindowVisibility { store.setMenuVisible($0) } } }
+        .background { if observesWindow { WindowVisibility { store.setMenuVisible($0) } } }
+    }
+
+    /// Pause is a switch while backups run or are paused; the states that can't back up have no use for it.
+    private var showsPauseToggle: Bool {
+        switch store.overall {
+        case .notSetUp, .needsSetupFinish, .movedToAnotherMac, .daemonStopped: return false
+        default: return true
+        }
     }
 
     // MARK: Actions that open the setup window with a purpose
@@ -145,7 +162,14 @@ struct StatusHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            badge
+            // A tinted SF Symbol: every state has its own shape, so status never depends on colour alone.
+            Image(systemName: state.symbolName)
+                .font(.largeTitle)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(tone ?? Color.secondary)
+                .glazeActivityPulse(isWorking, reduceMotion: reduceMotion)
+                .frame(width: 40)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(state.headline).font(.headline)
                 Text(state.detail(now: now))
@@ -158,32 +182,11 @@ struct StatusHeader: View {
         .accessibilityLabel("\(state.headline). \(state.detail(now: now))")
     }
 
-    /// The state glyph on a glass disc (macOS 26+) or a tinted material disc before that.
-    /// Every state has its own symbol shape, so status never depends on colour alone.
-    private var badge: some View {
-        Group {
-            if #available(macOS 26, *) {
-                glyph.foregroundStyle(tone == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
-            } else {
-                glyph.foregroundStyle(tone.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
-            }
-        }
-        .frame(width: 44, height: 44)
-        .glazeSurface(in: Circle(), tint: tone)
-        .accessibilityHidden(true)
-    }
-
-    private var glyph: some View {
-        Image(systemName: state.symbolName)
-            .font(.system(size: 20, weight: .semibold))
-            .glazeActivityPulse(isWorking, reduceMotion: reduceMotion)
-    }
-
     private var isWorking: Bool {
         switch state { case .backingUp, .firstBackup: return true; default: return false }
     }
 
-    /// nil means a neutral (untinted) badge.
+    /// nil means a neutral (secondary) glyph.
     private var tone: Color? {
         switch state {
         case .backedUp: return .green
@@ -204,35 +207,27 @@ struct BackupRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(backup.name).font(.body.weight(.medium))
-                if backup.isBackblaze {
-                    Text("Backblaze")
-                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .glazeSurface(in: Capsule())
-                }
+                if backup.isBackblaze { Text("Backblaze").font(.caption).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
             }
             Text(detailLine).font(.callout).foregroundStyle(.secondary)
+            if daemonWorking, backup.pending > 0, backup.files > 0 {
+                ProgressView(value: Double(max(0, backup.files - backup.pending)), total: Double(backup.files))
+                    .accessibilityLabel("Progress")
+            }
             ForEach(backup.problemTexts(daemonWorking: daemonWorking), id: \.self) { p in
                 Label { Text(p).font(.callout) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
-                .labelStyle(TightLabel())
             }
             // An unplugged drive is expected: a calm line, no warning colour.
             ForEach(backup.absentDriveTexts, id: \.self) { t in
-                Label { Text(t).font(.callout) } icon: {
-                    Image(systemName: "externaldrive").foregroundStyle(.secondary).font(.caption)
-                }
-                .labelStyle(TightLabel())
-                .foregroundStyle(.secondary)
+                Label { Text(t).font(.callout) } icon: { Image(systemName: "externaldrive") }
+                    .foregroundStyle(.secondary)
             }
             if let note = backup.destinationNote {
-                Label { Text(note).font(.callout) } icon: {
-                    Image(systemName: "info.circle").foregroundStyle(.secondary).font(.caption)
-                }
-                .labelStyle(TightLabel())
-                .foregroundStyle(.secondary)
+                Label { Text(note).font(.callout) } icon: { Image(systemName: "info.circle") }
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -244,15 +239,6 @@ struct BackupRow: View {
     }
 }
 
-struct TightLabel: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            configuration.icon
-            configuration.title.fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 /// A line of status text with a leading symbol (recovery key not saved, update note).
 struct InfoNote: View {
     let symbol: String
@@ -260,9 +246,8 @@ struct InfoNote: View {
     let text: String
     var body: some View {
         Label { Text(text).font(.callout).foregroundStyle(.secondary) } icon: {
-            Image(systemName: symbol).foregroundStyle(tint).font(.caption)
+            Image(systemName: symbol).foregroundStyle(tint)
         }
-        .labelStyle(TightLabel())
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -335,97 +320,51 @@ struct MessageLine: View {
             Image(systemName: message.isError ? "xmark.octagon.fill" : "checkmark.circle")
                 .foregroundStyle(message.isError ? Color.red : Color.green)
         }
-        .labelStyle(TightLabel())
     }
 }
 
-struct HintBox: View {
-    let title: String
-    let text: String
-    let command: String
-    let copy: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.callout.weight(.semibold))
-            Text(text).font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text(command).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                Spacer(minLength: 0)
-                if let copy {
-                    Button(action: copy) { Image(systemName: "doc.on.doc") }
-                        .buttonStyle(.plain).help("Copy command").accessibilityLabel("Copy command")
-                }
-            }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary))
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quinary))
-    }
-}
-
-/// The one prominent action: a system glass-prominent button on macOS 26+, bordered-prominent before.
+/// The one prominent action: a standard `.borderedProminent` button, which the system draws as
+/// glass on macOS 26.
 struct PrimaryButton: View {
     let title: String
     let symbol: String
     var enabled = true
     let action: () -> Void
-    @Environment(\.glazeSnapshotMode) private var snapshot
+    @Environment(\.glazeLegacyStyle) private var legacy
 
     var body: some View {
-        if snapshot {
-            DrawnButtonLook(prominent: true, enabled: enabled) { Label(title, systemImage: symbol).frame(maxWidth: .infinity) }
-        } else {
-            Button(action: action) {
-                Label(title, systemImage: symbol)
-                    .frame(maxWidth: .infinity)
-            }
-            .glazeButton(prominent: true)
-            .controlSize(.large)
-            .disabled(!enabled)
+        Button(action: action) {
+            Label(title, systemImage: symbol).frame(maxWidth: .infinity)
         }
+        .buttonStyle(.borderedProminent)
+        .glazeButtonShape(legacy: legacy)
+        .controlSize(.large)
+        .disabled(!enabled)
     }
 }
 
-/// A native-feeling menu row: icon, title, accent highlight under the pointer or keyboard focus.
-struct MenuRow: View {
+/// A menu row: a standard borderless `Button` with an icon, a title and an optional shortcut.
+struct MenuItem: View {
     let title: String
     let symbol: String
     var shortcut: String? = nil
     var key: KeyEquivalent? = nil
     var enabled = true
     let action: () -> Void
-    @State private var hovering = false
-    @FocusState private var focused: Bool
-
-    private var highlighted: Bool { (hovering || focused) && enabled }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 18)
-                    .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                Text(title)
+            HStack(spacing: 8) {
+                Label(title, systemImage: symbol)
                 Spacer(minLength: 0)
-                if let shortcut {
-                    Text(shortcut).foregroundStyle(highlighted ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
-                }
+                if let shortcut { Text(shortcut).foregroundStyle(.secondary) }
             }
-            .font(.body)
-            .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(highlighted ? Color.accentColor : Color.clear))
+            .padding(.horizontal, 8).padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .focusable(enabled)
-        .focused($focused)
+        .buttonStyle(.borderless)
         .modifier(OptionalShortcut(key: key))
         .disabled(!enabled)
-        .onHover { hovering = $0 }
     }
 }
 

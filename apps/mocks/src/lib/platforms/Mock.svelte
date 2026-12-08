@@ -92,7 +92,7 @@
       </Desktop>
     {:else if surface === 'restore'}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <MacRestoreWindow onclose={() => onsurface?.('menubar')}><RestoreBrowser /></MacRestoreWindow>
+        <MacRestoreWindow onclose={() => onsurface?.('menubar')}>{#snippet children({ sidebar })}<RestoreBrowser {sidebar} />{/snippet}</MacRestoreWindow>
       </Desktop>
     {:else}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>

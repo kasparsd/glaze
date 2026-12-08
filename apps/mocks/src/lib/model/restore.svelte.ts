@@ -80,7 +80,7 @@ class RestoreStore {
   /** Start at the top of the backup: one folder opens straight away, several show a list. */
   reset() {
     this.folder = this.roots.length === 1 ? this.roots[0] : null;
-    this.search = ''; this.selection = null; this.selectedVersion = null; this.outcome = null; this.loadError = null;
+    this.search = ''; this.selection = null; this.selectedVersion = null; this.outcome = null; this.loadError = null; this.forwardStack = [];
   }
 
   get canGoUp() {
@@ -92,12 +92,32 @@ class RestoreStore {
   }
   private display(p: string) { return p === HOME ? 'Home folder' : basename(p) || p; }
 
-  open(path: string) { this.folder = path; this.search = ''; this.selection = null; this.outcome = null; }
+  /** Places left with Back, newest last: Forward returns to them. */
+  forwardStack = $state<string[]>([]);
+  get canGoForward() { return this.forwardStack.length > 0; }
+  /** The toolbar's Details button shows or hides the inspector. */
+  showInspector = $state(true);
+  /** The backed-up folder the sidebar highlights ('' = all folders). */
+  get sidebarSelection(): string | null {
+    if (this.folder === null) return this.roots.length > 1 ? '' : null;
+    return this.roots.find((r) => inside(r, this.folder!)) ?? this.folder;
+  }
+  openTop() { if (this.roots.length > 1) { this.folder = null; this.search = ''; this.selection = null; this.outcome = null; this.forwardStack = []; } }
+
+  open(path: string) { this.folder = path; this.search = ''; this.selection = null; this.outcome = null; this.forwardStack = []; }
   goUp() {
     if (this.folder === null || !this.canGoUp) return;
+    this.forwardStack = [...this.forwardStack, this.folder];
     this.folder = this.roots.includes(this.folder) ? null : dirname(this.folder);
     this.search = ''; this.selection = null;
   }
+  goForward() {
+    const next = this.forwardStack.at(-1);
+    if (next === undefined) return;
+    this.forwardStack = this.forwardStack.slice(0, -1);
+    this.folder = next; this.search = ''; this.selection = null;
+  }
+  displayName(p: string) { return this.display(p); }
 
   get searching() { return this.search.trim().length > 0; }
 

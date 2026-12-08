@@ -9,9 +9,9 @@ Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../
 ## Layout
 
 - `GlazeCore`: models, `BZClientRunner`, `StatusStore`, wording. No UI, unit tested.
-- `GlazeUI`: SwiftUI menu view and actions (open panels, logs, quit).
+- `GlazeUI`: SwiftUI menu, setup and restore views built from standard components, plus actions (open panels, logs, quit) and availability gates.
 - `Glaze`: the `MenuBarExtra` app (accessory app, no Dock icon).
-- `GlazeSnapshot`: renders the menu and each setup step for fixture states to `snapshots/*.png`.
+- `GlazeSnapshot`: hosts each fixture state in a real offscreen window and writes `snapshots/*.png` (`GLAZE_SNAPSHOT_LEGACY=1` for `snapshots/legacy`).
 
 ## Build and run
 
@@ -19,7 +19,7 @@ Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../
 swift build && swift test            # library + tests
 swift run Glaze                      # from source (finds ../../target/{release,debug}/bzclient)
 swift run GlazeSnapshot              # refresh snapshots/
-./scripts/build-app.sh               # build/Glaze.app (bundles bzclient, ad-hoc signed)
+./scripts/build-app.sh               # build/Glaze.app: universal (arm64 + x86_64, macOS 13+), bundles bzclient, ad-hoc signed
 ```
 
 `bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then

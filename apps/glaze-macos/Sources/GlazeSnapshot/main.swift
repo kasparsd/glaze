@@ -3,11 +3,15 @@ import AppKit
 import GlazeCore
 import GlazeUI
 
-// Renders the menu and setup window for fixture states to PNGs: `swift run GlazeSnapshot [outdir]`.
-// ImageRenderer draws SwiftUI's glassEffect surfaces, but not AppKit-backed controls (buttons, text
-// fields, checkboxes), so those are swapped for drawn look-alikes via `glazeSnapshotMode`.
-// (Capturing a real window needs Screen Recording permission, which a build/CI shell lacks.)
-// See docs/approach/macos-app.md.
+// Renders the menu panel, the setup window and the restore window for fixture states to PNGs:
+//   swift run GlazeSnapshot [outdir]                    (default: snapshots)
+//   GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy
+// Every scenario is hosted in a real offscreen NSWindow (NSHostingView / NSHostingController) and captured
+// with bitmapImageRepForCachingDisplay + cacheDisplay, so AppKit controls (buttons, text fields, Table,
+// toolbar, search field, inspector) are the real ones. No drawn look-alikes.
+// GLAZE_SNAPSHOT_LEGACY=1 sets `glazeLegacyStyle`: it flips the choices the views make themselves.
+// It cannot make the OS draw its pre-26 controls: on a newer system the controls are still that system's.
+// The tool must run outside a sandbox (in a sandbox the windows render empty). See docs/approach/macos-app.md.
 Strings.displayLocale = Locale(identifier: "en_US") // reproducible images
 Strings.displayTimeZone = TimeZone(identifier: "UTC")!
 let now = Date(timeIntervalSince1970: 1_765_207_200)
@@ -130,89 +134,88 @@ let restoreFiles: [RestorableFile] = [
                                    outcome: .init(text: "Restored “Budget 2026.xlsx”", isError: false,
                                                   restoredURL: dest.appendingPathComponent("Budget 2026.xlsx")))),
         ("restore-search", model(search: "return")),
+        ("restore-sidebar", .fixture(backups: [BackupStatus(name: "Mum's MacBook", sources: home + ["/Volumes/Photos"])],
+                                      folder: nil, files: restoreFiles, destination: dest)),
+        ("restore-empty", .fixture(backups: [restoreBackups[0]], folder: "/Users/me/Empty", files: [], destination: dest)),
     ]
 }
 
-let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "snapshots")
+let legacy = ProcessInfo.processInfo.environment["GLAZE_SNAPSHOT_LEGACY"] == "1"
+let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? (legacy ? "snapshots/legacy" : "snapshots"))
 
-/// A wallpaper stand-in so translucency is visible behind the menu panel.
-struct Backdrop<Content: View>: View {
-    let dark: Bool
-    @ViewBuilder var content: Content
-    var body: some View {
-        content
-            .padding(36)
-            .background(LinearGradient(colors: dark ? [Color(red: 0.10, green: 0.12, blue: 0.25), Color(red: 0.35, green: 0.18, blue: 0.40)]
-                                                    : [Color(red: 0.55, green: 0.75, blue: 0.95), Color(red: 0.95, green: 0.80, blue: 0.85)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing))
-    }
-}
-
-/// What the MenuBarExtra window draws around `MenuView`: a rounded glass (macOS 26+) or material panel.
-struct PanelChrome<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
-    }
-}
-
-@MainActor func capture<V: View>(_ view: V, name: String, dark: Bool) {
-    let r = ImageRenderer(content: view
-        .environment(\.colorScheme, dark ? .dark : .light)
-        .environment(\.glazeSnapshotMode, true))
-    r.scale = 2
+@MainActor func write(_ rep: NSBitmapImageRep?, name: String) {
+    guard let rep, let data = rep.representation(using: .png, properties: [:]) else { print("failed: \(name)"); return }
     let url = outDir.appendingPathComponent("\(name).png")
-    guard let cg = r.cgImage,
-          let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { print("failed: \(name)"); return }
     try? data.write(to: url)
     print("wrote \(url.path)")
 }
 
-/// The setup window as macOS 26 draws it: a rounded window with a title bar and traffic lights.
-struct SetupWindowChrome<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        VStack(spacing: 0) {
-            ZStack {
-                HStack(spacing: 8) {
-                    ForEach([Color.red, .yellow, .green], id: \.self) { Circle().fill($0.opacity(0.85)).frame(width: 12, height: 12) }
-                    Spacer()
-                }
-                Text("Set Up Glaze").font(.headline)
-            }
-            .padding(.horizontal, 18).frame(height: 44)
-            content
-        }
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(.primary.opacity(0.15)))
-        .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
-    }
+@MainActor func snapshot(of view: NSView) -> NSBitmapImageRep? {
+    view.layoutSubtreeIfNeeded()
+    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+    view.cacheDisplay(in: view.bounds, to: rep)
+    return rep
 }
 
-/// The restore window as macOS 26 draws it: title bar and toolbar (drawn look-alike) over the content.
-struct RestoreWindowChrome: View {
-    @ObservedObject var model: RestoreBrowserModel
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        VStack(spacing: 0) {
-            RestoreToolbarLook(title: model.title, canGoUp: model.canGoUp,
-                               backupName: model.backupNames.count > 1 ? model.backup : nil, search: model.search)
-            Divider()
-            RestoreBrowserView(model: model, backups: restoreBackups)
-                .frame(width: 860, height: 520)
-        }
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(.primary.opacity(0.15)))
-        .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
+func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+
+@MainActor func appearance(dark: Bool) -> NSAppearance? { NSAppearance(named: dark ? .darkAqua : .aqua) }
+
+/// The menu bar panel: the system draws it around the content, so it is hosted in a real glass
+/// (macOS 26+) or popover-material effect view here, standing in for `MenuBarExtra`'s own panel.
+@MainActor func captureMenu<V: View>(_ view: V, name: String, dark: Bool) {
+    let host = NSHostingView(rootView: view.environment(\.glazeLegacyStyle, legacy))
+    host.appearance = appearance(dark: dark)
+    let size = host.fittingSize
+    host.frame = NSRect(origin: .zero, size: size)
+    let chrome: NSView
+    // Dark: adaptive glass picks its text colour from what is behind it (nothing, offscreen), so dark uses the material.
+    if #available(macOS 26, *), !legacy, !dark {
+        let g = NSGlassEffectView()
+        g.cornerRadius = 22
+        g.contentView = host
+        chrome = g
+    } else {
+        let v = NSVisualEffectView()
+        v.material = .popover; v.state = .active; v.blendingMode = .behindWindow
+        v.wantsLayer = true; v.layer?.cornerRadius = 12; v.layer?.masksToBounds = true
+        host.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: v.leadingAnchor), host.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            host.topAnchor.constraint(equalTo: v.topAnchor), host.bottomAnchor.constraint(equalTo: v.bottomAnchor)])
+        chrome = v
     }
+    chrome.frame = host.frame
+    let w = NSWindow(contentRect: chrome.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    w.appearance = appearance(dark: dark)
+    w.isOpaque = false; w.backgroundColor = .clear
+    w.contentView = chrome
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+    spin()
+    write(snapshot(of: chrome), name: name)
+    w.orderOut(nil)
+}
+
+/// A titled window with a real title bar and toolbar (SwiftUI toolbar items bridge to NSToolbar through the hosting controller).
+@MainActor func captureWindow<V: View>(_ view: V, title: String, size: NSSize?, name: String, dark: Bool, resizable: Bool = true) {
+    let controller = NSHostingController(rootView: view.environment(\.glazeLegacyStyle, legacy))
+    if #available(macOS 14, *) { controller.sceneBridgingOptions = .all }
+    var mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+    if resizable { mask.insert(.resizable) }
+    let fitted = size ?? controller.view.fittingSize
+    let w = NSWindow(contentRect: NSRect(origin: .zero, size: fitted), styleMask: mask, backing: .buffered, defer: false)
+    w.contentViewController = controller
+    w.setContentSize(fitted)
+    w.title = title
+    w.appearance = appearance(dark: dark)
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+    spin(1.0)
+    if size == nil { w.setContentSize(controller.view.fittingSize); spin(0.3) }
+    if let frame = w.contentView?.superview { write(snapshot(of: frame), name: name) }
+    w.orderOut(nil)
 }
 
 @MainActor func renderAll() {
@@ -221,17 +224,17 @@ struct RestoreWindowChrome: View {
         let store = StatusStore(report: rep, fetchError: err,
                                 pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
         for dark in (name == "backed-up" ? [false, true] : [false]) {
-            let view = Backdrop(dark: dark) { PanelChrome { MenuView(store: store, actions: .none) } }
-            capture(view, name: name + (dark ? "-dark" : ""), dark: dark)
+            captureMenu(MenuView(store: store, actions: .none, observesWindow: false), name: name + (dark ? "-dark" : ""), dark: dark)
         }
     }
     for (name, model) in restoreFixtures() {
-        capture(Backdrop(dark: false) { RestoreWindowChrome(model: model) }, name: name, dark: false)
+        captureWindow(RestoreBrowserView(model: model, backups: restoreBackups), title: model.title,
+                      size: NSSize(width: 1040, height: 600), name: name, dark: false)
     }
     for (name, coordinator) in setupFixtures() {
         for dark in (name == "setup-destination" ? [false, true] : [false]) {
-            capture(Backdrop(dark: dark) { SetupWindowChrome { SetupView(setup: coordinator) } },
-                    name: name + (dark ? "-dark" : ""), dark: dark)
+            captureWindow(SetupView(setup: coordinator), title: "Set Up Glaze", size: nil,
+                          name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
 }
@@ -241,23 +244,10 @@ struct RestoreWindowChrome: View {
     let alert = RecoveryKeyPrompt.makeAlert()
     alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     alert.layout()
-    guard let view = alert.window.contentView,
-          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("failed: alert"); return }
-    view.cacheDisplay(in: view.bounds, to: rep)
-    guard let data = rep.representation(using: .png, properties: [:]) else { return }
-    let url = outDir.appendingPathComponent("setup-close-prompt\(dark ? "-dark" : "").png")
-    try? data.write(to: url)
-    print("wrote \(url.path)")
+    guard let view = alert.window.contentView else { print("failed: alert"); return }
+    write(snapshot(of: view), name: "setup-close-prompt\(dark ? "-dark" : "")")
 }
 
-NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.setActivationPolicy(.regular) // windows need a regular app to lay out toolbars
 NSApplication.shared.finishLaunching()
-// Glass is composited by the window server: ImageRenderer draws it as empty until the process has
-// shown at least one window. Keep a tiny transparent one up for the whole run.
-let primeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless],
-                           backing: .buffered, defer: false)
-primeWindow.contentView = NSHostingView(rootView: Color.clear)
-primeWindow.backgroundColor = .clear
-primeWindow.orderFront(nil)
-RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 MainActor.assumeIsolated { renderAll(); captureCloseAlert(dark: false) }

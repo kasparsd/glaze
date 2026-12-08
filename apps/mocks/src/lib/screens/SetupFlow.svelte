@@ -235,24 +235,22 @@
   .content > .btn { align-self: flex-start; }
   .content > .center { align-self: center; }
 
-  /* macOS 26: glass disc behind the step symbol, glass choice cards, capsule buttons, concentric corners.
-     SetupView.swift: stepBadge, ChoiceRow, SetupButton. */
-  :global(.p-macos) header > :global(.g-icon) {
-    width: 48px; height: 48px; padding: 13px; box-sizing: border-box; border-radius: 50%; flex: none; color: #fff;
-    background: color-mix(in srgb, var(--accent) 90%, transparent); box-shadow: var(--glass-edge), 0 2px 8px rgba(0,0,0,.15);
-  }
-  :global(.p-macos) header > :global(.g-icon.done) { background: color-mix(in srgb, var(--ok) 90%, transparent); }
+  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a Picker(.radioGroup)
+     for the destination (radio on the right of each row), LabeledContent rows, standard bordered buttons;
+     the primary is the default action. */
+  :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--accent); }
+  :global(.p-macos) header > :global(.g-icon.done) { color: var(--ok); }
   header > :global(.g-icon.info) { color: var(--accent); }
   :global(.p-macos) h2 { font-size: 22px; }
   :global(.p-macos) header p { font-size: 13px; }
-  :global(.p-macos) .choices { gap: 10px; }
-  :global(.p-macos) .choice { padding: 12px 14px; border-radius: 16px; background: var(--glass-fill); box-shadow: var(--glass-edge); align-items: center; }
-  :global(.p-macos) .choice[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 22%, var(--glass-fill)); }
+  :global(.p-macos) .choices { gap: 0; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); padding: 2px 12px; }
+  :global(.p-macos) .choice { justify-content: space-between; flex-direction: row-reverse; width: 100%; padding: 9px 0; align-items: center; font-size: 13px; }
+  :global(.p-macos) .choice + :global(.field), :global(.p-macos) .choices > :global(.field) { margin: 4px 0 8px; width: 100%; }
+  :global(.p-macos) .choices > .choice + .choice, :global(.p-macos) .choices > .field + .choice { border-top: 1px solid var(--separator); }
   :global(.p-macos) .radio { transform: none; }
-  :global(.p-macos) .folders, :global(.p-macos) .key { border-radius: 12px; }
-  :global(.p-macos) .key { border-radius: 16px; }
-  :global(.p-macos) .btn { border-radius: 999px; padding: 7px 18px; background: var(--glass-fill); box-shadow: var(--glass-edge), 0 1px 3px rgba(0,0,0,.12); }
-  :global(.p-macos) .btn.primary { background: var(--accent); }
+  :global(.p-macos) .folders, :global(.p-macos) .key { border-radius: var(--r-md); }
+  :global(.p-macos) .btn { border-radius: 999px; padding: 6px 18px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
+  :global(.p-macos) .btn.primary { background: var(--accent); box-shadow: none; }
 
   :global(.p-ios) .btn { border-radius: 999px; padding: 10px 20px; }
   :global(.p-ios) .setup { padding: 0; background: transparent; }

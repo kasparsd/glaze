@@ -105,6 +105,40 @@ jobs:
       - name: Build & test the macOS menu bar app
         working-directory: apps/glaze-macos
         run: swift build && swift test
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the universal Glaze.app (arm64 + x86_64, macOS 13+)
+        working-directory: apps/glaze-macos
+        run: ./scripts/build-app.sh
+      - name: Every binary has both slices and runs on macOS 13 or later
+        working-directory: apps/glaze-macos
+        run: |
+          set -euo pipefail
+          for bin in build/Glaze.app/Contents/MacOS/Glaze build/Glaze.app/Contents/Resources/bzclient; do
+            archs="$(lipo -archs "$bin")"
+            echo "$bin: $archs"
+            for a in arm64 x86_64; do
+              case " $archs " in *" $a "*) ;; *) echo "::error::$bin has no $a slice"; exit 1 ;; esac
+              minos="$(vtool -arch "$a" -show-build "$bin" | awk '/minos/ {print $2}')"
+              echo "  $a minos $minos"
+              major="${minos%%.*}"
+              if [ "$major" -gt 13 ]; then echo "::error::$bin ($a) needs macOS $minos, above 13"; exit 1; fi
+            done
+          done
+      - name: Smoke-test the x86_64 bzclient slice under Rosetta
+        working-directory: apps/glaze-macos
+        run: |
+          # Apple Silicon runners ship Rosetta. Skip quietly where it is missing.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            HOME="$RUNNER_TEMP" arch -x86_64 build/Glaze.app/Contents/Resources/bzclient --data "$RUNNER_TEMP/rosetta-data" status --all --json
+          else
+            echo "Rosetta not available; skipping"
+          fi
+      - name: Snapshot tool builds
+        working-directory: apps/glaze-macos
+        run: swift build --product GlazeSnapshot
       - name: iOS build check
         working-directory: packages/BackblazeKit
         run: |
