@@ -10,9 +10,10 @@
 //!   verified restore from sealed per-file keys.
 //! * [`excludes`] — the stock client's rule shape plus user globs.
 //!
-//! Pure Rust and cross-platform; it never touches the network (bzclient does).
+//! The core index and filesystem operations are offline. The backup pass uses bzkit for transport.
 
 pub mod app;
+pub mod backup;
 pub mod catalog;
 pub mod drives;
 pub mod error;

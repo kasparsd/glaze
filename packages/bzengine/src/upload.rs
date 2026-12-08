@@ -433,8 +433,13 @@ pub fn commit_batch(
             ..r.clone()
         })?;
     }
+    let mut catalog_changed = false;
     for c in b.completed.iter().filter(|c| !failed.contains(&c.source)) {
         index.mark_uploaded(&c.path, &c.stat, &c.sha1, &c.sealed_key)?;
+        catalog_changed |= c.sealed_key.len() != NATIVE_VERSION_TAG_SIZE;
+    }
+    if catalog_changed {
+        index.request_catalog_publication()?;
     }
     tx.commit()?;
     Ok(())

@@ -219,9 +219,30 @@ try {
   }
 
   // --- change → bare backup replays recorded paths → restore new version -----
+  const backupVault = path.join(dataDir, 'live-vault', identity('default').hguid);
+  const blobDir = path.join(backupVault, 'blobs');
+  const catalogBlob = fs.readdirSync(blobDir).find((name) => name.startsWith('catalog__'));
+  if (!catalogBlob) throw new Error('initial catalog segment missing');
+  const catalogPath = path.join(blobDir, catalogBlob);
+  const originalCatalog = path.join(tmp, 'catalog-before-failure');
+  fs.renameSync(catalogPath, originalCatalog);
+  fs.mkdirSync(catalogPath); // Force the server's atomic blob rename to fail.
   fs.writeFileSync(path.join(tree, 'note.txt'), 'hello again, version two\n');
   r = bz(['backup']);
   check(r.ok && /1 new\/changed/.test(r.out) && /1 batch\(es\) accepted/.test(r.out), 'second backup uploads only the change', r.out);
+  check(r.out.includes('catalog upload failed'), 'catalog failure survives accepted file upload', r.out);
+  r = bz(['status', '--check']);
+  check(!r.ok && r.out.includes('CATALOG:'), 'status flags outstanding catalog publication', r.out);
+  fs.rmdirSync(catalogPath);
+  fs.renameSync(originalCatalog, catalogPath);
+
+  const chunkNames = () => fs.readdirSync(backupVault).filter((name) => name.endsWith('.bzff')).sort().join('\n');
+  const chunksBeforeRetry = chunkNames();
+  r = bz(['backup']);
+  check(r.ok && /catalog: 3 file\(s\) recoverable/.test(r.out) && chunkNames() === chunksBeforeRetry,
+    'unchanged backup retries only the catalog', r.out);
+  r = bz(['status', '--check']);
+  check(r.ok && !r.out.includes('CATALOG:'), 'successful retry clears the catalog condition', r.out);
   const v2 = path.join(tmp, 'restored-note-v2.txt');
   r = bz(['restore', path.join(tree, 'note.txt'), '--to', v2]);
   check(r.ok && sameBytes(v2, path.join(tree, 'note.txt')), 'restore returns the new version', r.out);

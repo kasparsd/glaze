@@ -12,6 +12,7 @@ pub type HealthCondition = (&'static str, String);
 pub const HEALTH_CONDITIONS: &[&str] = &[
     "unregistered",
     "recovery",
+    "catalog",
     "unverified",
     "stale",
     "pending",
@@ -50,6 +51,13 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
     }
     if inputs.backblaze {
         conditions.push(("unverified", "Backblaze destination: pod acknowledgement confirms transport only; restore is unverified".into()));
+    }
+    if inputs.registered
+        && !inputs.backblaze
+        && !inputs.missing_recovery
+        && index.catalog_pending()?
+    {
+        conditions.push(("catalog", "recovery catalog publication is pending".into()));
     }
     let counts = if inputs.backblaze {
         index.counts_backblaze()?

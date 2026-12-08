@@ -60,7 +60,8 @@ Server blob `catalog/<drive id>`:
                       "fg":"<batch fguid>","cvt":"…","at":…}]}]}
 ```
 
-- Only **uploaded** files, at their last completed version (`Index::latest_version`).
+- Each file is listed at its last completed upload. A pending or rejected replacement
+  leaves the completed version in the catalog.
 - `p` is relative to the drive root (forward slashes). The absolute path on recovery is
   `drive.root` joined with `p`. When the indexed path isn't lexically under the root, `p` is the
   absolute path instead (macOS firmlinks: `/Users/…` lives on the volume mounted at
@@ -102,7 +103,10 @@ the token's host; a token never reaches another host's blobs.
   `data_keys`); upload the envelope. A backup signed in before this design has D = E. Setup
   moves it to a fresh D, so new versions are no longer readable by the server. Old versions
   remain sealed to the escrowed key; re-uploading them is a later option.
-- **`backup` / `watch`**: after a pass that committed, upload catalog segments and `meta`.
+- **`backup` / `watch`**: record the catalog revision in the same index transaction as
+  completed file uploads. Publish the catalog segments and `meta`, then record the
+  published revision. A later pass retries outstanding publication even if no files
+  need uploading. `status --check` reports the pending catalog.
 - **`recover --server <url> --email <e> [--backup <name|hguid>]`** on a fresh machine:
   1. Sign in (password and second factor, as usual).
   2. `GET /glaze/v1/hosts`, then choose: by `--backup` (matches `meta.name` or the hguid), or

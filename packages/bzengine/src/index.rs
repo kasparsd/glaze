@@ -240,6 +240,49 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Persist a request to publish the catalog on a subsequent backup pass.
+    pub fn request_catalog_publication(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('catalog_revision', 1)
+             ON CONFLICT(k) DO UPDATE SET v = v + 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn catalog_revision(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT v FROM meta WHERE k='catalog_revision'), 0)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Check for completed versions that still need to be published.
+    pub fn catalog_pending(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(
+                (SELECT v FROM meta WHERE k='catalog_revision') >
+                COALESCE((SELECT v FROM meta WHERE k='catalog_published'), 0),
+                0
+            ) OR (
+                NOT EXISTS (SELECT 1 FROM meta WHERE k='catalog_published')
+                AND EXISTS (SELECT 1 FROM files WHERE sha1 IS NOT NULL AND length(version_key) != ?1)
+            )",
+            [NATIVE_VERSION_TAG_SIZE],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn record_catalog_publication(&self, revision: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('catalog_published', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)",
+            [revision],
+        )?;
+        Ok(())
+    }
+
     /// Begin a transaction; statements issued through this `Index` until it is committed are part
     /// of it. Batch writes (a whole scan, a whole batch commit) this way.
     ///
@@ -459,13 +502,21 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn latest_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
+        self.version_chunks(path, false)
+    }
+
+    pub(crate) fn catalog_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
+        self.version_chunks(path, true)
+    }
+
+    fn version_chunks(&self, path: &str, include_dirty: bool) -> Result<Vec<ChunkRecord>> {
         let mut st = self.conn.prepare_cached(
             "SELECT file_id, chunk_index, offset, len, sealed_key, content_sha1, batch_fguid, cvt, uploaded_at
              FROM chunks WHERE path = ?1 AND sealed_key = (
-               SELECT version_key FROM files WHERE path = ?1 AND state = 1)
+               SELECT version_key FROM files WHERE path = ?1 AND (state = 1 OR ?2))
              ORDER BY file_id",
         )?;
-        let rows = st.query_map(params![path], |r| {
+        let rows = st.query_map(params![path, include_dirty], |r| {
             Ok(ChunkRecord {
                 file_id: from_db(r.get(0)?),
                 path: path.to_string(),
@@ -530,23 +581,37 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn uploaded(&self) -> Result<Vec<FileRow>> {
+        self.completed_files(false)
+    }
+
+    pub(crate) fn catalog_files(&self) -> Result<Vec<FileRow>> {
+        self.completed_files(true)
+    }
+
+    fn completed_files(&self, for_catalog: bool) -> Result<Vec<FileRow>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT path, size, mtime_ns, inode, ctime_ns, sha1 FROM files WHERE state = 1 ORDER BY path",
+            "SELECT path, size, mtime_ns, inode, ctime_ns, sha1, state FROM files
+             WHERE (NOT ?1 AND state = 1)
+                OR (?1 AND sha1 IS NOT NULL AND length(version_key) != ?2)
+             ORDER BY path",
         )?;
-        let rows = st.query_map([], |r| {
-            Ok(FileRow {
-                path: r.get(0)?,
-                stat: Stat {
-                    size: from_db(r.get(1)?),
-                    mtime_ns: r.get(2)?,
-                    inode: from_db(r.get(3)?),
-                    ctime_ns: r.get(4)?,
-                },
-                sha1: r.get(5)?,
-                state: FileState::Uploaded,
-                reason: None,
-            })
-        })?;
+        let rows = st.query_map(
+            [i64::from(for_catalog), NATIVE_VERSION_TAG_SIZE as i64],
+            |r| {
+                Ok(FileRow {
+                    path: r.get(0)?,
+                    stat: Stat {
+                        size: from_db(r.get(1)?),
+                        mtime_ns: r.get(2)?,
+                        inode: from_db(r.get(3)?),
+                        ctime_ns: r.get(4)?,
+                    },
+                    sha1: r.get(5)?,
+                    state: FileState::from_i64(r.get(6)?),
+                    reason: None,
+                })
+            },
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

@@ -7,7 +7,7 @@
 
 use crate::drives::{Drive, DriveCache};
 use crate::error::{Error, Result};
-use crate::index::{ChunkRecord, Index, Stat};
+use crate::index::{ChunkRecord, FileState, Index, Stat};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use bzkit::crypto;
@@ -122,8 +122,8 @@ fn relative(root: &Path, path: &Path) -> String {
 pub fn build(index: &Index, cache: &mut DriveCache) -> Result<Vec<Segment>> {
     let next_file_id = index.next_file_id()?.unwrap_or(0);
     let mut by_drive: BTreeMap<String, Segment> = BTreeMap::new();
-    for row in index.uploaded()? {
-        let chunks = index.latest_version(&row.path)?;
+    for row in index.catalog_files()? {
+        let chunks = index.catalog_version(&row.path)?;
         if chunks.is_empty() {
             continue;
         }
@@ -139,10 +139,22 @@ pub fn build(index: &Index, cache: &mut DriveCache) -> Result<Vec<Segment>> {
             next_file_id,
             files: Vec::new(),
         });
+        let (size, mtime_ns) = if row.state == FileState::Uploaded {
+            (row.stat.size, row.stat.mtime_ns)
+        } else {
+            // The row's stat describes the changed local file. Keep the last completed
+            // bytes, and let the next scan reconcile their stat after recovery.
+            let size = chunks
+                .iter()
+                .map(|c| c.offset.saturating_add(c.len as u64))
+                .max()
+                .unwrap_or(0);
+            (size, 0)
+        };
         seg.files.push(FileEntry {
             p: relative(&drive.root, path),
-            size: row.stat.size,
-            mtime_ns: row.stat.mtime_ns,
+            size,
+            mtime_ns,
             sha1: hex::encode(row.sha1.unwrap_or_default()),
             chunks: chunks
                 .iter()
@@ -342,6 +354,20 @@ mod tests {
         let meta: serde_json::Value =
             serde_json::from_slice(&meta_json("work", &segs).unwrap()).unwrap();
         assert_eq!(meta["drives"][0]["files"], 2);
+        // A later incomplete replacement must not erase the recoverable version.
+        src.mark_pending(&fp, &Stat { size: 99, ..st }).unwrap();
+        src.record_chunk(&chunk(first + 2, &fp, b"incomplete"))
+            .unwrap();
+        let pending = build(&src, &mut DriveCache::default()).unwrap();
+        let file = pending[0]
+            .files
+            .iter()
+            .find(|f| f.p.ends_with("a b.txt"))
+            .unwrap();
+        assert_eq!(file.size, 5);
+        assert_eq!(file.sha1, hex::encode([1; 20]));
+        assert_eq!(file.chunks[0].fid, format!("{first:016x}"));
+        assert_eq!(file.chunks.len(), 1);
         assert!(!String::from_utf8(meta_json("work", &segs).unwrap())
             .unwrap()
             .contains("a b.txt"));

@@ -8,24 +8,22 @@
 //! batches regardless of how much is queued.
 
 use bzengine::app::{
-    evaluate_health, human_age, seal_pipeline, HealthCondition, HealthInputs, HealthReport,
-    HEALTH_CONDITIONS,
+    evaluate_health, human_age, HealthCondition, HealthInputs, HealthReport, HEALTH_CONDITIONS,
 };
+use bzengine::backup::{publish_catalog, upload_pass, BackupOptions, CatalogOptions};
 use bzengine::catalog;
-use bzengine::drives::DriveCache;
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
 use bzengine::recovery::{self, EnvelopeKeys, RecoveryKey};
 use bzengine::scan::{self, ScanReport};
-use bzengine::upload::{self, UploadJob, UploadOptions};
+use bzengine::upload::{self, UploadOptions};
 use bzkit::crypto;
-use bzkit::live_client::{HostSession, LiveClient, LiveEndpoints, LiveIdentity};
+use bzkit::live_client::{LiveClient, LiveEndpoints, LiveIdentity};
 use bzkit::livewire;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -301,6 +299,16 @@ impl Ctx {
     fn index(&self) -> AnyResult<Index> {
         Ok(Index::open(&self.root.join("index.sqlite"))?)
     }
+    fn lock_backup(&self) -> AnyResult<std::fs::File> {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("backup.lock"))?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        Ok(lock)
+    }
+
     fn identity(&self) -> AnyResult<LiveIdentity> {
         read_identity(&self.identity_path())
     }
@@ -954,6 +962,7 @@ fn signin(
     password: Option<String>,
     code: Option<String>,
 ) -> AnyResult<()> {
+    let _prefix_lock = ctx.lock_backup()?;
     // Resolve the destination first: fail fast, before generating keys.
     let server = server
         .filter(|s| !s.is_empty()) // an empty BZCLIENT_SERVER means "not set"
@@ -1081,6 +1090,7 @@ fn print_recovery_key(rk: &RecoveryKey) {
 /// earlier versions remain restorable. A backup signed in before recovery existed escrowed its
 /// data key with the server; after this, new versions are sealed to a key the server never sees.
 fn recovery_setup(ctx: &Ctx) -> AnyResult<()> {
+    let _prefix_lock = ctx.lock_backup()?;
     let id = ctx.identity()?;
     if id.endpoints.cluster_hosts {
         return Err("recovery setup requires a self-hosted glaze server".into());
@@ -1094,39 +1104,28 @@ fn recovery_setup(ctx: &Ctx) -> AnyResult<()> {
             .unwrap_or_else(|| crypto::random_bytes(32)),
     };
     let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
-    let rk = setup_envelope(ctx, &live, &keys)?;
     let ix = ctx.index()?;
+    ix.request_catalog_publication()?;
+    let rk = setup_envelope(ctx, &live, &keys)?;
+    print_recovery_key(&rk);
     ctx.rt.block_on(async {
         let hs = live.sync_host_info("1234", "none", false).await?;
-        upload_catalog(ctx, &ix, &live, &hs).await
+        publish_catalog(
+            &ix,
+            &live,
+            &hs,
+            CatalogOptions {
+                key: &keys.catalog_key,
+                name: &ctx.prefix,
+            },
+        )
+        .await
     })?;
-    print_recovery_key(&rk);
     println!(
         "data key rotated: new versions use the new key; {} earlier key(s) kept for older versions",
         keys.data_keys.len() - 1
     );
     Ok(())
-}
-
-/// Upload every drive's catalog segment, then the plaintext `meta` blob. Returns the file count.
-async fn upload_catalog(
-    ctx: &Ctx,
-    ix: &Index,
-    live: &LiveClient,
-    hs: &HostSession,
-) -> AnyResult<usize> {
-    let key = ctx.catalog_key().ok_or("recovery not set up")?;
-    let hguid = &live.identity.as_ref().ok_or("not registered")?.hguid;
-    let segments = catalog::build(ix, &mut DriveCache::default())?;
-    let mut files = 0;
-    for seg in &segments {
-        live.put_blob(hs, &seg.blob_name(), catalog::seal(&key, hguid, seg)?)
-            .await?;
-        files += seg.files.len();
-    }
-    live.put_blob(hs, "meta", catalog::meta_json(&ctx.prefix, &segments)?)
-        .await?;
-    Ok(files)
 }
 
 /// `recover`: rebuild a backup's local state on this machine from the server.
@@ -1284,18 +1283,6 @@ fn prompt(q: &str) -> std::io::Result<String> {
 // upload pass
 // ============================================================================
 
-#[derive(Default)]
-struct PassReport {
-    batches_ok: usize,
-    batches_refused: usize,
-    bytes: u64,
-    changed: usize,
-    stopped_early: bool,
-    last_error: Option<String>,
-    catalog_files: Option<usize>,
-    catalog_error: Option<String>,
-}
-
 fn upload_completion_label(backblaze: bool) -> &'static str {
     if backblaze {
         "accepted by upload service"
@@ -1337,37 +1324,51 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         );
         return Ok(());
     }
+    let _prefix_lock = ctx.lock_backup()?;
     let id = ctx.identity()?;
     let backblaze = id.endpoints.cluster_hosts;
     if backblaze {
         say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
     }
-    let r = ctx
-        .rt
-        .block_on(upload_pass(ctx, ix, id, opts, args.max_failures))?;
+    let public_key = ctx.public_key()?;
+    let catalog_key = ctx.catalog_key();
+    let r = ctx.rt.block_on(upload_pass(
+        ix,
+        id,
+        BackupOptions {
+            upload: opts,
+            max_failures: args.max_failures,
+            public_key: &public_key,
+            catalog: catalog_key.as_deref().map(|key| CatalogOptions {
+                key,
+                name: &ctx.prefix,
+            }),
+        },
+        |_| {},
+    ))?;
     let c = upload_counts(ix, backblaze)?;
     let accepted = if backblaze {
         "files recorded as accepted by the upload service"
     } else {
         "files backed up"
     };
-    if r.batches_ok + r.batches_refused == 0 && r.changed == 0 {
-        say!(ctx, "upload: nothing to do ({} {accepted})", c.uploaded);
-        return Ok(());
-    }
-    let completed = upload_completion_label(backblaze);
-    say!(
+    if r.batches_ok + r.batches_refused > 0 || r.changed > 0 {
+        let completed = upload_completion_label(backblaze);
+        say!(
         ctx,
         "upload: {} batch(es) accepted ({} bytes), {} refused; index: {} {completed}, {} pending, {} rejected",
         r.batches_ok, r.bytes, r.batches_refused, c.uploaded, c.pending, c.rejected
     );
+    } else if r.catalog_files.is_none() && r.catalog_error.is_none() {
+        say!(ctx, "upload: nothing to do ({} {accepted})", c.uploaded);
+    }
     if let Some(n) = r.catalog_files {
         say!(ctx, "  catalog: {n} file(s) recoverable");
     }
     if let Some(e) = &r.catalog_error {
         say!(
             ctx,
-            "  warning: catalog upload failed ({e}); retried after the next pass"
+            "  warning: catalog upload failed ({e}); will retry on the next backup pass"
         );
     }
     if r.changed > 0 {
@@ -1398,97 +1399,6 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
     Ok(())
 }
 
-async fn upload_pass(
-    ctx: &Ctx,
-    ix: &Index,
-    id: LiveIdentity,
-    opts: UploadOptions,
-    max_failures: usize,
-) -> AnyResult<PassReport> {
-    let mut report = PassReport::default();
-    let public_key = ctx.public_key()?;
-    let backblaze = id.endpoints.cluster_hosts;
-    let plan = if backblaze {
-        UploadJob::plan_backblaze
-    } else {
-        UploadJob::plan
-    };
-    let Some(job) = plan(ix, &id.hguid, &public_key, &opts)? else {
-        return Ok(report);
-    };
-    let hguid = id.hguid.clone();
-
-    // A fresh write token per pass (cheap: hguid-authenticated, no 2FA).
-    let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
-    let hs = live.sync_host_info("1234", "none", false).await?;
-    let targets = live.get_upload_targets(&hs, 4).await?;
-    if targets.is_empty() {
-        return Err("get_b1_upload_urls returned no targets".into());
-    }
-
-    // Producer: seal batches on a worker thread, at most 2 ahead of the uploader.
-    let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
-    let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed));
-
-    let upload_result: AnyResult<()> = async {
-        let mut consecutive = 0;
-        while let Some(sealed) = rx.recv().await {
-            let sealed = sealed?;
-            report.changed += sealed.changed.len();
-            if sealed.is_empty() {
-                continue;
-            }
-            let when = chrono::Utc::now();
-            let result = live
-                .upload_batch_of_files(&hs, &targets, |t| {
-                    livewire::encode_bzmany2(
-                        &livewire::fguid(&hguid, 0, &t.cvt, when)?,
-                        &sealed.entries,
-                    )
-                })
-                .await;
-            match result {
-                Ok(t) => {
-                    let fguid = livewire::fguid(&hguid, 0, &t.cvt, when)?;
-                    let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
-                    upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
-                    report.batches_ok += 1;
-                    report.bytes += sealed.wire_len() as u64;
-                    consecutive = 0;
-                }
-                Err(e) => {
-                    let reason: String = e.to_string().chars().take(300).collect();
-                    let sources = upload::reject_batch(ix, &sealed, &reason)?;
-                    if let Ok(mut f) = failed.lock() {
-                        f.extend(sources);
-                    }
-                    report.batches_refused += 1;
-                    report.last_error = Some(reason);
-                    consecutive += 1;
-                    if consecutive >= max_failures {
-                        report.stopped_early = true;
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    .await;
-    drop(rx);
-    producer.join().map_err(|_| "sealer thread panicked")?;
-    upload_result?;
-    if !backblaze && report.batches_ok > 0 && ctx.catalog_key().is_some() {
-        // Keep the server's catalog current, so this backup stays recoverable. A failure here
-        // doesn't fail the pass: the files are uploaded, and the next pass retries.
-        match upload_catalog(ctx, ix, &live, &hs).await {
-            Ok(n) => report.catalog_files = Some(n),
-            Err(e) => report.catalog_error = Some(e.to_string()),
-        }
-    }
-    Ok(report)
-}
-
 // ============================================================================
 // watch / status
 // ============================================================================
@@ -1512,6 +1422,8 @@ fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResul
         let r = scan::scan_paths(&ix, &paths, &excludes)?;
         if r.queued > 0 {
             say!(ctx, "{} change(s) queued", r.queued);
+        }
+        if r.queued > 0 || (!args.dry_run && ix.catalog_pending()? && ctx.catalog_key().is_some()) {
             if let Err(e) = pass(ctx, &ix, args) {
                 // Keep watching through transient failures (network down, token refresh, …).
                 eprintln!(
