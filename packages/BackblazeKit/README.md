@@ -1,10 +1,14 @@
-# bzclient — a modern Backblaze-protocol backup client (Swift)
+# BackblazeKit — Swift library for macOS/iOS
 
-Speaks the **existing, unchangeable** Backblaze datacenter protocol (bz_v5 auth,
-`bzff` → `bzcomb` → vault uploads, the `/api/*` surface), but replaces the
-client-side engine with an event-driven, low-CPU design. It talks to the
-emulator in `../../apps/emulator` for local development; point it at the real
-datacenter by swapping the endpoints (and the wire codec — see "Wire format").
+The Swift implementation of the Backblaze personal-backup protocol, packaged as a
+library for native Apple apps (macOS 13+, iOS 16+). The command-line front end lives in
+[`apps/bzclient-swift`](../../apps/bzclient-swift); the cross-platform (Windows/macOS/Linux)
+client is the Rust workspace ([`apps/bzclient`](../../apps/bzclient)).
+Protocol reference: [`docs/protocol/spec.md`](../../docs/protocol/spec.md).
+
+It speaks the **existing, unchangeable** Backblaze protocol but replaces the client-side
+engine with an event-driven, low-CPU design. It also talks to the emulator in
+[`apps/emulator`](../../apps/emulator) for offline development.
 
 ## Why rebuild the engine (the Reddit/forum "CPU spin" problem)
 
@@ -59,20 +63,15 @@ b2_create_session → b2_present_credentials (password → sms)            LiveC
 `AuthController.signInProduction` runs sign-in + key generation + registration and stores
 `live-identity.json`; the CLI exposes it as `signin --env production` and `push --env production`.
 Real fguids (`LiveWire.fguid`) are `4_h<hguid>_f<fileid>_d<date>_m<time>_c<cluster>_v<vault>_t<target>`.
-The `bz_many_files_2` batch and its `bzff32x` per-file chunk are implemented byte-exact in
-`LiveWire.encodeBzmany2`/`decodeBzmany2`, `encodeBzffChunk`/`decodeBzffChunk`, and
-`buildBzffChunk` (which computes the JAMCRC trailer and the whole-chunk SHA-1 the pod
-validates). The payload is `0x7d + IV(16) + AES-128-CBC ciphertext` with no per-chunk sealed
-FEK (`LiveWire.framePayload`/`bzffFlag`); the 4-byte trailer is `LiveWire.jamcrc32` over
-header..bzend, little-endian (`verifyBzffTrailer`); large files split by `LiveWire.planChunks`
-(≈62 KB plaintext/chunk, reassembled by fileId order). Verified against prod (client-ts `prod-upload.ts`, f3722ca): a from-scratch batch is accepted
-(`result="true"`) when framing, the JAMCRC trailer and both SHA-1s are correct **and** the
-chunk's `(fileId, contentSha1)` is already in the account file index (a dedup hit); genuinely
-new content is rejected (`"interrupted"`) until it is registered via the commit catalog
-(`upload_bzcomb`/`bzdataz`), whose binary format is not yet decoded. `sync_host_info` carries
-no user secret (`bzchk` is the constant `"1234"`). So framing/auth/session/upload are solved;
-persisting brand-new content is the remaining frontier (shared with the TS side).
-`DatacenterClient` remains the emulator client.
+
+The `bz_many_files_2` batch and its `bzff32x` chunk are byte-exact
+(`LiveWire.encodeBzmany2`/`decodeBzmany2`, `encodeBzffChunk`/`decodeBzffChunk`, `buildBzffChunk`,
+which computes the JAMCRC trailer and the whole-chunk SHA-1 the pod validates). An **upload payload**
+is `flag + IV(16) + AES-128-CBC ciphertext + 0x71` (`LiveWire.frameUploadPayload`): the pod checks
+only the trailing `0x71`, so payloads sealed with the client's own key are accepted and new content
+persists. The decoders are strict: they bounds-check every field and throw rather than trap on
+hostile input. Byte identity with the TS and Rust implementations is enforced by
+[`conformance/`](../../conformance) (`ConformanceTests`). `DatacenterClient` remains the emulator client.
 
 ## Layout
 
@@ -89,45 +88,35 @@ Sources/BackblazeKit/
   API/APIModels.swift     Decodable response shapes
   Auth/AuthController.swift    sign-in, SSO loopback, PEK keygen+register
   Index/IndexStore.swift  SQLite dirty-gate index (replaces bzfileids.dat)
-  Watch/FileSystemWatcher.swift  FSEvents wrapper (event-driven)
+  Watch/FileSystemWatcher.swift  FSEvents wrapper (event-driven, macOS only)
   Scan/FileScanner.swift  one-time reconcile walk (stat only)
   Scan/ExcludeRules.swift bzexcluderules-style predicates
   Engine/Concurrency.swift bounded parallel map + QoS
   Engine/BackupEngine.swift the pipeline: gate → hash → dedup → encrypt → upload
-Sources/bzclient/BZClient.swift   CLI (@main)
-Tests/BackblazeKitTests/          format round-trip + tamper tests, live wire-shape tests
+Tests/BackblazeKitTests/          format round-trip + tamper tests, live wire-shape tests,
+                                  shared conformance vectors (ConformanceTests)
+../../apps/bzclient-swift/        CLI (@main) built on this library
 ```
 
 ## Build & run (macOS — requires Xcode/Swift toolchain)
 
 ```bash
-# 1) start the emulator (from repo root)
-docker compose up -d ca-cluster b2-api        # ca:8081  b2:8082
-
-# 2) build the client
+# library + tests
 cd packages/BackblazeKit
-swift build
-swift test                                    # format/crypto round-trips
+swift build && swift test
 
-# 3) use it against the emulator
+# iOS build check
+xcodebuild -scheme BackblazeKit -destination 'generic/platform=iOS' build
+
+# CLI against the emulator (from repo root: npm run emulator)
+cd ../../apps/bzclient-swift && swift build
 .build/debug/bzclient signin --email you@example.test --host my-mac \
     --env emulator --ca http://localhost:8081 --b2 http://localhost:8082
 .build/debug/bzclient backup ~/Documents --ca http://localhost:8081 --b2 http://localhost:8082
 .build/debug/bzclient watch  ~/Documents --ca http://localhost:8081 --b2 http://localhost:8082
-.build/debug/bzclient status
-.build/debug/bzclient restore --fguid <id> --out /tmp/recovered.bin
 ```
 
-> This package targets macOS (FSEvents, Security, CommonCrypto). It is a
-> scaffold: it compiles against the system frameworks and talks to the emulator;
-> production hardening (keychain storage for the PEK, resumable chunk uploads,
-> throttling policy, APFS snapshots for consistent reads) is marked in-code.
-
-## Wire format caveat
-
-The production batch (`bz_many_files_2`) and the `bzff32x` per-file chunk framing are
-byte-exact (`LiveWire`, ported from the byte-validated `packages/protocol-ts/src/bzmany2.ts`). What is
-**not** yet pinned is the `bzff32x` *payload* encryption and the 4-byte per-chunk trailer
-checksum — so a batch this client builds is wire-correct but not yet restorable by Backblaze.
-Separately, `Format/Bzff.swift`/`Format/Bzcomb.swift` remain the emulator stand-in codec, so
-the client+emulator pair still works end-to-end offline.
+> Uses Security and CommonCrypto (Apple platforms). `Format/LiveWire.swift` is pure Foundation
+> and builds on Linux too. Not yet done: keychain storage for the key, resumable chunk uploads,
+> APFS snapshots for consistent reads, and a Swift port of the Rust engine's sealed-key
+> index and verified restore. `Format/Bzff.swift`/`Bzcomb.swift` are the emulator stand-in codec.

@@ -83,9 +83,9 @@ final class LiveWireTests: XCTestCase {
         let hguid = String(repeating: "b", count: 24)
         let cvt = "c000_v0001418_t0012"
         let batch = try LiveWire.fguid(hguid: hguid, cvt: cvt, date: when)            // fileId 0
-        // real payload shape: 0x7d flag + IV(16) + AES-CBC ciphertext (length ≡ 1 mod 16)
-        let payloads = [try LiveWire.framePayload(flag: LiveWire.bzffFlag, ciphertext: Data(count: 32)),
-                        try LiveWire.framePayload(flag: LiveWire.bzffFlag, ciphertext: Data((0..<48).map { UInt8($0 & 0xff) }))]
+        // upload payload shape: flag + IV(16) + AES-CBC ciphertext + 0x71 terminator
+        let payloads = [try LiveWire.frameUploadPayload(ivAndCiphertext: Data(count: 32)),
+                        try LiveWire.frameUploadPayload(ivAndCiphertext: Data((0..<48).map { UInt8($0 & 0xff) }))]
         let entries = try payloads.enumerated().map { (i, p) in
             try LiveWire.buildBzffChunk(typeDigit: i == 0 ? 0 : 1, hguid: hguid, fileId: UInt64(0x1234 + i),
                                         timestamp: "20261207225836", payload: p)
@@ -110,6 +110,71 @@ final class LiveWireTests: XCTestCase {
         XCTAssertEqual(try LiveWire.decodeBzffChunk(dec.entries[0].chunk).typeDigit, 0)
         XCTAssertEqual(try LiveWire.decodeBzffChunk(dec.entries[1].chunk).typeDigit, 1)
         XCTAssertEqual(try LiveWire.decodeBzffChunk(dec.entries[1].chunk).payload, payloads[1])
+    }
+
+    func testUploadPayloadTerminator() throws {
+        let body = Data(count: 32)
+        let p = try LiveWire.frameUploadPayload(ivAndCiphertext: body)
+        XCTAssertEqual(p.count, 1 + 32 + 1)
+        XCTAssertEqual(p.first, LiveWire.bzffFlag)
+        XCTAssertEqual(p.last, 0x71)
+        XCTAssertTrue(LiveWire.payloadIsTerminated(p))
+        XCTAssertFalse(LiveWire.payloadIsTerminated(try LiveWire.framePayload(flag: 0x7d, ciphertext: body)))
+        XCTAssertThrowsError(try LiveWire.frameUploadPayload(ivAndCiphertext: Data(count: 17)))
+    }
+
+    private func sampleBatch() throws -> Data {
+        let hguid = String(repeating: "b", count: 24)
+        let p = try LiveWire.frameUploadPayload(ivAndCiphertext: Data(count: 32))
+        let entries = try (0..<2).map { i in
+            try LiveWire.buildBzffChunk(typeDigit: i == 0 ? 0 : 1, hguid: hguid, fileId: UInt64(0x10 + i),
+                                        timestamp: "20261207225836", payload: p)
+        }
+        return try LiveWire.encodeBzmany2(fguid: try LiveWire.fguid(hguid: hguid, cvt: "c000_v0001418_t0012", date: when),
+                                          entries: entries)
+    }
+
+    func testDecodeBzmany2RejectsTruncationAndTrailingBytes() throws {
+        let body = try sampleBatch()
+        XCTAssertNoThrow(try LiveWire.decodeBzmany2(body))
+        for cut in [0, 1, 50, 110, 111, 150, body.count - 1] {
+            XCTAssertThrowsError(try LiveWire.decodeBzmany2(body.prefix(cut)), "prefix \(cut)")
+        }
+        var longer = body; longer.append(0)
+        XCTAssertThrowsError(try LiveWire.decodeBzmany2(longer))
+    }
+
+    func testDecodeBzmany2RejectsHostileFields() throws {
+        let body = try sampleBatch()
+        let fguid = try LiveWire.decodeBzmany2(body).fguid
+        var hostileCount = body; hostileCount.replaceSubrange(99..<103, with: Data("ffff".utf8))
+        XCTAssertThrowsError(try LiveWire.decodeBzmany2(hostileCount))
+        var badHex = body; badHex.replaceSubrange(99..<103, with: Data("00zz".utf8))
+        XCTAssertThrowsError(try LiveWire.decodeBzmany2(badHex))
+        var badLen = body; badLen.replaceSubrange(111 + 16..<111 + 24, with: Data("ffffffff".utf8))
+        XCTAssertThrowsError(try LiveWire.decodeBzmany2(badLen))
+        // every single-byte flip either throws or is caught by an integrity check; never traps
+        for i in stride(from: 0, to: body.count, by: 7) {
+            var m = body; m[m.startIndex + i] ^= 0xff
+            if let d = try? LiveWire.decodeBzmany2(m) {
+                let intact = d.indexSha1Valid && d.entries.allSatisfy { LiveWire.verifyBzffTrailer($0.chunk) && LiveWire.sha1($0.chunk) == $0.contentSha1 }
+                XCTAssertFalse(intact && d.fguid == fguid, "flip at \(i) went unnoticed")
+            }
+        }
+    }
+
+    func testDecodeBzffChunkValidatesHeader() throws {
+        let hguid = String(repeating: "c", count: 24)
+        let good = try LiveWire.buildBzffChunk(typeDigit: 1, hguid: hguid, fileId: 7, timestamp: "20261207225836",
+                                               payload: Data([0x7d, 0x71])).chunk
+        XCTAssertEqual(try LiveWire.decodeBzffChunk(good).typeDigit, 1)
+        func mutate(_ i: Int, _ c: String) -> Data { var d = good; d[d.startIndex + i] = UInt8(ascii: Unicode.Scalar(c)!); return d }
+        XCTAssertThrowsError(try LiveWire.decodeBzffChunk(mutate(6, "2")))    // type digit > 1
+        XCTAssertThrowsError(try LiveWire.decodeBzffChunk(mutate(8, "C")))    // uppercase hguid
+        XCTAssertThrowsError(try LiveWire.decodeBzffChunk(mutate(40, "g")))   // non-hex fileId
+        XCTAssertThrowsError(try LiveWire.decodeBzffChunk(mutate(50, "x")))   // non-digit timestamp
+        XCTAssertThrowsError(try LiveWire.decodeBzffChunk(good.prefix(80)))
+        XCTAssertFalse(LiveWire.verifyBzffTrailer(Data([1, 2])))             // n < 4 must not trap
     }
 
     func testMultipart() {

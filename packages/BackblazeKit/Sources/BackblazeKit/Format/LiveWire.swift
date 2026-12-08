@@ -87,15 +87,17 @@ public enum LiveWire {
     static let bzend = "bzend"
 
     /// A bzff32x per-file chunk: 80-byte ASCII header + payload + "bzend" + 4-byte trailer.
-    /// typeDigit 0 = whole small file, 1 = large-file chunk. flags default "000000-------_n___".
+    /// typeDigit = batch lead-entry marker: 0 for the FIRST chunk of a batch, 1 for every
+    /// following chunk (CONFIRMED from the capture; it does not mean small vs large file).
+    /// flags default "000000-------_n___".
     public struct BzffChunk: Sendable {
-        public let typeDigit: Int           // 0 or 1
+        public let typeDigit: Int           // 0 = batch lead entry, 1 = rest
         public let hguid: String            // 24 hex
         public let fileId: UInt64           // 16 hex
         public let timestamp: String        // 14 chars YYYYMMDDHHMMSS
         public let flags: String
-        public let payload: Data            // encrypted bytes
-        public let trailer: Data            // 4 bytes (checksum over plaintext; algorithm TBD)
+        public let payload: Data            // flag + IV + AES-CBC ciphertext (+ 0x71 on upload)
+        public let trailer: Data            // 4 bytes: JAMCRC (LE) over header..bzend
         public init(typeDigit: Int, hguid: String, fileId: UInt64, timestamp: String,
                     flags: String = "000000-------_n___", payload: Data, trailer: Data) {
             self.typeDigit = typeDigit; self.hguid = hguid; self.fileId = fileId
@@ -135,22 +137,26 @@ public enum LiveWire {
         return out
     }
 
+    /// Strict decoder: never traps on hostile input; validates every header field.
     public static func decodeBzffChunk(_ buf: Data) throws -> BzffChunk {
         let b = [UInt8](buf)
         guard b.count >= mfBzffHeader + 9 else { throw BZError.format("bzff chunk too short") }
-        let header = String(decoding: b[0..<mfBzffHeader], as: UTF8.self)
-        let end = Data(bzend.utf8)
         // bzend sits exactly 9 bytes from the end (5 "bzend" + 4 trailer)
-        guard Data(b[(b.count - 9)..<(b.count - 4)]) == end else { throw BZError.format("bzff chunk missing bzend/trailer") }
-        guard header.hasPrefix("bzff32"), header.count == mfBzffHeader else { throw BZError.format("bad bzff32x header") }
-        let chars = Array(header)
-        let typeDigit = Int(String(chars[6])) ?? -1
-        let hguid = String(chars[8..<32])
-        let fileIdHex = String(chars[32..<48])
-        let timestamp = String(chars[48..<62])
-        let flags = String(chars[62..<80])
-        return BzffChunk(typeDigit: typeDigit, hguid: hguid, fileId: UInt64(fileIdHex, radix: 16) ?? 0,
-                         timestamp: timestamp, flags: flags,
+        guard Array(b[(b.count - 9)..<(b.count - 4)]) == Array(bzend.utf8) else {
+            throw BZError.format("bzff chunk missing bzend/trailer")
+        }
+        let h = Array(b[0..<mfBzffHeader])
+        guard h.allSatisfy({ $0 >= 0x20 && $0 < 0x7f }) else { throw BZError.format("bzff header is not ASCII") }
+        func field(_ lo: Int, _ hi: Int) -> String { String(decoding: h[lo..<hi], as: UTF8.self) }
+        guard field(0, 6) == "bzff32", h[7] == UInt8(ascii: "_") else { throw BZError.format("bad bzff32x header") }
+        guard h[6] == UInt8(ascii: "0") || h[6] == UInt8(ascii: "1") else { throw BZError.format("bad bzff type digit") }
+        let hguid = field(8, 32)
+        guard hguid.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { throw BZError.format("bad bzff hguid") }
+        guard let fileId = UInt64(field(32, 48), radix: 16) else { throw BZError.format("bad bzff fileId") }
+        let timestamp = field(48, 62)
+        guard timestamp.allSatisfy(\.isASCIIDigitChar) else { throw BZError.format("bad bzff timestamp") }
+        return BzffChunk(typeDigit: Int(h[6] - UInt8(ascii: "0")), hguid: hguid, fileId: fileId,
+                         timestamp: timestamp, flags: field(62, 80),
                          payload: Data(b[mfBzffHeader..<(b.count - 9)]), trailer: Data(b[(b.count - 4)...]))
     }
 
@@ -179,8 +185,14 @@ public enum LiveWire {
         return out
     }
 
-    /// The constant payload flag byte: payload = 0x7d + IV(16) + AES-128-CBC ciphertext.
+    /// The payload flag byte seen in genuine-client chunks (0x7d/0x77/0x86 all observed;
+    /// the pod does not validate it). payload = flag + IV(16) + AES-128-CBC ciphertext.
     public static let bzffFlag: UInt8 = 0x7d
+
+    /// The pod's only payload check: the last payload byte must be 0x71 (CONFIRMED by
+    /// black-box probing — docs/protocol/spec.md). Upload payloads are
+    /// `flag + IV + ciphertext + 0x71`; without it the batch is refused.
+    public static let bzffPayloadTerminator: UInt8 = 0x71
 
     /// CRC-32/JAMCRC = ~crc32: standard reflected CRC-32 (poly 0xedb88320, init 0xffffffff)
     /// WITHOUT the final inversion. The 4-byte bzff trailer is this over header..bzend, LE.
@@ -196,6 +208,7 @@ public enum LiveWire {
     /// true if the chunk's last 4 bytes (LE) equal jamcrc32 over everything before them.
     public static func verifyBzffTrailer(_ buf: Data) -> Bool {
         let b = [UInt8](buf); let n = b.count
+        guard n >= 4 else { return false }
         let want = UInt32(b[n - 4]) | (UInt32(b[n - 3]) << 8) | (UInt32(b[n - 2]) << 16) | (UInt32(b[n - 1]) << 24)
         return jamcrc32(Data(b[0..<(n - 4)])) == want
     }
@@ -230,6 +243,15 @@ public enum LiveWire {
         var out = Data([flag]); out.append(ciphertext); return out
     }
 
+    /// What an upload must carry: `framePayload` + the 0x71 terminator the pod checks.
+    public static func frameUploadPayload(flag: UInt8 = bzffFlag, ivAndCiphertext: Data) throws -> Data {
+        var out = try framePayload(flag: flag, ciphertext: ivAndCiphertext)
+        out.append(bzffPayloadTerminator)
+        return out
+    }
+
+    public static func payloadIsTerminated(_ payload: Data) -> Bool { payload.last == bzffPayloadTerminator }
+
     /// Plaintext length of each chunk for a large file. Reassembly is by fileId order
     /// (the bzff header carries no offset/index). Default chunk ≈ the observed 62112-ct chunk.
     public static func planChunks(plaintextSize: Int, chunkPlaintext: Int = (3882 * 16) - 16) -> [Int] {
@@ -240,26 +262,47 @@ public enum LiveWire {
         return out
     }
 
+    /// Strict decoder: bounds-checks every field, requires totalSize == buffer length, rejects
+    /// a hostile count before allocating, and rejects trailing bytes. Never traps.
     public static func decodeBzmany2(_ buf: Data) throws -> DecodedBzmany2 {
         let b = [UInt8](buf)
+        let fixed = manyFilesMagic.count + 1 + mfFguidLen + 4 + 8           // 111
         func ascii(_ lo: Int, _ hi: Int) -> String { String(decoding: b[lo..<hi], as: UTF8.self) }
-        guard b.count >= 111, ascii(0, manyFilesMagic.count) == manyFilesMagic else { throw BZError.format("bad bz_many_files_2 magic") }
-        var p = 16                                           // magic(15) + lead(1)
+        func hex(_ lo: Int, _ hi: Int, _ what: String) throws -> UInt64 {
+            let raw = b[lo..<hi]
+            guard raw.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) || ($0 >= 0x41 && $0 <= 0x46) }),
+                  let v = UInt64(String(decoding: raw, as: UTF8.self), radix: 16) else {
+                throw BZError.format("bad \(what)")
+            }
+            return v
+        }
+        guard b.count >= fixed, ascii(0, manyFilesMagic.count) == manyFilesMagic else {
+            throw BZError.format("bad bz_many_files_2 magic")
+        }
+        guard b[15] == UInt8(ascii: "0") else { throw BZError.format("bad bz_many_files_2 lead byte") }
+        var p = 16
         let fguid = ascii(p, p + mfFguidLen); p += mfFguidLen
-        guard let count = Int(ascii(p, p + 4), radix: 16) else { throw BZError.format("bad count") }; p += 4
-        let totalSize = Int(ascii(p, p + 8), radix: 16) ?? -1; p += 8
+        let count = Int(try hex(p, p + 4, "count")); p += 4
+        let totalSize = Int(try hex(p, p + 8, "totalSize")); p += 8
+        guard totalSize == b.count else { throw BZError.format("totalSize \(totalSize) != buffer \(b.count)") }
+        guard count <= (b.count - p - 20) / mfIndexEntry else { throw BZError.format("count \(count) exceeds buffer") }
 
         var index: [(fileId: UInt64, len: Int, sha: Data)] = []
+        index.reserveCapacity(count)
         for _ in 0..<count {
-            let fileId = UInt64(ascii(p, p + 16), radix: 16) ?? 0
-            guard let len = Int(ascii(p + 16, p + 24), radix: 16) else { throw BZError.format("bad chunk length") }
+            let fileId = try hex(p, p + 16, "fileId")
+            let len = Int(try hex(p + 16, p + 24, "chunk length"))
             index.append((fileId, len, Data(b[(p + 24)..<(p + 44)]))); p += mfIndexEntry
         }
         let indexSha1Valid = sha1(Data(b[0..<p])) == Data(b[p..<(p + 20)]); p += 20
 
         var entries: [Bzmany2Entry] = []
-        for e in index { entries.append(Bzmany2Entry(fileId: e.fileId, contentSha1: e.sha, chunk: Data(b[p..<(p + e.len)]))); p += e.len }
-        _ = totalSize
+        entries.reserveCapacity(count)
+        for e in index {
+            guard e.len <= b.count - p else { throw BZError.format("chunk overruns buffer") }
+            entries.append(Bzmany2Entry(fileId: e.fileId, contentSha1: e.sha, chunk: Data(b[p..<(p + e.len)]))); p += e.len
+        }
+        guard p == b.count else { throw BZError.format("\(b.count - p) trailing bytes after last chunk") }
         return DecodedBzmany2(fguid: fguid, totalSize: totalSize, indexSha1Valid: indexSha1Valid, entries: entries)
     }
 
@@ -346,6 +389,10 @@ public enum LiveWire {
         c.timeZone = TimeZone(identifier: "UTC")!
         return c
     }()
+}
+
+extension Character {
+    var isASCIIDigitChar: Bool { isASCII && isNumber }
 }
 
 extension String {

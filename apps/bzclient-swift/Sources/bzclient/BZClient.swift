@@ -98,7 +98,7 @@ struct BZClient {
         let paths = dataRoot(args)
         let auth = AuthController(client: DatacenterClient(endpoints: .production()), paths: paths, environment: .production)
         guard let id = auth.loadLiveIdentity() else { throw BZError.api("not registered — run `bzclient signin --env production` first") }
-        let files = args.filter { !$0.hasPrefix("--") && !isOptionValue($0, in: args) }
+        let files = positionals(args)
         guard !files.isEmpty else { throw BZError.api("provide at least one file") }
 
         let live = LiveClient(identity: id, session: lowPrioritySession())
@@ -110,12 +110,11 @@ struct BZClient {
             let d = c.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
             return String(format: "%04d%02d%02d%02d%02d%02d", d.year!, d.month!, d.day!, d.hour!, d.minute!, d.second!)
         }()
-        // bzff payload = 0x7d flag + IV(16) + AES-128-CBC ciphertext (no per-chunk sealed FEK;
-        // the key is Backblaze-escrowed). buildBzffChunk computes the JAMCRC trailer and the
-        // whole-chunk SHA-1. Type digit is 0 for the batch's lead entry, 1 for the rest. The pod
-        // stores the payload opaquely once the flag, trailer and both SHA-1s are correct, so
-        // these chunks are accepted; using our own AES key/IV means Backblaze's client can't
-        // decrypt them (its own key would — see docs/protocol/capture-log.md §4).
+        // Upload payload = flag + IV(16) + AES-128-CBC ciphertext + 0x71. The pod checks only the
+        // final 0x71 byte (plus the JAMCRC trailer and both SHA-1s, which buildBzffChunk computes);
+        // the rest is stored opaquely, so our own key works — see docs/protocol/spec.md.
+        // Type digit is 0 for the batch's lead entry, 1 for the rest. NOTE: this one-shot verb
+        // discards the per-file key; use the Rust `bzclient backup` for restorable backups.
         var prepared: [LiveWire.Bzmany2Entry] = []
         for (i, f) in files.enumerated() {
             let data = try Data(contentsOf: URL(fileURLWithPath: f))
@@ -123,7 +122,7 @@ struct BZClient {
             let fek = BZCrypto.randomBytes(16), iv = BZCrypto.randomBytes(16)
             var ivAndCipher = iv
             ivAndCipher.append(try BZCrypto.aesEncrypt(data, key: fek, iv: iv))   // 16 + n·16 → multiple of 16
-            let payload = try LiveWire.framePayload(flag: LiveWire.bzffFlag, ciphertext: ivAndCipher)
+            let payload = try LiveWire.frameUploadPayload(ivAndCiphertext: ivAndCipher)
             prepared.append(try LiveWire.buildBzffChunk(typeDigit: i == 0 ? 0 : 1, hguid: id.hguid,
                                                         fileId: fileId, timestamp: ts, payload: payload))
         }
@@ -217,13 +216,25 @@ struct BZClient {
     // MARK: utils
 
     static func pathArgs(_ args: [String]) -> [URL] {
-        args.filter { !$0.hasPrefix("--") }
-            .filter { !isOptionValue($0, in: args) }
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        positionals(args).map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
-    static func isOptionValue(_ s: String, in args: [String]) -> Bool {
-        guard let i = args.firstIndex(of: s), i > 0 else { return false }
-        return args[i - 1].hasPrefix("--")
+    /// Options that take no value. Every other `--name` consumes the next argument.
+    static let booleanOptions: Set<String> = []
+    /// Arguments that are neither an option nor an option's value, walked by position (a path
+    /// that happens to equal some option's value is still a path). `--` ends option parsing.
+    static func positionals(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a == "--" { out.append(contentsOf: args[(i + 1)...]); break }
+            if a.hasPrefix("--") {
+                i += (booleanOptions.contains(String(a.dropFirst(2))) || a.contains("=")) ? 1 : 2
+                continue
+            }
+            out.append(a); i += 1
+        }
+        return out
     }
     static func requireRoots(_ roots: [URL]) throws {
         if roots.isEmpty { throw BZError.api("provide at least one path to back up") }
