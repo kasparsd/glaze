@@ -98,6 +98,12 @@ class MockStore {
    * so only `signedIn` (no registered computer) changes health.
    */
   destination = $state<Destination>(fx.destination('backblaze'));
+  /**
+   * iOS companion: the destinations this phone has added (it can hold several).
+   * Backblaze is the default and always sorts first. Independent of `destination`,
+   * which is where this computer's own backups go.
+   */
+  phoneDestinations = $state<Destination[]>([fx.destination('backblaze')]);
   /** The name picked for this computer during setup; null means the machine's own name. */
   computerName = $state<string | null>(null);
   /** The standing "key is only on this computer" notice, dismissed for now. */
@@ -145,6 +151,8 @@ class MockStore {
     if (glazeOnly(id) && this.destination.kind !== 'glaze') this.destination = fx.destination('glaze');
     this.scenario = id;
     this.signedIn = id !== 'signed-out';
+    // The phone starts each scenario with the default destination, plus a Glaze server when one is in use.
+    this.phoneDestinations = this.destination.kind === 'glaze' ? [fx.destination('backblaze'), this.destination] : [fx.destination('backblaze')];
     this.engine = engineFor(id);
     this.issues = issuesFor(id, this.destination.name);
     this.computerName = null;
@@ -310,6 +318,19 @@ class MockStore {
     if (!this.phone.enabled || this.phone.running) return;
     this.phone.running = true;
     this.phone.progress = 0;
+  }
+
+  /** Phone: add (or replace) a destination; `only` drops the others (first sign-in after signing out). */
+  addPhoneDestination(d: Destination, only = false) {
+    const same = (x: Destination) => x.kind === d.kind && x.url === d.url;
+    const rest = only ? [] : this.phoneDestinations.filter((x) => !same(x));
+    this.phoneDestinations = [d, ...rest].sort((a, b) => Number(b.kind === 'backblaze') - Number(a.kind === 'backblaze'));
+  }
+
+  /** Phone: sign out of one destination. Signing out of the last one signs the phone out. */
+  removePhoneDestination(d: Destination) {
+    this.phoneDestinations = this.phoneDestinations.filter((x) => !(x.kind === d.kind && x.url === d.url));
+    if (!this.phoneDestinations.length) this.signOut();
   }
 
   /** Phone: pull-to-refresh of the computers list. */

@@ -5,41 +5,52 @@
    *
    * Each tab keeps its own state (navigation stack and scroll position) while
    * you visit another tab, like a UITabBarController. Files are pushed inside
-   * the Computers tab. Restores are made on backblaze.com; this app lists the
-   * prepared ones and saves them to Files.
+   * the Computers tab, grouped by destination (the phone can hold several).
+   * The phone never restores: it explains, per destination, why and where.
    */
   import { Badge, Button, Group, Icon, ProgressBar, Row, StatusMark, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { status } from '../../model/status';
   import { iosPrimary } from '../../model/platform';
-  import type { Computer, FileNode, PreparedRestore } from '../../model/types';
+  import type { Computer, Destination, FileNode } from '../../model/types';
   import * as f from '../../model/format';
   import IosSignIn from './IosSignIn.svelte';
   import HealthGlyph from './HealthGlyph.svelte';
-  import { accountComputers, healthLabel, osIcon, toneFor, updated } from './computers';
+  import { accountComputers, computersFor, healthLabel, osIcon, toneFor, updated } from './computers';
 
   type Tab = 'computers' | 'restores' | 'settings';
   let tab = $state<Tab>('computers');
 
   // Computers tab navigation stack: list → computer → files (trail) → file.
   let computer = $state<Computer | null>(null);
+  /** The destination the open computer was listed under. */
+  let dest = $state<Destination | null>(null);
   let browsing = $state(false);
   let trail = $state<string[]>([]);
   let file = $state<FileNode | null>(null);
 
   // Modal presentation.
-  let sheet = $state<'phone' | 'restore' | 'save' | null>(null);
-  let restoreFor = $state<FileNode | null>(null);
-  let saveId = $state<string | null>(null);
-  let signOutAlert = $state(false);
-  const destinations = ['On My iPhone › Glaze', 'iCloud Drive › Documents', 'Downloads'];
-  let saveDest = $state(destinations[0]);
-  let savedTo = $state<Record<string, string>>({});
+  let sheet = $state<'phone' | null>(null);
+  let adding = $state(false);
+  let signOutFor = $state<Destination | null>(null);
 
-  const computers = $derived(accountComputers());
-  const attention = $derived(computers.filter((c) => c.health === 'attention').length);
+  const key = (d: Destination) => `${d.kind}:${d.url ?? ''}`;
+  const hostOf = (url: string) => url.replace(/^https?:\/\//i, '');
+  const groups = $derived(store.phoneDestinations.map((d) => ({ d, computers: computersFor(d) })));
+  const liveId = $derived(accountComputers()[0].id);
+  const total = $derived(new Map(groups.flatMap((g) => g.computers).map((c) => [c.id, c])).size);
+  const attention = $derived(groups.flatMap((g) => g.computers).filter((c) => c.health === 'attention').length);
+  /** The destination this phone backs itself up to: the first one, Backblaze by default. */
+  const backupDest = $derived(store.phoneDestinations[0]);
+
+  /** What restoring means on the phone, by the destination's restore capability. */
+  const restoreRule = (d: Destination, computerName?: string) =>
+    d.restore === 'unavailable'
+      ? { title: 'Restoring isn’t available yet', detail: `Files Glaze backs up to ${d.name} can’t be restored yet. They can’t be restored from this phone or from a computer until that changes.` }
+      : d.restore === 'direct'
+        ? { title: 'Restore from this computer’s Glaze app', detail: `This phone can list the files, but restoring needs the key that only ${computerName ?? 'that computer'} has. Open Glaze there to restore. The phone can restore too once recovery keys exist.` }
+        : { title: 'Restore on the website', detail: `Restores for ${d.name} are made on its website.` };
   const primaryStatus = $derived(status(iosPrimary));
-  const saving = $derived(store.restores.find((r) => r.id === saveId) ?? null);
 
   function nodeAt(path: string[]): FileNode {
     let n = store.tree;
@@ -60,9 +71,9 @@
     if (file) file = null;
     else if (trail.length) trail = trail.slice(0, -1);
     else if (browsing) browsing = false;
-    else computer = null;
+    else { computer = null; dest = null; }
   }
-  function popToRoot() { computer = null; browsing = false; trail = []; file = null; }
+  function popToRoot() { computer = null; dest = null; browsing = false; trail = []; file = null; }
   function openNode(n: FileNode) {
     if (n.kind === 'folder') trail = [...trail, n.name];
     else file = n;
@@ -73,30 +84,12 @@
   }
   const icon = (n: FileNode) => n.kind === 'folder' ? 'folder' : /\.(heic|png)$/i.test(n.name) ? 'image' : /\.mov$/i.test(n.name) ? 'film' : /\.wav$/i.test(n.name) ? 'music' : 'file';
 
-  function askRestore(n: FileNode | null) { restoreFor = n; sheet = 'restore'; }
-  function openWeb() {
-    // Mock of handing off to backblaze.com; the job then shows up in "Your restores".
-    store.requestRestore(restoreFor ? restoreFor.name : 'Restore (Dec 8)', restoreFor?.bytes ?? 312 * 1024 * 1024, restoreFor ? 1 : 214);
-    sheet = null; tab = 'restores';
-  }
-  function askSave(r: PreparedRestore) { saveId = r.id; saveDest = destinations[0]; sheet = 'save'; }
-  function confirmSave() {
-    if (saveId) { savedTo[saveId] = saveDest; store.downloadRestore(saveId); }
-    sheet = null;
-  }
   function phoneToggle(on: boolean) {
     if (on) sheet = 'phone';
     else store.setPhoneBackup(false);
   }
   function confirmPhone() { store.setPhoneBackup(true); sheet = null; }
 
-  const restoreSubtitle = (r: PreparedRestore) =>
-    r.state === 'preparing' ? 'Preparing on backblaze.com · asked ' + f.ago(r.requested, store.now)
-    : r.state === 'ready' ? `Ready · ${f.bytes(r.bytes)} · ${f.count(r.files)} files`
-    : r.state === 'downloading' ? `Downloading · ${Math.round(r.progress)}%`
-    : `Saved to ${savedTo[r.id] ?? 'Files'} · ${f.bytes(r.bytes)}`;
-  const restoreIcon = (r: PreparedRestore) => ({ preparing: 'clock', ready: 'download', downloading: 'download', done: 'check-circle' })[r.state];
-  const restoreTone = (r: PreparedRestore) => ({ preparing: 'muted', ready: 'busy', downloading: 'busy', done: 'ok' })[r.state];
 </script>
 
 {#snippet navbar(title: string, back: string | null, onback: () => void, large: boolean)}
@@ -108,7 +101,7 @@
 
 <div class="ios-app">
   {#if !store.signedIn}
-    <div class="scroll signin"><IosSignIn /></div>
+    <div class="scroll signin"><IosSignIn oncomplete={(d, email) => { store.signIn(email); store.addPhoneDestination(d, true); }} /></div>
   {:else}
     <!-- Computers -->
     <section class="panel" class:off={tab !== 'computers'} aria-hidden={tab !== 'computers'} inert={tab !== 'computers'}>
@@ -119,16 +112,20 @@
       <div class="scroll">
         {#if !computer}
           <p class="updated">{updated()}</p>
-          <Group>
-            {#each computers as c (c.id)}
-              <Row title={c.name} subtitle="{healthLabel(c.health)} · {f.ago(c.lastBackup, store.now)}" icon={osIcon(c)} iconTone={toneFor(c.health)} chevron onclick={() => (computer = c)}>
-                {#snippet trailing()}<HealthGlyph health={c.health} />{/snippet}
-              </Row>
-            {/each}
-          </Group>
-          <p class="fine">{computers.length} computers · {f.bytes(computers.reduce((n, c) => n + c.bytes, 0))} protected. Glaze checks a few times a day, so this can be a little behind. Tap the refresh button to check now.</p>
+          {#each groups as g (key(g.d))}
+            <Group title={g.d.name} footer={g.d.kind === 'glaze' ? 'Listing computers from your own server needs server support that isn’t built yet.' : undefined}>
+              {#each g.computers as c (c.id)}
+                <Row title={c.name} subtitle="{healthLabel(c.health)} · {f.ago(c.lastBackup, store.now)}" icon={osIcon(c)} iconTone={toneFor(c.health)} chevron onclick={() => { computer = c; dest = g.d; }}>
+                  {#snippet trailing()}<HealthGlyph health={c.health} />{/snippet}
+                </Row>
+              {:else}
+                <Row title="No computers yet" subtitle="Computers appear here once Glaze has backed them up." icon="laptop" iconTone="muted" />
+              {/each}
+            </Group>
+          {/each}
+          <p class="fine">{total} computers · {f.bytes([...new Map(groups.flatMap((g) => g.computers).map((c) => [c.id, c])).values()].reduce((n, c) => n + c.bytes, 0))} backed up. Glaze checks a few times a day, so this can be a little behind. Tap the refresh button to check now.</p>
         {:else if !browsing}
-          {@const live = computer.id === computers[0].id}
+          {@const live = computer.id === liveId}
           <div class="hero tone-{toneFor(computer.health)}">
             {#if live}<StatusMark status={primaryStatus} size={72} />{:else}<StatusMark status={{ ...primaryStatus, tone: toneFor(computer.health), icon: computer.health === 'protected' ? 'check-circle' : 'alert-triangle', progress: null }} size={72} />{/if}
             <strong>{live ? primaryStatus.headline : healthLabel(computer.health)}</strong>
@@ -156,7 +153,7 @@
             <Row title="Model" icon={osIcon(computer)}>{#snippet trailing()}{computer!.model}{/snippet}</Row>
           </Group>
         {:else if !file}
-          <Group footer="Pick a file or folder to restore. Restores are made on backblaze.com.">
+          <Group footer={dest ? restoreRule(dest, computer?.name).title + '.' : undefined}>
             {#each folder.children ?? [] as n (n.name)}
               <Row title={n.name} subtitle={n.kind === 'file' ? `${f.bytes(n.bytes ?? 0)} · ${f.ago(n.modified!, store.now)}` : `${n.children?.length} items`} icon={icon(n)} iconTone={n.kind === 'folder' ? 'busy' : undefined} chevron={n.kind === 'folder'} onclick={() => openNode(n)}>
                 {#snippet trailing()}{#if n.deleted}<Badge tone="warn">Deleted</Badge>{/if}{/snippet}
@@ -165,10 +162,13 @@
           </Group>
         {:else}
           <div class="preview"><Icon name={icon(file)} size={64} /><span>{f.bytes(file.bytes ?? 0)}</span></div>
-          <div class="actions">
-            <Button variant="primary" icon="external" full onclick={() => askRestore(file)}>Restore on backblaze.com…</Button>
-          </div>
-          <Group title="Versions" footer="Pick the version on backblaze.com. The restored copy appears under Restores.">
+          {#if dest}
+            {@const rule = restoreRule(dest, computer?.name)}
+            <Group footer={rule.detail}>
+              <Row title={rule.title} icon={dest.restore === 'unavailable' ? 'alert-circle' : 'laptop'} iconTone={dest.restore === 'unavailable' ? 'warn' : 'busy'} />
+            </Group>
+          {/if}
+          <Group title="Versions">
             {#each file.versions ?? [] as v, i (v.id)}
               <Row title={i === 0 ? 'Latest' : f.dateTime(v.at)} subtitle={i === 0 ? f.dateTime(v.at) : f.bytes(v.bytes)} />
             {/each}
@@ -181,21 +181,12 @@
     <section class="panel" class:off={tab !== 'restores'} aria-hidden={tab !== 'restores'} inert={tab !== 'restores'}>
       {@render navbar('Restores', null, () => {}, true)}
       <div class="scroll">
-        <Group title="Your restores" footer={store.restores.length
-          ? 'Restores are prepared on backblaze.com. When one is ready, save it to the Files app.'
-          : 'Nothing yet. Restores are created on backblaze.com, then appear here to save to Files.'}>
-          {#each store.restores as r (r.id)}
-            <Row title={r.name} subtitle={restoreSubtitle(r)} icon={restoreIcon(r)} iconTone={restoreTone(r)}>
-              {#if r.state === 'downloading'}<ProgressBar value={r.progress} />{/if}
-              {#snippet trailing()}
-                {#if r.state === 'ready'}<Button small onclick={() => askSave(r)}>Save to Files…</Button>
-                {:else if r.state === 'done'}<Badge tone="ok">Saved</Badge>
-                {:else if r.state === 'preparing'}<Badge tone="muted">Preparing</Badge>{/if}
-              {/snippet}
-            </Row>
-          {/each}
-        </Group>
-        <Button variant="primary" icon="external" full onclick={() => askRestore(null)}>Request a Restore…</Button>
+        {#each groups as g (key(g.d))}
+          {@const rule = restoreRule(g.d)}
+          <Group title={g.d.name} footer={rule.detail}>
+            <Row title={rule.title} icon={g.d.restore === 'unavailable' ? 'alert-circle' : 'laptop'} iconTone={g.d.restore === 'unavailable' ? 'warn' : 'busy'} />
+          </Group>
+        {/each}
       </div>
     </section>
 
@@ -203,8 +194,13 @@
     <section class="panel" class:off={tab !== 'settings'} aria-hidden={tab !== 'settings'} inert={tab !== 'settings'}>
       {@render navbar('Settings', null, () => {}, true)}
       <div class="scroll">
-        <Group>
-          <Row title={store.account.email} subtitle={store.account.plan} icon="user" iconTone="busy" />
+        <Group title="Destinations" footer={store.phoneDestinations.some((d) => d.kind === 'glaze') ? 'Listing computers from your own server needs server support that isn’t built yet.' : undefined}>
+          {#each store.phoneDestinations as d (key(d))}
+            <Row title={d.name} subtitle={[store.account.email, d.url ? hostOf(d.url) : d.licencePerBackup ? store.account.plan : ''].filter(Boolean).join(' · ')} icon={d.kind === 'glaze' ? 'server' : 'cloud'} iconTone="busy">
+              {#snippet trailing()}<span class="signout"><Button small variant="plain" onclick={() => (signOutFor = d)}>Sign Out</Button></span>{/snippet}
+            </Row>
+          {/each}
+          <Row title="Add Destination…" icon="plus" iconTone="busy" onclick={() => (adding = true)} />
         </Group>
         <Group title="This iPhone" footer={store.phone.enabled
           ? 'iOS can’t read other apps, messages or settings. For those, turn on encrypted backups to your Mac, and Glaze backs those up too.'
@@ -234,7 +230,6 @@
           <Row title="Require Face ID" icon="lock" iconTone="ok">{#snippet trailing()}<Toggle label="Require Face ID" checked={true} />{/snippet}</Row>
           <Row title="Private encryption key" subtitle="Asked for before files are decrypted" icon="key">{#snippet trailing()}<Badge tone="ok">On</Badge>{/snippet}</Row>
         </Group>
-        <div class="danger"><Group><Row title="Sign Out" onclick={() => (signOutAlert = true)} /></Group></div>
       </div>
     </section>
 
@@ -257,40 +252,29 @@
           <ul class="points">
             <li><Icon name="image" size={20} /><span><b>What’s backed up</b>Your photos and videos, including originals that only live in iCloud, and folders you pick in Files. Glaze asks for access to Photos.</span></li>
             <li><Icon name="alert-circle" size={20} /><span><b>What isn’t</b>Apps, messages and settings. iOS doesn’t allow it. Turn on encrypted backups to your Mac for those.</span></li>
-            <li><Icon name="laptop" size={20} /><span><b>Counts as a computer</b>This iPhone uses one of your account’s computer licences.</span></li>
+            <li><Icon name="laptop" size={20} /><span><b>Counts as a computer</b>{backupDest.licencePerBackup ? 'This iPhone uses one of your account’s computer licences.' : `This iPhone shows up in the computers list on ${backupDest.name}, at no extra cost.`}</span></li>
             <li><Icon name="battery" size={20} /><span><b>When it runs</b>When the phone is charging on Wi-Fi. iOS picks the exact time. Use Back Up Now to start one yourself.</span></li>
           </ul>
           <Button variant="primary" full onclick={confirmPhone}>Turn On Backup</Button>
-          <Button variant="plain" full onclick={() => (sheet = null)}>Cancel</Button>
-        {:else if sheet === 'restore'}
-          <h2>Restore on backblaze.com</h2>
-          <p class="lead">Restores are created on backblaze.com{restoreFor ? ` (we’ll start with “${restoreFor.name}”)` : ''}. Glaze opens the site in Safari. Choose what you want and Backblaze prepares it. It appears under Restores when it’s ready, usually within minutes, and you save it to Files from there.</p>
-          <Button variant="primary" icon="external" full onclick={openWeb}>Open backblaze.com</Button>
-          <Button variant="plain" full onclick={() => (sheet = null)}>Cancel</Button>
-        {:else if sheet === 'save' && saving}
-          <h2>Save to Files</h2>
-          <p class="lead">{saving.name} · {f.bytes(saving.bytes)}{saving.encrypted ? ' · unlocked here with your private key' : ''}</p>
-          <Group>
-            {#each destinations as d (d)}
-              <Row title={d} icon={d === 'Downloads' ? 'download' : d.startsWith('iCloud') ? 'cloud' : 'smartphone'} iconTone="busy" selected={saveDest === d} onclick={() => (saveDest = d)}>
-                {#snippet trailing()}{#if saveDest === d}<Icon name="check" size={18} />{/if}{/snippet}
-              </Row>
-            {/each}
-          </Group>
-          <Button variant="primary" icon="download" full onclick={confirmSave}>Save</Button>
           <Button variant="plain" full onclick={() => (sheet = null)}>Cancel</Button>
         {/if}
       </div>
     {/if}
 
-    {#if signOutAlert}
+    {#if signOutFor}
       <div class="scrim dim" role="presentation"></div>
       <div class="alert" role="alertdialog" aria-modal="true" aria-labelledby="so-t">
-        <div class="abody"><strong id="so-t">Sign Out?</strong><span>Backups on your computers aren’t affected. You’ll need to sign in again to see them.</span></div>
+        <div class="abody"><strong id="so-t">Sign Out of {signOutFor.name}?</strong><span>Backups on your computers aren’t affected. You’ll need to sign in again to see them here.</span></div>
         <div class="abtns">
-          <button onclick={() => (signOutAlert = false)}>Cancel</button>
-          <button class="destructive" onclick={() => { signOutAlert = false; store.signOut(); popToRoot(); tab = 'computers'; }}>Sign Out</button>
+          <button onclick={() => (signOutFor = null)}>Cancel</button>
+          <button class="destructive" onclick={() => { const d = signOutFor!; signOutFor = null; popToRoot(); tab = 'computers'; store.removePhoneDestination(d); }}>Sign Out</button>
         </div>
+      </div>
+    {/if}
+
+    {#if adding}
+      <div class="cover">
+        <div class="scroll signin"><IosSignIn oncancel={() => (adding = false)} oncomplete={(d) => { store.addPhoneDestination(d); adding = false; tab = 'computers'; popToRoot(); }} /></div>
       </div>
     {/if}
   {/if}
@@ -316,9 +300,8 @@
   .hero .stamp { font-size: 13px; }
   .preview { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px; border-radius: 22px; background: var(--bg-group); color: var(--text-2); }
   .actions { display: flex; flex-direction: column; gap: 10px; }
-  .danger :global(.g-row) { justify-content: center; }
-  .danger :global(.text) { flex: none; }
-  .danger :global(.title) { color: var(--error); }
+  .signout :global(.g-btn) { color: var(--error); }
+  .cover { position: absolute; inset: 0; z-index: 15; display: flex; flex-direction: column; background: var(--bg-window); }
   .tabbar {
     position: absolute; left: 16px; right: 16px; bottom: 26px; height: 64px; border-radius: 32px; display: flex; justify-content: space-around; align-items: center; z-index: 3;
     background: var(--popover-bg); backdrop-filter: var(--blur); box-shadow: 0 6px 30px rgba(0,0,0,.14), inset 0 0 0 .5px var(--separator);
