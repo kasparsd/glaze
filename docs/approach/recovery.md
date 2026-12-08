@@ -1,0 +1,123 @@
+# Recoverable backups: keys, catalog, recovery
+
+**Problem.** Two defects, one fix.
+
+1. **Losing the machine loses the backup.** Per-file keys (sealed to the backup's RSA key) live
+   only in the local index, and the RSA private key only in `keys/pek_private.der`. Nothing that
+   could rebuild either is on the server.
+2. **The server can decrypt everything.** The protocol's registration
+   (`at_install_time_add_host`) escrows an RSA private key inline, and `signin` escrowed **the
+   same key** that seals every per-file key. Whoever holds the server's state can unseal all
+   file keys.
+
+**Fix.**
+- Split the escrow key from the data key.
+- Wrap the data key with a **recovery key** only the user holds.
+- Upload an **encrypted catalog, one segment per drive**, after each backup.
+- A fresh machine signs in, picks a backup, enters the recovery key, and gets back an index
+  it can restore from and keep backing up into.
+
+## 1. Key hierarchy (per backup)
+
+| Key | What it is | Where it lives | Who can use it |
+|---|---|---|---|
+| **escrow key** E | RSA-2048, generated at `signin` | sent to the server in `at_install_time_add_host` (the protocol requires it); not kept locally | the server, and it unlocks nothing |
+| **data key** D | RSA-2048; seals each file version's AES-128 key (OAEP-SHA1, unchanged format) | `keys/pek_private.der` (0600); on the server only inside the envelope | the client |
+| **catalog key** C | 32 random bytes; AES-256-GCM key for catalog segments | `keys/catalog.key` (0600); on the server only inside the envelope | the client |
+| **recovery key** R | 20 random bytes (160 bit), shown **once** at setup | the user's password manager or paper; nowhere else | the user |
+
+Recovery key format: 32 base32 characters (RFC 4648 alphabet, no padding) in 8 groups of 4,
+e.g. `ABCD-EFGH-…`. Input is case-insensitive and ignores spaces and dashes.
+
+**Envelope** (server blob `envelope`, JSON):
+
+```json
+{"v":1, "hguid":"<24 hex>", "kdf":"hkdf-sha256", "alg":"A256GCM", "nonce":"<b64 12 bytes>", "ct":"<b64>"}
+```
+
+- `W = HKDF-SHA256(ikm = R, salt = utf8(hguid), info = "glaze/envelope/v1", 32 bytes)`.
+- `ct = AES-256-GCM(W, nonce, plaintext, aad = "glaze/envelope/v1|" + hguid)`.
+- `plaintext = {"data_keys":[<b64 PKCS#8 DER>, …], "catalog_key":"<b64>", "created":"<rfc3339>"}`.
+  `data_keys[0]` is current; older keys remain so earlier versions stay restorable after a
+  rotation.
+
+A wrong recovery key fails GCM authentication. It never yields garbage keys.
+
+## 2. Catalog: one encrypted segment per drive
+
+Drives as in [backups-and-drives.md](backups-and-drives.md): `bzengine::drives::drive_of(path)`
+gives `{id, label, root, stable}`, where `id` is `[a-z0-9-]+` (`uuid-…` for a stable volume
+identity, `mnt-…` from the mount point otherwise).
+
+Server blob `catalog/<drive id>`:
+`nonce(12) ‖ AES-256-GCM(C, nonce, deflate(json), aad = "glaze/catalog/v1|" + hguid + "|" + drive_id)`.
+
+```json
+{"v":1, "drive":{"id":"…","label":"Macintosh HD","root":"/"},
+ "next_file_id": 1765200000000123,
+ "files":[{"p":"Users/me/notes.txt", "size":18, "mtime_ns":…, "sha1":"<hex>",
+           "chunks":[{"fid":"<16 hex>","i":0,"off":0,"len":18,"sk":"<b64 sealed key>","cs":"<hex>",
+                      "fg":"<batch fguid>","cvt":"…","at":…}]}]}
+```
+
+- Only **uploaded** files, at their last completed version (`Index::latest_version`).
+- `p` is relative to the drive root (forward slashes). The absolute path on recovery is
+  `drive.root` joined with `p`.
+- `next_file_id` is the index's counter, so a recovered backup never reuses a fileId (the server
+  stores chunks by `(hguid, fileId)`).
+- After every upload pass that committed at least one batch, the client rebuilds and uploads
+  every drive's segment (v1: full segments; incremental is later work), then the `meta` blob.
+
+**Plaintext `meta` blob** (what a glaze server may show; paths are never in it):
+
+```json
+{"v":1, "name":"<backup name>", "drives":[{"id":"…","label":"…","root":"…","files":12,"bytes":749000}], "updated":"<rfc3339>"}
+```
+
+## 3. Server API (glaze extension, under `/glaze/v1/`)
+
+Not Backblaze protocol. The production destination has no equivalent, so recovery there is
+unsupported, and the client says so.
+
+| Call | Auth | Behaviour |
+|---|---|---|
+| `PUT /glaze/v1/blobs/<name>` (raw body ≤ 512 MiB) | `Authorization: <bz_auth_token>` (write token of the host) | atomic replace → `{name,size,sha256}` |
+| `GET /glaze/v1/blobs/<name>` | same | bytes, or 404 |
+| `GET /glaze/v1/blobs` | same | `{blobs:[{name,size,sha256,updatedAt}]}` |
+| `DELETE /glaze/v1/blobs/<name>` | same | 204 / 404 |
+| `GET /glaze/v1/hosts` | `Authorization: <signed-in session authToken>` (unexpired) | `{hosts:[{hguid,nqhost,registeredAt,lastSync,hasEnvelope,meta}]}` for the session's account |
+
+Blob names match `^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`. Blobs are scoped to
+the token's host; a token never reaches another host's blobs.
+
+## 4. Client flows
+
+- **`signin`** (new backup): generate E, D, C and R. Register with E (escrow). Save D and C.
+  Upload the envelope. Print R once with clear instructions. Production destination: skip the
+  envelope and catalog and warn that this backup can't be recovered without this machine.
+- **`recovery setup`** (existing backup): rotates. New R; new D (the old one stays in
+  `data_keys`); upload the envelope. A backup signed in before this design has D = E. Setup
+  moves it to a fresh D, so new versions are no longer readable by the server. Old versions
+  remain sealed to the escrowed key; re-uploading them is a later option.
+- **`backup` / `watch`**: after a pass that committed, upload catalog segments and `meta`.
+- **`recover --server <url> --email <e> [--backup <name|hguid>]`** on a fresh machine:
+  1. Sign in (password and second factor, as usual).
+  2. `GET /glaze/v1/hosts`, then choose: by `--backup` (matches `meta.name` or the hguid), or
+     the only one, or list and stop.
+  3. `sync_host_info` for that hguid with the new session. Any signed-in session of the owning
+     account works, so no keys are needed for this.
+  4. Fetch the envelope, prompt for R (or `BZ_RECOVERY_KEY`), open it, write D and C.
+  5. Fetch every `catalog/*` segment, rebuild the index (files as uploaded at their recorded
+     version; chunks; `next_file_id`), and write `live-identity.json` and `prefix.json`.
+  6. `restore` now works, and `backup` continues the same backup from this machine. This is
+     glaze's version of Backblaze's "inherit backup state".
+- **`status`** shows the recovery state: `ready` (an envelope with the current D exists),
+  `not set up`, or `legacy key escrowed` (D = E; run `recovery setup`).
+
+## 5. What this does not do yet
+
+- Incremental catalog segments (v1 re-uploads a drive's whole segment).
+- Re-keying old versions that were sealed to an escrowed key.
+- Passphrase-derived keys (Argon2id). The random recovery key is stronger and needs no KDF
+  tuning. A passphrase option can wrap the same envelope later.
+- Path remapping on recovery (`--map old=new`); restore takes the original path for now.
