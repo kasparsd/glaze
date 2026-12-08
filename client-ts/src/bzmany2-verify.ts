@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   encodeBzffChunk, encodeBzmany2, decodeBzmany2, decodeBzffChunk, planChunks,
+  buildBzffChunk, verifyBzffTrailer, jamcrc32, BZFF_FLAG,
   AES_BLOCK, STD_CHUNK_CIPHERTEXT, type Bzmany2Entry,
 } from './bzmany2.ts';
 import { makeProdFguid } from './bzformat.ts';
@@ -19,17 +20,23 @@ import { makeProdFguid } from './bzformat.ts';
 function assert(c: unknown, m: string): void { if (!c) throw new Error('FAIL: ' + m); }
 
 function synthetic(): void {
+  // jamcrc known-answer (CRC-32/JAMCRC of "123456789" == 0x340BC6D9)
+  assert(jamcrc32(Buffer.from('123456789')) === 0x340bc6d9, 'jamcrc32 known-answer');
+
   const hguid = randomBytes(12).toString('hex');
   const fguid = makeProdFguid({ hguid, fileId: 0, cluster: '000', vault: '0001418', target: '0012' });
   const ts = '20261207225836';
+  // Build via the high-level builder (flag + auto JAMCRC trailer + whole-chunk contentSha1).
   const entries: Bzmany2Entry[] = [0, 1].map((i) => {
-    const payload = randomBytes(300 + i * 1000);
-    const chunk = encodeBzffChunk({
-      typeDigit: (i === 0 ? 0 : 1), hguid, fileId: BigInt(0xe + i), timestamp: ts,
-      payload, trailer: randomBytes(4),
+    const payload = Buffer.concat([Buffer.from([BZFF_FLAG]), randomBytes(16 + 16 * (1 + i))]); // flag + IV + ct
+    return buildBzffChunk({
+      typeDigit: (i === 0 ? 0 : 1), hguid, fileId: BigInt(0xe + i), timestamp: ts, payload,
     });
-    return { fileId: BigInt(0xe + i), contentSha1: createHash('sha1').update(payload).digest(), chunk };
   });
+  for (const e of entries) {
+    assert(verifyBzffTrailer(e.chunk), 'built trailer is a valid JAMCRC');
+    assert(createHash('sha1').update(e.chunk).digest().equals(e.contentSha1), 'contentSha1 covers whole chunk');
+  }
   const batch = encodeBzmany2(fguid, entries);
   const dec = decodeBzmany2(batch);
   assert(dec.indexSha1Valid, 'index sha1 valid');
@@ -57,6 +64,12 @@ function realSample(path: string): void {
   for (const e of dec.entries) {
     const c = decodeBzffChunk(e.chunk);
     assert((c.payload.length - 1) % AES_BLOCK === 0, `chunk ${c.fileId} payload is 1 + n*16`);
+    assert(c.payload[0] === BZFF_FLAG, `chunk ${c.fileId} flag byte is 0x7d`);
+    assert(verifyBzffTrailer(e.chunk), `chunk ${c.fileId} trailer is a valid JAMCRC`);
+    assert(createHash('sha1').update(e.chunk).digest().equals(e.contentSha1), `chunk ${c.fileId} contentSha1 covers whole chunk`);
+    // the high-level builder reproduces the captured chunk byte-for-byte
+    const re = buildBzffChunk({ typeDigit: c.typeDigit, hguid: c.hguid, fileId: c.fileId, timestamp: c.timestamp, flags: c.flags, payload: c.payload });
+    assert(re.chunk.equals(e.chunk), `chunk ${c.fileId} rebuilds byte-identically`);
     if (c.payload.length - 1 === STD_CHUNK_CIPHERTEXT) std++;
   }
   assert(std >= 1, 'at least one standard-size large-file chunk present');
@@ -64,6 +77,7 @@ function realSample(path: string): void {
   const cp = STD_CHUNK_CIPHERTEXT - AES_BLOCK;
   assert(planChunks(cp * 3, cp).length === 3 && planChunks(cp * 3 + 10, cp).length === 4, 'planChunks splits by fixed size');
   console.log(`  chunking: ${std}/${n} chunks at the standard ${STD_CHUNK_CIPHERTEXT}-byte ciphertext; all payloads = 1 + n·16`);
+  console.log(`  framing: all flags 0x7d, all JAMCRC trailers valid, all chunks rebuild byte-identically`);
 }
 
 try {

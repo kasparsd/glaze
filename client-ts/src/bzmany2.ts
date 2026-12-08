@@ -12,21 +12,48 @@
 //   index[count] × 44:
 //       <fileId>                          16  ASCII hex
 //       <chunkLen>                         8  ASCII hex — full bzff chunk length
-//       <contentSha1>                     20  raw — SHA-1 of the plaintext chunk (dedup key)
+//       <contentSha1>                     20  raw — SHA-1 of the WHOLE bzff chunk bytes
+//                                              (header..trailer inclusive); the dedup/integrity key
 //   <indexSha1>                           20  raw — SHA-1( bytes[0 .. end of index] )
 //   chunk[count] (chunkLen bytes each):
-//       "bzff32" <typeDigit:'0'|'1'> "_"   8  ASCII — 0: whole small file, 1: large-file chunk
+//       "bzff32" <typeDigit:'0'|'1'> "_"   8  ASCII — only the batch's lead entry is '0' in the
+//                                              capture; all others (incl. whole small files) '1'
 //       <hguid>                           24  ASCII hex
 //       <fileId>                          16  ASCII hex (matches the index)
 //       <timestamp YYYYMMDDHHMMSS>        14  ASCII
 //       "000000"                           6  ASCII
 //       "-------"                          7  ASCII
 //       "_n___"                            5  ASCII flags            (header = 80 bytes)
-//       <payload>                   chunkLen-80-9  raw encrypted bytes
+//       <payload>                   chunkLen-80-9  raw: 1 flag byte (0x7d) + IV(16) + AES-CBC ct
 //       "bzend"                            5  ASCII
-//       <trailer>                          4  raw — checksum over plaintext (algorithm TBD)
+//       <trailer>                          4  raw — JAMCRC (~crc32) of header..bzend, little-endian
+//
+// Server-side contract (verified against prod, result="true"): the server validates the
+// framing + both SHA-1s and stores <payload> as an opaque blob. It does not decrypt or
+// re-derive the per-file key, so an independent client may use its own encryption as long as
+// the flag byte, the JAMCRC trailer, and both SHA-1s are correct.
 
 import { createHash } from 'node:crypto';
+
+/**
+ * JAMCRC = bitwise-NOT of the standard CRC-32 (same poly/refin/refout, xorout 0x00000000).
+ * The 4-byte bzff trailer is jamcrc32(header..bzend) stored little-endian. Verified byte-exact
+ * across all 11 chunks of the production capture (LIVE-CAPTURE.md §4).
+ */
+export function jamcrc32(data: Buffer): number {
+  // crc32() is available as node:zlib.crc32 on Node 22.2+, but compute inline to avoid the import
+  // churn and keep this pure. Standard CRC-32 (reflected) then invert.
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i++) {
+    crc ^= data[i]!;
+    for (let b = 0; b < 8; b++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  // standard crc32 = crc ^ 0xffffffff ; jamcrc = ~crc32 = crc (before the final invert)
+  return crc >>> 0;
+}
+
+/** The constant bzff payload flag byte observed on every chunk. */
+export const BZFF_FLAG = 0x7d;
 
 // --- Large-file chunking (measured from the capture; LIVE-CAPTURE.md §4) ---------------
 export const AES_BLOCK = 16;
@@ -91,6 +118,29 @@ export function encodeBzffChunk(c: BzffChunk): Buffer {
   const header = `bzff32${c.typeDigit}_${c.hguid}${hx(c.fileId, 16)}${c.timestamp}${flags}`;
   if (header.length !== BZFF_HDR) throw new Error(`bzff header must be ${BZFF_HDR} bytes, got ${header.length}`);
   return Buffer.concat([Buffer.from(header, 'ascii'), c.payload, BZEND, c.trailer]);
+}
+
+/**
+ * High-level builder: given the chunk metadata and the already-encrypted payload
+ * (which must be `BZFF_FLAG + IV + AES-CBC ciphertext`, length ≡ 1 mod 16), produce the
+ * full bzff chunk with its JAMCRC trailer computed, plus the index entry whose contentSha1
+ * is SHA-1 of the whole chunk. This is the only builder a real uploader needs.
+ */
+export function buildBzffChunk(meta: Omit<BzffChunk, 'trailer'>): Bzmany2Entry {
+  const flags = meta.flags ?? '000000-------_n___';
+  const header = `bzff32${meta.typeDigit}_${meta.hguid}${hx(meta.fileId, 16)}${meta.timestamp}${flags}`;
+  if (header.length !== BZFF_HDR) throw new Error(`bzff header must be ${BZFF_HDR} bytes, got ${header.length}`);
+  const preTrailer = Buffer.concat([Buffer.from(header, 'ascii'), meta.payload, BZEND]);
+  const trailer = Buffer.alloc(4);
+  trailer.writeUInt32LE(jamcrc32(preTrailer), 0);
+  const chunk = Buffer.concat([preTrailer, trailer]);
+  return { fileId: meta.fileId, contentSha1: createHash('sha1').update(chunk).digest(), chunk };
+}
+
+/** Verify a chunk's trailer is a valid JAMCRC over its header..bzend. */
+export function verifyBzffTrailer(buf: Buffer): boolean {
+  const want = buf.readUInt32LE(buf.length - 4);
+  return jamcrc32(buf.subarray(0, buf.length - 4)) === want;
 }
 
 export function decodeBzffChunk(buf: Buffer): BzffChunk {

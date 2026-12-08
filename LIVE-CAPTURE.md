@@ -153,33 +153,57 @@ body and re-encoded byte-for-byte by `client-ts/src/bzmany2.ts`
 index[count] × 44 bytes:
     <fileId>                           16  hex
     <chunkLen>                          8  hex — full bzff chunk length
-    <contentSha1>                      20  raw — SHA-1 of the plaintext chunk (dedup key)
+    <contentSha1>                      20  raw — SHA-1 of the WHOLE bzff chunk (header..trailer)  ✓ verified
 <indexSha1>                            20  raw — SHA-1( bytes[0 .. end of index] )   ✓ verified
 chunk[count] (chunkLen bytes each):
-    "bzff32" <'0'|'1'> "_"              8  ASCII — 0: whole small file, 1: large-file chunk
+    "bzff32" <'0'|'1'> "_"              8  ASCII — lead-entry marker (see type digit below)
     <hguid>                            24  hex
     <fileId>                           16  hex (matches index)
     <timestamp YYYYMMDDHHMMSS>         14  ASCII
     "000000" "-------" "_n___"         18  ASCII fixed fields         (header = 80 bytes)
-    <encrypted payload>         chunkLen-80-9  raw
+    <encrypted payload>         chunkLen-80-9  raw — 0x7d flag byte + IV(16) + AES-CBC ct  ✓ verified
     "bzend"                             5  ASCII
-    <trailer>                           4  raw — checksum over plaintext (algorithm TBD)
+    <trailer>                           4  raw — JAMCRC (~crc32) of header..bzend, little-endian  ✓ verified
 ```
 
 fguid layout: `<ver>_h<24hex hguid>_f<16hex fileId>_d<YYYYMMDD>_m<HHMMSS>_c<cluster3>_v<vault7>_t<target4>`
 
 The captured batch carried two small files (ids `e`,`f`) plus a large file split into
-62202-byte chunks (ids `7`–`c`,`10`–`12`). The only field not yet pinned is the 4-byte
-per-chunk trailer (a plaintext checksum, not a CRC32); everything else is reproduced exactly.
+62202-byte chunks (ids `7`–`c`,`10`–`12`). **Every field is now pinned**; the TS codec
+(`client-ts/src/bzmany2.ts`) decodes the capture and rebuilds all 11 chunks — JAMCRC trailers,
+flag bytes and both SHA-1s included — byte-for-byte (`npm run bzmany2:verify`).
+
+- **4-byte trailer = JAMCRC** (CRC-32/JAMCRC = bitwise-NOT of the standard CRC-32: same poly
+  `0xEDB88320`, reflected in/out, final XOR `0x00000000`) over the chunk bytes from the first
+  `bzff32` byte up to and including `bzend`, stored **little-endian**. Verified on all 11/11
+  chunks. In Node: `Buffer; crc = ~zlib.crc32(preTrailer) >>> 0`, write LE.
+- **`contentSha1` (index) = SHA-1 of the entire chunk** (header + flag + payload + `bzend` +
+  trailer, i.e. the full `chunkLen` bytes) — not of the plaintext. Verified on all 11/11.
+- **payload flag byte = constant `0x7d`** on every chunk.
+
+**Server contract (what this means for an independent client).** The upload returned
+`result="true"` with these exact bytes, and the index `contentSha1` covers the whole chunk
+*including* the opaque encrypted payload. So the pod validates (a) the bz_many_files_2 framing,
+(b) `indexSha1` over the index block, and (c) each chunk's `contentSha1` over the whole chunk —
+then stores the payload as an **opaque blob**. It does not decrypt or re-derive the per-file
+key server-side. An independent client can therefore supply its *own* AES key/IV in the
+`0x7d + IV + ciphertext` payload (keeping the key for its own restore path) as long as the flag
+byte, the JAMCRC trailer and both SHA-1s are correct. The Backblaze-escrowed RSA key
+(`at_install_time_add_host`) and the `set_pek` key are a *separate* key pair each (confirmed by
+modulus comparison) and neither appears inline in the chunk; recovering Backblaze's own
+per-file key is unnecessary for building a compatible uploader.
 
 ### Large-file chunking (from the same capture)
 
 Measured over all 11 chunks:
 
-- **Each bzff payload = 1 header byte + AES-128-CBC ciphertext** — every payload length is
+- **Each bzff payload = `0x7d` flag byte + AES-128-CBC blob** — every payload length is
   `≡ 1 (mod 16)` and `(payload-1)` is an exact multiple of 16 (block counts 37, 163,
-  3882 ×8, 3883 ×1). There is **no per-chunk sealed FEK** in the blob (consistent with the
-  escrowed/Backblaze-managed key: the 256-byte RSA-sealed key is not shipped per chunk).
+  3882 ×8, 3883 ×1). The leading 16 bytes of the blob are the CBC IV; the rest is ciphertext.
+  There is **no per-chunk sealed FEK** in the blob — a brute-force scan of every 256-byte window
+  in multiple chunks, RSA-OAEP-decrypted with *both* the escrowed key and the `set_pek` key,
+  produced zero hits (the many PKCS1v15 "hits" are padding-oracle false positives). The per-file
+  key is managed out-of-band (control-plane metadata / `bzdataz`), not shipped per chunk.
 - **Fixed large-file chunk size**: the standard chunk is `3882` AES blocks = **62112 bytes of
   ciphertext** (62202 total − 80 header − 9 trailer/bzend − 1 flag). Plaintext per chunk is
   therefore ≈ 62 KB (62112 − PKCS7 pad). One chunk (`c`) is `3883` blocks (+16 bytes), i.e. a
