@@ -16,8 +16,10 @@ All lengths are in bytes. CONFIRMED = observed on the wire; ASSUMED = inferred.
   The batch header uses fileId `0`. No content hash is embedded.
 - **cvt** — `c<cluster>_v<vault>_t<target>`, from `sync_host_info` / `get_b1_upload_urls`.
 - **fileId** — 64-bit. Glaze assigns consecutive IDs to its own file chunks.
-  Official-client reassembly also depends on inner records and catalog metadata
-  whose full semantics remain open.
+  The official client maps persistent 16-hex `fileId`s to paths in `bzfileids.dat`
+  and records single-part uploads (`k0_n00000`), 10 MB large-file chunks
+  (`k5_nXXXXX` with chunk-specific `cf<16hex>` IDs), and final reassembly rows
+  (`!` with `k1_n<count>`) in `bz_done_YYYYMMDD_0.dat` (§4).
 
 ## 2. `bz_many_files_2` batch
 
@@ -70,6 +72,39 @@ the selection of compressed records remain open. The observed envelope is
 specific to the tested default account. The passphrase-enabled format remains
 unverified. [Capture evidence](capture-log.md#backblaze-chunk-encryption)
 
+### Official-client sizing, `bz_done` v5, and `bz_comb` catalog
+
+The 2020 client architecture notes (`ski-epic.com`) describe historical
+upload sizing and catalog behavior. Current production enforcement of these
+sizing rules remains unverified. Public parsers provide evidence for the v5
+record layout:
+
+- **Size tiers and upload ordering:**
+  - **Small files (`< 15 MB`):** batched up to 999 files or 30 MB total into a
+    single `bz_many_files_2` HTTPS POST.
+  - **Medium files (`15 MB – 100 MB`):** compressed, encrypted, and uploaded as
+    one single-part unit (`k0_n00000`) per HTTPS POST.
+  - **Large files (`> 100 MB`):** split into **10 MB (`10,485,760`-byte)**
+    plaintext chunks (`k5_nXXXXX`) staged in `bzcurrentlargefile/`.
+  - **Queue order:** unfinished multi-chunk large files resume first, then the
+    smallest file from each attached volume (so every drive records immediate
+    activity), then remaining files in ascending size order (`size ASC`).
+- **`bz_done_YYYYMMDD_0.dat` (version 5, 14 tab-separated columns):**
+  `5` | `action(+/=/-/x/!)` | `flags(m--/d--/---/dp-/b--)` | `timestamp(14d)` |
+  `fguid(83c)` | `thread(uNN/u--)` | `fileId(16hex)` |
+  `chunkInfo(k0_n00000 / k5_nXXXXX / k1_nXXXXX / k-_n-----)` |
+  `plaintextSha1(40hex)` | `createTimeMs(16hex)` | `modTimeMs(16hex)` |
+  `chunkFileRef('-' or cf<16hex>)` | `sizeBytes(dec)` | `path(utf8)`.
+  When all 10 MB `k5_nXXXXX` parts of a large file finish uploading, the client
+  appends a `!` reassembly record with `k1_n<total_chunks_hex>` and the total
+  reassembled byte size.
+- **`bz_comb` (`.bzcf`) catalog:** the web `View/Restore` tree is built by
+  reading the uploaded `bz_done` logs. A `bz_comb` upload (`upload_bzcomb`,
+  `bzcf_vr1`) combines two representations: a stripped metadata derivative without filenames for
+  datacenter cleanup/GC, and the compressed + `bzff`-encrypted `bz_done` log
+  carrying the private file paths. Exact `bzx` and `bzy` boundaries and inner
+  record semantics remain unverified.
+
 ### Glaze payload
 
 The established Glaze format uses a one-byte flag, a 16-byte plaintext IV,
@@ -91,7 +126,7 @@ byte.
 
 ## 5. Control plane (summary)
 
-`b2_create_session` → `b2_present_credentials` (password, then 2FA) → registration
+`b2_create_session` → `b2_present_credentials` (password, then `sms` or `totp` 2FA) → registration
 `at_install_time_add_host` (self-generated hguid + escrowed RSA key, **no**
 groupToken) → `sync_host_info` (mints `bz_auth_token`, `bz_upload_url`, `bz_cvt`;
 carries no user secret, so a registered host refreshes a write token without

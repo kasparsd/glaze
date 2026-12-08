@@ -52,11 +52,18 @@ verified.
 - **CAPTURED / INFERRED.** The web restore tree is browsed per folder
   (`user_b1_build_file_tree`, server-assigned `folderId`s). **INFERRED:** its top level is the
   host's drives.
-- **PUBLIC.** The client keeps a `.bzvol` directory at the root of each backed-up drive (it also
-  stages large-file parts there), and keeps per-volume file lists under
-  `bzdata/bzfilelists/` (e.g. `v0000_root_filelist.dat`). **INFERRED:** a drive's identity is a
-  marker on the volume itself, not its letter or mount point, so `E:` becoming `F:` or a
-  renamed mount stays the same drive. `v0000` looks like a per-volume index.
+- **PUBLIC.** The client assigns each volume a 28-character `bzVolumeGuid` (`v000…` for the boot
+  volume, `v001…`, `v002…` for additional drives), writes it to `<mount>/.bzvol/bzvol_id.xml`,
+  records active mounts in `bzdata/bzvolumes.xml` (`mountPointPathHex`,
+  `lastTimeVolumeWasSeenAttachedGmtMillis`, `numBytesFreeOnVolume`, `numBytesTotalOnVolume`), and
+  keeps per-volume file lists under `bzdata/bzfilelists/<bzVolumeGuid>_<label>_filelist.dat`. A
+  replacement-drive report (`r/backblaze`, `qxo8mh`) indicates that both the
+  volume name and the marker can affect reassociation. The exact matching rules
+  remain unverified. Community issue reports also describe volume detection
+  failures with some virtual filesystems on Windows.
+
+- **COMMUNITY REPORT.** Customers reported outreach around 90 TB. The published
+  terms grant discretion and specify no numeric threshold.
 
 ### Where drive and path information travels
 
@@ -161,6 +168,5 @@ encrypted at rest with a passphrase.
 
 - The `bzpostinfo` schema: which per-volume fields `host_testimony` sends. A controlled capture
   with two drives attached would answer it.
-- What `.bzvol` contains, and whether Backblaze identifies a volume by it alone.
 - Whether `user_b1_build_file_tree`'s top level is the drive list (check on a two-drive host).
 - Whether drive labels must be unique within a host (two volumes named `Untitled`).

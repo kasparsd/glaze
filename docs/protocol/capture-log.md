@@ -47,6 +47,9 @@ stored (authorized: the account's unused license).
 | 2 | `POST api000…/b2api/v1/b2_present_credentials` | `{credentials:{credentialsType:"password",password}, infoRequested:["accountProfile"], authToken}` | `200` → `challenge:sms` |
 | 3 | same | `{credentials:{credentialsType:"sms",code}, …}` | `200` → `clientToken` issued, `accountProfile` returned |
 
+SMS was captured against production. The TOTP flow is supported by public
+client code (`kyl191/bzdownloader`) and local emulator tests.
+
 `accountProfile`: `accountId`, `clusterNum:"000"`, `enabledServices:["backup"]`,
 `memberOfGroupId:null` (personal — no group), `email/phone verified`.
 
@@ -188,9 +191,12 @@ batch framing while treating payload bytes as opaque (`npm run bzmany2:verify`).
 
 The 11-chunk Glaze sample previously led to claims about an official-client `0x7d`
 flag, a plaintext IV, and a fixed 62,112-byte ciphertext size. Those measurements
-describe the Glaze payload. Official-client plaintext chunk size and reassembly
-rules remain open. The outer header has no explicit offset, index, or total field.
-The sample uses type digit `0` for the first entry and `1` for the other entries.
+describe the Glaze payload. The 2020 architecture notes describe 999 files or
+about 30 MB per batch, 15 MB and 100 MB file-size cutoffs, and 10 MB large-file
+parts. These are historical client sizing rules. The capture did not test
+production enforcement. The outer `bzff32x` header has no explicit offset,
+index, or total field. The Glaze sample uses type digit `0` for the first entry
+and `1` for the others.
 
 Response `200` (98 bytes):
 ```xml
@@ -272,7 +278,7 @@ for a Glaze upload (§7). The catalog and commit steps required for Glaze files 
 appear in the restore tree still need verification.
 
 The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
-`dstfilename=bz_comb_YYYYMMDD_1.bzcf`). Its **container framing is decoded**:
+`dstfilename=bz_comb_YYYYMMDD_1.bzcf`). The capture shows these container fields:
 
 ```
 "bzcf_vr1"                 8   magic/version
@@ -285,9 +291,13 @@ The commit payload is `bzdataz.zip` (field `bzdata`, sent by `upload_bzcomb` as
                               "_n___", <encrypted payload>, "qbzend", <trailer>
 ```
 
-The container includes encrypted `bzff` records. The later key recovery in §7
-establishes how to open the re-extracted default-account chunks. The complete
-catalog grammar, file and chunk mapping, and publication sequence remain open.
+The container includes encrypted `bzff` records. As documented in Brian Wilson's
+client architecture notes (`ski-epic.com`), `bz_comb` ("combined file") pairs
+two representations of the local `bz_done_YYYYMMDD_0.dat` log end-to-end
+into a stripped metadata section (without customer filenames) used by datacenter cleanup processes, and the compressed +
+`bzff`-encrypted `bz_done` log from which the web `View/Restore` file tree is
+built. Exact `bzx` and `bzy` byte boundaries, inner records, and end-to-end
+catalog publication from Glaze remain open.
 
 ---
 
