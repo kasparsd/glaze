@@ -538,7 +538,9 @@ returned a cleartext ZIP. Recovery of a Glaze upload through this path is open.
 
 ### 8c. `bzftp` downloader transport (public RE + our probing; not live-captured)
 
-The "Restore App" (Backblaze Downloader) uses the older byte-ranged transport. We confirmed its
+The Backblaze Downloader uses the older byte-ranged transport, and so did the bundled Restore app
+up to 9.0.1.768 ([client-revisions.md §4.10](client-revisions.md)). The Downloader is not in any
+installer and arrives only inside a prepared "downloader" restore. We confirmed its
 topology but did not drive it (the Zip path above supersedes it for a thin client):
 
 - `POST https://{restoreHost}.backblaze.com/api/restorezipdownloadex` — `{restoreHost}` is a
@@ -692,6 +694,18 @@ the vault:
 The app's native transport is a third path alongside web ZIP (§8b) and `bzftp`
 (§8c). The native response was unavailable in the test. Its payload could not be
 checked for the original vault bytes, decrypted data, or another representation.
+
+**Version history and the shape of the vault response (static, all 21 bundled builds).** This
+transport has shipped in the bundled Restore app since **9.0.1.778** (April 2024), not 10.0; 10.0.0
+only added the standalone package. Since **10.0.1.1038** the app contains **no bzff decoder**:
+`qbzend`, `TestPrivKeyWithFirst400BytesOfBzffFile` and the bzff encoder strings are gone. It still
+verifies chunks by `Fguid` + `Sha1Hash`, keeps a `Can't decrypt the chunk.` error, and stores hunks
+as numbered `.zip` files (`%018jd.zip`, `RestoreProcessorZipArchive`). That points to
+`download_b1_files_from_vault` returning **server-packaged** hunks rather than raw vault `bzff`
+chunks, like the server-decrypted ZIP in §8b. The tree call passes the PEK
+(`fetchRootFolderForHguid:folderId:privateEncryptionKey:beginDate:endDate:`), and the 9.2.2.878
+restore notes record the server rejecting locale-formatted (AM/PM) tree dates. None of this is
+verified on the wire: capturing one `download_b1_files_from_vault` response would settle it.
 
 **Live probing (this session, datacenter IP) — login driven; create blocked at the Cloudflare SSO wall.**
 

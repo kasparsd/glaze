@@ -206,6 +206,12 @@ unverified.
   verified. The app binary points to a separate web session for the tree
   operations. The exact session handoff and vault response remain unverified.
   See [capture-log.md](capture-log.md) §8h.
+  - The transport has shipped since 9.0.1.778; earlier restore apps used `bzftp`.
+  - Since 10.0.1 the app has no bzff decoder. It checks chunks by `fguid` + SHA-1 and stores hunks
+    as `.zip` files, so the vault response is probably server-packaged (unverified).
+  - The tree request carries the PEK when the account has one, and `beginDate` / `endDate`
+    must be sent in a fixed, locale-independent format.
+  - History in [client-revisions.md](client-revisions.md) §4.10.
 
 Full detail in [capture-log.md](capture-log.md) §8.
 

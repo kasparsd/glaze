@@ -69,7 +69,7 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `myrestore_download` (readiness long-poll) | **LIVE** (exists; `"timeout"` without a job) |
 | `restorezipdownloadex` (byte-ranged `bzftp` on per-restore `restore-*` host) | **RE** topology; framing decoder shipped |
 | **Login** — `b2_create_session` → `b2_present_credentials` ×2 (password, sms) | **LIVE** — driven end-to-end this session incl. 2FA; yields authenticated `authToken` + `clientToken` |
-| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree` → `candidate_list_status` → `download_b1_files_from_vault` | **RE** (macOS restore app 10.0.4.1082). B2 sign-in succeeded. The tree/list calls failed with the credentials tested, and web sign-in was challenged from the test network. Vault response bytes remain unverified |
+| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree` → `candidate_list_status` → `download_b1_files_from_vault` | **RE** (macOS restore app 10.0.4.1082; the path has shipped since 9.0.1.778, [client-revisions §4.10](client-revisions.md)). B2 sign-in succeeded. The tree/list calls failed with the credentials tested, and web sign-in was challenged from the test network. Vault response bytes remain unverified |
 | **Create Restore** (mint the `rid`/job) | **CAPTURED / WEB** — `POST /user_restore.htm` Struts2 form on `tree-*.secure.backblaze.com`; session + CSRF + 2FA, not a bearer-token call (capture-log §8g) |
 | `cluster_restore` | **RE** |
 
