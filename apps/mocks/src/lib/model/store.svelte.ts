@@ -14,7 +14,7 @@ export const scenarios = {
   protected: { label: 'Protected', blurb: 'Up to date, watching for changes, nearly zero CPU.' },
   running: { label: 'Backing up', blurb: 'An everyday incremental run after a burst of edits.' },
   seeding: { label: 'First backup', blurb: 'Day one: hundreds of GB to upload. Set expectations.' },
-  attention: { label: 'Needs attention', blurb: 'Permissions, a drive about to age out, locked files.' },
+  attention: { label: 'Needs attention', blurb: 'A drive about to age out, plus each OS’s own problem: Full Disk Access, Controlled folder access, root-owned files.' },
   paused: { label: 'Paused', blurb: 'On battery. Make it obvious and easy to resume.' },
   offline: { label: 'Offline', blurb: 'No network. Changes queue up locally; nothing is lost.' },
   'signed-out': { label: 'Signed out', blurb: 'Fresh install: sign in from the menu bar or Settings.' },

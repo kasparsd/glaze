@@ -1,3 +1,5 @@
+Folded into [docs/apps/](../apps/client-apps.md); this note is the dated record.
+
 # UX review of the platform mocks (macOS, Windows, Linux, iOS)
 
 Reviewed against each platform's current guidelines (macOS 26 HIG, Windows 11 / Fluent and
