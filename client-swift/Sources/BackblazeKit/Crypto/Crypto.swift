@@ -103,8 +103,8 @@ public enum BZCrypto {
         return fek
     }
 
-    /// Export a public key as PEM for /api/set_pek. The emulator stores it opaquely;
-    /// the real DC expects a specific encoding — confirm it during dynamic capture.
+    /// Export a public key as PEM for the EMULATOR's /api/set_pek. Production does not take
+    /// a public key at install: it escrows the private key (see `exportPrivateKeyPKCS1PEM`).
     public static func exportPublicKeyPEM(_ pub: SecKey) throws -> String {
         var error: Unmanaged<CFError>?
         guard let der = SecKeyCopyExternalRepresentation(pub, &error) as Data? else {
@@ -114,7 +114,20 @@ public enum BZCrypto {
         return "-----BEGIN RSA PUBLIC KEY-----\n\(b64)\n-----END RSA PUBLIC KEY-----\n"
     }
 
-    /// Persist/load the private key (PEK) locally — it must never leave the machine.
+    /// Export the private key as a traditional PKCS#1 PEM ("BEGIN RSA PRIVATE KEY") — the exact
+    /// form the real client escrows inline in `at_install_time_add_host` (LIVE-CAPTURE.md §2).
+    /// `SecKeyCopyExternalRepresentation` already yields PKCS#1 DER for RSA private keys.
+    public static func exportPrivateKeyPKCS1PEM(_ priv: SecKey) throws -> String {
+        var error: Unmanaged<CFError>?
+        guard let der = SecKeyCopyExternalRepresentation(priv, &error) as Data? else {
+            throw BZError.crypto("export privkey failed")
+        }
+        let b64 = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        return "-----BEGIN RSA PRIVATE KEY-----\n\(b64)\n-----END RSA PRIVATE KEY-----\n"
+    }
+
+    /// Persist/load the private key (PEK) locally. (In the default escrow mode production also
+    /// holds a copy; a custom-passphrase mode would keep it client-only.)
     public static func savePrivateKey(_ priv: SecKey, to url: URL) throws {
         var error: Unmanaged<CFError>?
         guard let der = SecKeyCopyExternalRepresentation(priv, &error) as Data? else {

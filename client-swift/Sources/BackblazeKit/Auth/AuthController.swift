@@ -30,8 +30,9 @@ public final class AuthController {
         client.identity = id
     }
 
-    /// Create account (or sign in) with email, then register the RSA public key
-    /// (the PEK). The private key is generated locally and never leaves the box.
+    /// EMULATOR flow: create account with email, then register the RSA public key via
+    /// set_pek. (Production uses `signInProduction` — the Groups endpoint this calls needs a
+    /// server-minted groupToken and is not the personal path.)
     @discardableResult
     public func signIn(email: String, hostname: String, region: String = "us-west") async throws -> BZIdentity {
         let id = try await client.createAccount(email: email, region: region,
@@ -51,6 +52,40 @@ public final class AuthController {
         }
         guard let pub = SecKeyCopyPublicKey(priv) else { throw BZError.crypto("no public key") }
         try await client.setPEK(publicKeyPEM: try BZCrypto.exportPublicKeyPEM(pub))
+        return id
+    }
+
+    // MARK: production (LIVE-CAPTURE.md)
+
+    private var liveIdentityURL: URL { paths.root.appendingPathComponent("live-identity.json") }
+
+    public func loadLiveIdentity() -> LiveIdentity? {
+        guard let data = try? Data(contentsOf: liveIdentityURL) else { return nil }
+        return try? JSONDecoder().decode(LiveIdentity.self, from: data)
+    }
+
+    /// The real personal-client install flow: B2 session sign-in (password → SMS/TOTP via
+    /// `answer`), generate an RSA-2048 key locally, then `at_install_time_add_host` with a
+    /// client-generated hguid and the private key escrowed inline. No groupToken, no set_pek.
+    @discardableResult
+    public func signInProduction(email: String, deviceName: String, live: LiveClient,
+                                 answer: (String) async throws -> String) async throws -> LiveIdentity {
+        let session = try await live.signIn(email: email, deviceName: deviceName, answer: answer)
+        try paths.createAll()
+        let keyURL = paths.keys.appendingPathComponent("pek_private.der")
+        let priv: SecKey
+        if FileManager.default.fileExists(atPath: keyURL.path) {
+            priv = try BZCrypto.loadPrivateKey(from: keyURL)
+        } else {
+            priv = try BZCrypto.generateRSAKeyPair().priv
+            try BZCrypto.savePrivateKey(priv, to: keyURL)
+        }
+        // ASSUMED: the real client's 12-hex machine id is a NIC MAC (redacted in the capture);
+        // any stable 12-hex works for nqhost, so derive one from a fresh random value.
+        let machine = String(LiveWire.generateHguid().prefix(12))
+        let id = try await live.registerHost(session, privateKeyPKCS1PEM: try BZCrypto.exportPrivateKeyPKCS1PEM(priv),
+                                             machineId12: machine)
+        try JSONEncoder().encode(id).write(to: liveIdentityURL, options: [.atomic, .completeFileProtection])
         return id
     }
 
