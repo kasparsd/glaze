@@ -43,6 +43,31 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// The canonical form of `path` for recording and indexing: symlinks resolved
+/// (`/var` → `/private/var` on macOS), so the initial scan and an FSEvents-driven watch agree.
+/// A path that no longer exists keeps its file name under its nearest existing ancestor,
+/// canonicalized, so a deleted file under a symlinked directory still matches its index row.
+///
+/// # Errors
+/// If the current directory can't be read (for a relative path).
+pub fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return Ok(c);
+    }
+    let abs = std::path::absolute(path)?;
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+        tail.push(name);
+        if let Ok(mut c) = std::fs::canonicalize(parent) {
+            c.extend(tail.iter().rev());
+            return Ok(c);
+        }
+        cur = parent;
+    }
+    Ok(abs)
+}
+
 /// This machine's name, as registered with the server by default.
 #[must_use]
 pub fn default_host_name() -> String {
@@ -447,6 +472,23 @@ pub async fn register(
     host: &str,
     answer: impl FnMut(&str) -> bzkit::Result<String>,
 ) -> Result<Registration> {
+    register_retrying(p, server, email, host, 1, answer, |_, _| {}).await
+}
+
+/// [`register`], re-asking a challenge whose answer the server rejects, up to `attempts`
+/// times per challenge. `on_rejected(challenge, message)` runs before each re-ask.
+///
+/// # Errors
+/// On a sign-in (after the last attempt), registration or local write failure.
+pub async fn register_retrying(
+    p: &Profile,
+    server: &str,
+    email: &str,
+    host: &str,
+    attempts: usize,
+    answer: impl FnMut(&str) -> bzkit::Result<String>,
+    mut on_rejected: impl FnMut(&str, &str),
+) -> Result<Registration> {
     let endpoints = LiveEndpoints::from_destination(server)?;
     // Client-generated identity: 24-hex hguid and 12-hex machine id.
     let hguid = livewire::generate_hguid();
@@ -461,7 +503,11 @@ pub async fn register(
     };
 
     let mut live = LiveClient::new(endpoints, None)?;
-    let session = live.sign_in(email, host, answer).await?;
+    let session = live
+        .sign_in_retrying(email, host, attempts, answer, |c, e| {
+            on_rejected(c, e.to_string().trim_start_matches("api error: "));
+        })
+        .await?;
     let identity = live
         .register_host(&session, &pem, &hguid, &machine_id12)
         .await?;
@@ -687,7 +733,7 @@ pub fn restore(p: &Profile, rt: &tokio::runtime::Handle, path: &Path, to: &Path)
     if to.exists() {
         return Err(err(format!("{}: already exists", to.display())));
     }
-    let key = std::path::absolute(path)?;
+    let key = canonical_path(path)?;
     let key = key.to_str().ok_or_else(|| err("non-UTF-8 path"))?;
     let ix = p.index()?;
     let keys = p.data_keys()?;
@@ -727,6 +773,27 @@ pub fn restore(p: &Profile, rt: &tokio::runtime::Handle, path: &Path, to: &Path)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_path_resolves_symlinks_even_for_deleted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::fs::write(real.join("f"), b"x").unwrap();
+        assert_eq!(canonical_path(&link.join("f")).unwrap(), real.join("f"));
+        // Gone file, and a gone subdirectory, under the symlinked directory.
+        assert_eq!(
+            canonical_path(&link.join("gone")).unwrap(),
+            real.join("gone")
+        );
+        assert_eq!(
+            canonical_path(&link.join("old/dir/gone")).unwrap(),
+            real.join("old/dir/gone")
+        );
+    }
 
     #[test]
     fn profiles_are_created_on_first_use_and_listed() {

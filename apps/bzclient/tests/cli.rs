@@ -423,7 +423,10 @@ fn restore_needs_registration_and_a_fresh_target() {
 fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
     let state = tempfile::tempdir().unwrap();
     let tree = tempfile::tempdir().unwrap();
-    let path = tree.path().join("alpha.txt");
+    // Indexed paths are canonical (/private/var on macOS).
+    let path = std::fs::canonicalize(tree.path())
+        .unwrap()
+        .join("alpha.txt");
     std::fs::write(&path, b"alpha").unwrap();
     let default = state.path().join("prefixes/default");
     // Older production identities may predate prefix metadata and the cluster_hosts field.
@@ -807,7 +810,10 @@ fn status_json_on_a_populated_data_dir() {
     assert!(b["last_backup_at"].is_null());
     assert_eq!(
         b["sources"][0].as_str().unwrap(),
-        std::path::absolute(tree.path()).unwrap().to_str().unwrap()
+        std::fs::canonicalize(tree.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     let conditions: Vec<&str> = b["health"]
         .as_array()
@@ -965,4 +971,201 @@ fn service_install_writes_the_service_file_and_uninstall_removes_it() {
     }
     let s = out(&mut svc(&["uninstall", "--no-load"]));
     assert!(s.contains("not installed"), "{s}");
+}
+
+// ---- signin --json -------------------------------------------------------------------------
+
+use serde_json::{json, Value};
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A server that wants password `right`, then TOTP `123456`, and registers the host. Wrong
+/// answers get a `credentialProblem`. Recovery isn't mocked, so it reports `failed`.
+async fn signin_server() -> MockServer {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let present = |body: &'static str, resp: Value| {
+        Mock::given(method("POST"))
+            .and(path("/b2api/v1/b2_present_credentials"))
+            .and(body_string_contains(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(resp))
+    };
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_create_session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authToken": "tok", "apiUrl": uri, "challenge": {"challengeType": "password"},
+            "isAuthenticated": false
+        })))
+        .mount(&server)
+        .await;
+    present(
+        "\"password\":\"right\"",
+        json!({"authToken": "tok", "challenge": {"challengeType": "totp"}, "isAuthenticated": false}),
+    )
+    .mount(&server)
+    .await;
+    present(
+        "\"code\":\"123456\"",
+        json!({"authToken": "tok", "isAuthenticated": true, "clientToken": "ct_1_x",
+               "info": {"accountProfile": {"accountId": "acct9", "clusterNum": "000"}}}),
+    )
+    .mount(&server)
+    .await;
+    // Anything else presented is a wrong answer (mounted last, so the specific mocks win).
+    Mock::given(method("POST"))
+        .and(path("/b2api/v1/b2_present_credentials"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"credentialProblem": {"type": "bad_password"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api2/at_install_time_add_host"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"accountId": "acct9", "license": {"license": "lic", "error": null}}),
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Run `signin --json` with `stdin` piped in; return (events, exit success).
+fn signin_json(data: &std::path::Path, uri: &str, stdin: &str) -> (Vec<Value>, bool) {
+    let o = bz(data)
+        .args(["--backup", "app", "signin", "--json", "--server", uri])
+        .args(["--email", "a@example.test", "--host", "box"])
+        .write_stdin(stdin.to_string())
+        .output()
+        .unwrap();
+    let events = String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}")))
+        .collect();
+    (events, o.status.success())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signin_json_retries_a_wrong_password_then_registers() {
+    let server = signin_server().await;
+    let state = tempfile::tempdir().unwrap();
+    let uri = server.uri();
+    let dir = state.path().to_path_buf();
+    let (events, ok) =
+        tokio::task::spawn_blocking(move || signin_json(&dir, &uri, "wrong\nright\n123456\n"))
+            .await
+            .unwrap();
+    assert!(ok, "{events:?}");
+    assert_eq!(events[0], json!({"event": "challenge", "type": "password"}));
+    assert_eq!(events[1]["event"], "error");
+    assert_eq!(events[1]["retryable"], true);
+    assert!(events[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("credential problem"));
+    assert_eq!(events[2], json!({"event": "challenge", "type": "password"}));
+    assert_eq!(events[3], json!({"event": "challenge", "type": "totp"}));
+    let reg = &events[4];
+    assert_eq!(events.len(), 5, "{events:?}");
+    assert_eq!(reg["event"], "registered");
+    assert_eq!(reg["backup"], "app");
+    assert_eq!(reg["server"], server.uri());
+    assert_eq!(reg["account_id"], "acct9");
+    assert_eq!(reg["destination"], "glaze");
+    assert_eq!(reg["hguid"].as_str().unwrap().len(), 24);
+    // The mock has no recovery endpoints: the event says so and carries no key.
+    assert_eq!(reg["recovery"], "failed");
+    assert!(reg["recovery_error"].is_string());
+    assert!(reg.get("recovery_key").is_none());
+
+    let s = out(bz(state.path()).args(["--backup", "app", "status"]));
+    assert!(s.contains("acct9"), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signin_json_gives_up_after_three_wrong_passwords() {
+    let server = signin_server().await;
+    let state = tempfile::tempdir().unwrap();
+    let uri = server.uri();
+    let dir = state.path().to_path_buf();
+    let (events, ok) =
+        tokio::task::spawn_blocking(move || signin_json(&dir, &uri, "a\nb\nc\nright\n"))
+            .await
+            .unwrap();
+    assert!(!ok, "{events:?}");
+    let kinds: Vec<(&str, Option<bool>)> = events
+        .iter()
+        .map(|e| (e["event"].as_str().unwrap(), e["retryable"].as_bool()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("challenge", None),
+            ("error", Some(true)),
+            ("challenge", None),
+            ("error", Some(true)),
+            ("challenge", None),
+            ("error", Some(false)),
+        ],
+        "{events:?}"
+    );
+    assert!(!state
+        .path()
+        .join("prefixes/app/live-identity.json")
+        .exists());
+}
+
+#[test]
+fn signin_json_without_a_destination_is_a_fatal_event() {
+    let state = tempfile::tempdir().unwrap();
+    let mut c = bz(state.path());
+    c.env_remove("BZCLIENT_SERVER")
+        .args(["signin", "--json", "--email", "x@example.test"]);
+    let o = c.output().unwrap();
+    assert!(!o.status.success());
+    let line = String::from_utf8(o.stdout).unwrap();
+    let e: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(e["event"], "error");
+    assert_eq!(e["retryable"], false);
+    assert!(e["message"].as_str().unwrap().contains("no destination"));
+}
+
+#[test]
+fn signin_json_stdin_closed_is_fatal() {
+    let state = tempfile::tempdir().unwrap();
+    // The destination is unreachable, so this fails before any challenge: still one fatal event.
+    let (events, ok) = signin_json(state.path(), "http://127.0.0.1:1", "");
+    assert!(!ok);
+    assert_eq!(events.last().unwrap()["event"], "error");
+    assert_eq!(events.last().unwrap()["retryable"], false);
+}
+
+// ---- canonical paths -----------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn sources_given_through_a_symlink_are_recorded_and_indexed_canonically() {
+    let state = tempfile::tempdir().unwrap();
+    let real = tempfile::tempdir().unwrap();
+    let real_dir = std::fs::canonicalize(real.path()).unwrap();
+    std::fs::write(real_dir.join("a.txt"), b"alpha").unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("link");
+    std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+
+    let s = out(bz(state.path()).args(["backup", "--dry-run"]).arg(&link));
+    assert!(s.contains("scan: 1 files"), "{s}");
+    let meta: Value = serde_json::from_slice(
+        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        meta["sources"],
+        json!([real_dir.display().to_string()]),
+        "source must be the resolved path, not the symlink"
+    );
+    // The index holds the canonical path, so a scan of the real dir finds nothing new.
+    let s = out(bz(state.path()).arg("scan").arg(&real_dir));
+    assert!(s.contains("0 new/changed, 1 awaiting upload"), "{s}");
 }

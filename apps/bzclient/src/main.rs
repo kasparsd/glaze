@@ -80,6 +80,10 @@ enum Cmd {
         /// Second-factor code (else prompted).
         #[arg(long, env = "BZ_CODE", hide_env_values = true)]
         code: Option<String>,
+        /// Speak JSON lines on stdout and read each answer as one line on stdin; nothing is
+        /// prompted and human text goes to stderr (docs/approach/macos-app.md).
+        #[arg(long)]
+        json: bool,
     },
     /// Reconcile the index with the filesystem (stat-only; no upload).
     Scan {
@@ -498,7 +502,13 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             host,
             password,
             code,
-        } => signin(&ctx, server, &email, host, password, code)?,
+            json,
+        } => {
+            if json {
+                return Ok(signin_json(&ctx, server, &email, host));
+            }
+            signin(&ctx, server, &email, host, password, code)?;
+        }
         Cmd::Restore { path, to } => restore(&ctx, &path, &to)?,
         Cmd::Recovery {
             cmd: RecoveryCmd::Setup,
@@ -838,7 +848,8 @@ fn absolute(paths: &[PathBuf]) -> AnyResult<Vec<PathBuf>> {
             if !p.exists() {
                 return Err(format!("{}: no such file or directory", p.display()).into());
             }
-            Ok(std::path::absolute(p)?)
+            // Canonical, so the scan and the FSEvents-driven daemon index the same paths.
+            Ok(profile::canonical_path(p)?)
         })
         .collect()
 }
@@ -912,6 +923,137 @@ fn signin(
              supports it. Until then this backup can be restored only from this machine."
         ),
     }
+    Ok(())
+}
+
+/// One line of `signin --json` output (docs/approach/macos-app.md).
+#[derive(serde::Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum SigninEvent<'a> {
+    Challenge {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    },
+    Error {
+        message: &'a str,
+        retryable: bool,
+    },
+    Registered(Box<RegisteredEvent<'a>>),
+}
+
+#[derive(serde::Serialize)]
+struct RegisteredEvent<'a> {
+    backup: &'a str,
+    server: &'a str,
+    hguid: &'a str,
+    account_id: &'a str,
+    /// `glaze` or `backblaze`.
+    destination: &'a str,
+    /// `ready`, `failed` or `unsupported`.
+    recovery: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_key: Option<&'a str>,
+}
+
+fn emit(event: &SigninEvent<'_>) {
+    // println! writes through a line-buffered stdout, so each event is flushed at once.
+    println!(
+        "{}",
+        serde_json::to_string(event).expect("signin events serialize")
+    );
+}
+
+/// Attempts per challenge before a rejected answer is fatal.
+const SIGNIN_ATTEMPTS: usize = 3;
+
+/// `signin --json`: JSON events on stdout, answers as lines on stdin. Returns the exit code.
+fn signin_json(ctx: &Ctx, server: Option<String>, email: &str, host: Option<String>) -> ExitCode {
+    match signin_json_run(ctx, server, email, host) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            let message = e.to_string();
+            emit(&SigninEvent::Error {
+                message: &message,
+                retryable: false,
+            });
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_answer_line() -> bzkit::Result<String> {
+    let mut line = String::new();
+    let n = std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| bzkit::BzError::Api(format!("read input: {e}")))?;
+    if n == 0 {
+        return Err(bzkit::BzError::Api(
+            "read input: stdin closed before the challenge was answered".into(),
+        ));
+    }
+    // Only the line ending goes: a password may start or end with spaces.
+    let trimmed = line.strip_suffix('\n').unwrap_or(&line);
+    Ok(trimmed.strip_suffix('\r').unwrap_or(trimmed).to_string())
+}
+
+fn signin_json_run(
+    ctx: &Ctx,
+    server: Option<String>,
+    email: &str,
+    host: Option<String>,
+) -> AnyResult<()> {
+    let _prefix_lock = ctx.profile.lock()?;
+    let server = server
+        .filter(|s| !s.is_empty())
+        .or_else(|| ctx.profile.meta().server)
+        .ok_or(
+            "no destination — pass --server <url> (your server) or --server production (Backblaze)",
+        )?;
+    let host = host.unwrap_or_else(profile::default_host_name);
+    let reg = ctx.rt.block_on(profile::register_retrying(
+        &ctx.profile,
+        &server,
+        email,
+        &host,
+        SIGNIN_ATTEMPTS,
+        |c| {
+            emit(&SigninEvent::Challenge { kind: c });
+            read_answer_line()
+        },
+        |_, message| {
+            emit(&SigninEvent::Error {
+                message,
+                retryable: true,
+            });
+        },
+    ))?;
+    let id = &reg.identity;
+    let (recovery, recovery_error, recovery_key) = match &reg.recovery {
+        RecoveryOutcome::Unsupported => ("unsupported", None, None),
+        RecoveryOutcome::Ready(rk) => ("ready", None, Some(rk.display())),
+        RecoveryOutcome::Failed(e) => ("failed", Some(e.as_str()), None),
+    };
+    emit(&SigninEvent::Registered(Box::new(RegisteredEvent {
+        backup: &ctx.profile.name,
+        server: &server,
+        hguid: &id.hguid,
+        account_id: &id.account_id,
+        destination: if profile::is_production(&server) {
+            "backblaze"
+        } else {
+            "glaze"
+        },
+        recovery,
+        recovery_error,
+        recovery_key: recovery_key.as_deref(),
+    })));
+    eprintln!(
+        "registered with {server}: account={} hguid={}",
+        id.account_id, id.hguid
+    );
     Ok(())
 }
 
@@ -1508,7 +1650,7 @@ fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
 /// Restore `path`'s last uploaded version from a self-hosted server (see `profile::restore`).
 fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
     let n = profile::restore(&ctx.profile, ctx.rt.handle(), path, to)?;
-    let key = std::path::absolute(path)?;
+    let key = profile::canonical_path(path)?;
     say!(
         ctx,
         "restored {} → {} ({n} bytes, verified)",

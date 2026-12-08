@@ -34,6 +34,12 @@ pub struct LiveEndpoints {
     pub cluster_hosts: bool,
 }
 
+/// Whether `e` is the server rejecting a submitted credential (wrong password or code).
+#[must_use]
+pub fn is_credential_problem(e: &BzError) -> bool {
+    matches!(e, BzError::Api(m) if m.starts_with("credential problem"))
+}
+
 fn default_true() -> bool {
     true
 }
@@ -347,22 +353,44 @@ impl LiveClient {
     }
 
     /// Drive the challenge loop; `answer` is called for each challenge (password, sms code, …).
+    /// A rejected credential ends the sign-in.
     pub async fn sign_in(
         &self,
         email: &str,
         device_name: &str,
+        answer: impl FnMut(&str) -> Result<String>,
+    ) -> Result<B2Session> {
+        self.sign_in_retrying(email, device_name, 1, answer, |_, _| {})
+            .await
+    }
+
+    /// [`Self::sign_in`], but a rejected credential (`credential problem: …`) re-asks the same
+    /// challenge, up to `attempts` times per challenge. `on_rejected(challenge, error)` runs
+    /// before each re-ask; the last rejection is returned as the error.
+    pub async fn sign_in_retrying(
+        &self,
+        email: &str,
+        device_name: &str,
+        attempts: usize,
         mut answer: impl FnMut(&str) -> Result<String>,
+        mut on_rejected: impl FnMut(&str, &BzError),
     ) -> Result<B2Session> {
         let mut s = self
             .create_session(email, device_name, "com/backblaze/backup/win")
             .await?;
         let mut rounds = 0;
-        while !s.is_authenticated && rounds < 6 {
+        let mut tries = 0;
+        let mut last_challenge = String::new();
+        while !s.is_authenticated && rounds < 6 + attempts * 6 {
             rounds += 1;
             let c = s
                 .challenge
                 .clone()
                 .ok_or_else(|| BzError::Api("no challenge and not authenticated".into()))?;
+            if c != last_challenge {
+                last_challenge.clone_from(&c);
+                tries = 0;
+            }
             if c == "sms" {
                 // Production only texts a code when asked (api-verification.md §1, step 3).
                 s = self
@@ -378,7 +406,14 @@ impl LiveClient {
             } else {
                 json!({"credentialsType": c, "code": v})
             };
-            s = self.present_credentials(&s, creds).await?;
+            match self.present_credentials(&s, creds).await {
+                Ok(next) => s = next,
+                Err(e) if is_credential_problem(&e) && tries + 1 < attempts => {
+                    tries += 1;
+                    on_rejected(&c, &e);
+                }
+                Err(e) => return Err(e),
+            }
         }
         if !s.is_authenticated {
             return Err(BzError::Api("sign-in did not complete".into()));
