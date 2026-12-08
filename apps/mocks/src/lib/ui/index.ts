@@ -1,9 +1,11 @@
 export { default as Badge } from './Badge.svelte';
 export { default as Button } from './Button.svelte';
 export { default as Callout } from './Callout.svelte';
+export { default as Choice } from './Choice.svelte';
 export { default as Checkbox } from './Checkbox.svelte';
 export { default as Group } from './Group.svelte';
 export { default as Icon } from './Icon.svelte';
+export { default as Menu } from './Menu.svelte';
 export { default as Logo } from './Logo.svelte';
 export { default as ProgressBar } from './ProgressBar.svelte';
 export { default as Row } from './Row.svelte';

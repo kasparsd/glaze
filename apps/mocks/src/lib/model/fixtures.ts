@@ -74,6 +74,11 @@ export const sources = (): BackupSource[] => [
     note: 'Full-resolution originals and edits, including photos taken on your iPhone that this computer never stored.',
   },
   {
+    id: 's-onedrive', kind: 'cloud', label: 'OneDrive', path: ['OneDrive'], bytes: 214 * GB,
+    files: 120_480, included: true, connected: true, lastSeen: new Date(), platforms: ['windows'],
+    note: 'Documents, Desktop and Pictures live in OneDrive on this PC. Online-only files are downloaded within a 20 GB budget, backed up, then set back to online-only.',
+  },
+  {
     id: 's-iphone', kind: 'device-backup', label: 'iPhone backups', path: ['MobileSync'], bytes: 96 * GB,
     files: 2, included: true, connected: true, lastSeen: new Date(), platforms: ['macos', 'windows'],
     note: 'The encrypted backups your iPhone makes to this computer: apps, messages, settings and Health data.',
@@ -115,11 +120,23 @@ export const issueLibrary: Record<string, Issue> = {
     detail: 'Backups of a drive that stays disconnected for 30 days are deleted. Connect it within 9 days to keep 812 GB of photos.',
     action: { label: 'Remind me tomorrow', kind: 'connect-drive' },
   },
-  locked: {
-    id: 'locked', severity: 'warning',
-    title: '3 files couldn’t be read',
-    detail: 'Another app had them open. Glaze will try again when they close.',
+  cfa: {
+    id: 'cfa', severity: 'warning', platforms: ['windows'],
+    title: 'Windows Security blocked a restore to Documents',
+    detail: 'Controlled folder access protects Documents from unknown apps. Allow Glaze, or restore to Downloads instead.',
+    action: { label: 'Allow Glaze…', kind: 'grant-access' },
+  },
+  perms: {
+    id: 'perms', severity: 'warning', platforms: ['linux'],
+    title: 'Glaze can’t read 212 files',
+    detail: 'They belong to root or a container. Give your user read access, or exclude the folder.',
     action: { label: 'Show files', kind: 'view-files' },
+  },
+  inotify: {
+    id: 'inotify', severity: 'warning', platforms: ['linux'],
+    title: 'Too many folders to watch',
+    detail: 'Linux limits how many folders one app can watch. Glaze checks the rest every hour until the limit is raised.',
+    action: { label: 'Raise limit…', kind: 'open-settings' },
   },
 };
 

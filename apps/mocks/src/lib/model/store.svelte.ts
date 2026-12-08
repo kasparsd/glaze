@@ -63,7 +63,7 @@ function engineFor(id: ScenarioId): EngineState {
 
 function issuesFor(id: ScenarioId): Issue[] {
   if (id !== 'attention') return [];
-  return [fx.issueLibrary.fda, fx.issueLibrary.drive, fx.issueLibrary.locked].map((i) => ({ ...i }));
+  return ['fda', 'cfa', 'perms', 'inotify', 'drive'].map((k) => ({ ...fx.issueLibrary[k] }));
 }
 
 class MockStore {

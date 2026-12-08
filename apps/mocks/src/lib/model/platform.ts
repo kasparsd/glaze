@@ -40,7 +40,7 @@ export function sourcePath(p: Platform, s: BackupSource): string {
   if (s.kind === 'home') return homePath(p, []);
   const vol = s.path[0];
   switch (p) {
-    case 'windows': return vol === 'Photos SSD' ? `E:\\ (${vol})` : `F:\\ (${vol})`;
+    case 'windows': return `${vol} (${vol === 'Photos SSD' ? 'E:' : 'F:'})`;
     case 'linux': return `/run/media/alex/${vol}`;
     default: return `/Volumes/${vol}`;
   }
@@ -101,4 +101,30 @@ export function rulePattern(p: Platform, pattern: string): string {
       .replace('.iso, .dmg', '.iso, .img');
   }
   return pattern;
+}
+
+/** What a source is called on this platform (Windows has no "Home"). */
+export function sourceLabel(p: Platform, s: BackupSource): string {
+  if (s.kind === 'home' && p === 'windows') return 'Your user folder';
+  return s.label;
+}
+
+const small = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'up']);
+
+/**
+ * Button and menu labels: macOS uses title case ("Back Up Now"), everyone else
+ * sentence case. Write labels in sentence case and pass them through this.
+ */
+export function label(p: Platform, text: string): string {
+  if (p !== 'macos') return text;
+  return text
+    .split(' ')
+    .map((w, i, all) => {
+      const bare = w.toLowerCase();
+      // "Back up" is a phrasal verb: "up" is capitalised there.
+      const phrasal = bare === 'up' && all[i - 1]?.toLowerCase() === 'back';
+      if (i > 0 && small.has(bare) && !phrasal) return bare;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(' ');
 }

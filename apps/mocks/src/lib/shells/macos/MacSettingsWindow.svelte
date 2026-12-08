@@ -6,7 +6,6 @@
 
   let { pane, onpane, children }: { pane: PaneId; onpane: (p: PaneId) => void; children: Snippet } = $props();
   const label = $derived(panes.find((p) => p.id === pane)!.label);
-  const issueCount = $derived(store.issuesOn('macos').length);
 </script>
 
 <div class="win">
@@ -21,7 +20,6 @@
         <button class:active={p.id === pane} onclick={() => onpane(p.id)}>
           <span class="ico tone-{p.tone}"><Icon name={p.icon} size={12} /></span>
           {p.label}
-          {#if p.id === 'activity' && issueCount}<span class="count">{issueCount}</span>{/if}
         </button>
       {/each}
     </nav>
@@ -47,7 +45,6 @@
   nav button.active { background: var(--bg-selected); }
   .ico { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: #fff; background: var(--tone, #8e8e93); }
   .tone-none { --tone: #8e8e93; }
-  .count { margin-left: auto; font-size: 11px; color: var(--text-2); }
   main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   .toolbar { height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 18px; color: var(--text-2); flex: none; }
   .toolbar strong { color: var(--text); font-size: 15px; font-weight: 600; }

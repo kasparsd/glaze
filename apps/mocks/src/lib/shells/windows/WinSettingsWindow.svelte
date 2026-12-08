@@ -5,7 +5,6 @@
   import { store } from '../../model/store.svelte';
 
   let { pane, onpane, children }: { pane: PaneId; onpane: (p: PaneId) => void; children: Snippet } = $props();
-  const issueCount = $derived(store.issuesOn('windows').length);
 </script>
 
 <div class="win">
@@ -28,7 +27,6 @@
         {#each panes as p (p.id)}
           <button class:active={p.id === pane} onclick={() => onpane(p.id)}>
             <Icon name={p.icon} size={16} />{p.label}
-            {#if p.id === 'activity' && issueCount}<span class="count">{issueCount}</span>{/if}
           </button>
         {/each}
       </nav>
@@ -58,7 +56,6 @@
   nav button:hover { background: var(--bg-hover); }
   nav button.active { background: var(--bg-selected); }
   nav button.active::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--accent); }
-  .count { margin-left: auto; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: var(--accent-text); font-size: 11px; display: grid; place-items: center; }
   main { flex: 1; overflow: auto; background: var(--bg-content); border-top-left-radius: 8px; box-shadow: -1px -1px 0 var(--border); }
   .inner { padding: 28px 36px 36px; display: flex; flex-direction: column; }
 </style>
