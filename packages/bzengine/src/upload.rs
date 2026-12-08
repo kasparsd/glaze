@@ -337,11 +337,12 @@ pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<Hash
 /// reassembled file's SHA-1, are verified. Returns the number of bytes written.
 ///
 /// # Errors
-/// If no completed version exists, a chunk fails verification, or a key cannot be unsealed.
+/// If no completed version exists, a chunk fails verification, or none of `keys` unseals it.
+/// `keys` are tried in order (current data key first, then keys retired by a rotation).
 pub fn restore_file(
     index: &Index,
     path: &str,
-    private_key: &RsaPrivateKey,
+    keys: &[RsaPrivateKey],
     mut fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
     out: &mut impl Write,
 ) -> Result<u64> {
@@ -354,7 +355,10 @@ pub fn restore_file(
             "{path}: no completed upload to restore"
         )));
     }
-    let key = crypto::unseal_fek(&chunks[0].sealed_key, private_key)?;
+    let key = keys
+        .iter()
+        .find_map(|k| crypto::unseal_fek(&chunks[0].sealed_key, k).ok())
+        .ok_or_else(|| Error::Other(format!("{path}: no data key unseals this version")))?;
     let mut h = Sha1::new();
     let mut written = 0u64;
     for c in &chunks {

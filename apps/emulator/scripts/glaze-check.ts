@@ -1,0 +1,218 @@
+// glaze-check.ts — HTTP-level test of the glaze server extension (docs/approach/recovery.md §3):
+// per-host blobs and the account's host list. Spawns the emulator (BZ_TIER=all, free port, temp
+// BZ_DATA_DIR) and signs in through the real protocol.
+// Usage: node scripts/glaze-check.ts   (exit code 1 on any failure)
+
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+let failures = 0;
+function check(cond: unknown, msg: string, detail = ''): void {
+  if (cond) { console.log('ok   ' + msg); return; }
+  failures++;
+  console.log('FAIL ' + msg + (detail ? '\n' + detail.replace(/^/gm, '     | ') : ''));
+}
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const sha256 = (b: Uint8Array): string => crypto.createHash('sha256').update(b).digest('hex');
+
+interface Srv { url: string; stop: () => Promise<void> }
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const s = createServer().listen(0, '127.0.0.1', () => {
+      const p = (s.address() as { port: number }).port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function start(dir: string): Promise<Srv> {
+  const port = await freePort();
+  const clean = { ...process.env };
+  for (const k of Object.keys(clean)) if (k.startsWith('BZ_')) delete clean[k];
+  const p: ChildProcess = spawn(process.execPath, ['src/server.ts'], {
+    cwd: ROOT,
+    env: { ...clean, BZ_TIER: 'all', BZ_AUTH_MODE: 'owner', BZ_OWNER_PASSWORD: 'glaze-check-pw', PORT: String(port), BZ_DATA_DIR: dir, LOG_FORMAT: 'tiny' },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`${url}/healthz`)).ok) break; } catch { /* not up yet */ }
+    await sleep(100);
+  }
+  return { url, stop: () => new Promise<void>((resolve) => { p.once('exit', () => resolve()); p.kill(); }) };
+}
+
+async function post(url: string, p: string, body: unknown): Promise<J> {
+  const res = await fetch(url + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return (await res.json()) as J;
+}
+
+async function signIn(url: string): Promise<{ session: string; accountId: string }> {
+  const c = await post(url, '/b2api/v1/b2_create_session', {
+    identity: { identityType: 'accountEmail', email: 'owner@example.test' },
+    clientInfo: { deviceName: 'glaze-check', clientType: 'com/backblaze/backup/win' },
+  });
+  const r = await post(url, '/b2api/v1/b2_present_credentials', {
+    credentials: { credentialsType: 'password', password: 'glaze-check-pw' }, infoRequested: ['accountProfile'], authToken: c.authToken,
+  });
+  return { session: r.authToken as string, accountId: r.info.accountProfile.accountId as string };
+}
+
+/** Register a host on the account and return its write token (bz_auth_token). */
+async function addHost(url: string, s: { session: string; accountId: string }, hguid: string): Promise<string> {
+  const privateKey = '-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n';
+  const a = await fetch(`${url}/api2/at_install_time_add_host`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: s.session },
+    body: JSON.stringify({ accountId: s.accountId, hguid, nqhostHex: Buffer.from('host-' + hguid.slice(0, 4)).toString('hex'), privateKey, version: '10.0.4.1082' }),
+  });
+  if (a.status !== 200) throw new Error('add_host failed: ' + a.status);
+  const form = new FormData(); form.set('hguid', hguid); form.set('bzchk', '1234');
+  const y = await fetch(`${url}/api/sync_host_info`, { method: 'POST', headers: { authorization: s.session }, body: form });
+  const m = /bz_auth_token="([^"]+)"/.exec(await y.text());
+  if (!m) throw new Error('no bz_auth_token');
+  return m[1]!;
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-blobs-'));
+let srv: Srv | null = null;
+try {
+  srv = await start(dir);
+  let url = srv.url;
+  const sess = await signIn(url);
+  const hA = 'a'.repeat(24), hB = 'b'.repeat(24);
+  const tA = await addHost(url, sess, hA);
+  const tB = await addHost(url, sess, hB);
+
+  const B = (name: string): string => `${url}/glaze/v1/blobs/${name}`;
+  const put = (name: string, tok: string | undefined, body: Uint8Array, ct = 'application/octet-stream') =>
+    fetch(B(name), { method: 'PUT', headers: { ...(tok ? { authorization: tok } : {}), 'content-type': ct }, body });
+  const get = (name: string, tok: string | undefined) => fetch(B(name), { headers: tok ? { authorization: tok } : {} });
+  const list = (tok: string | undefined) => fetch(`${url}/glaze/v1/blobs`, { headers: tok ? { authorization: tok } : {} });
+  const del = (name: string, tok: string | undefined) => fetch(B(name), { method: 'DELETE', headers: tok ? { authorization: tok } : {} });
+  const bytesOf = async (r: Response): Promise<Buffer> => Buffer.from(await r.arrayBuffer());
+  const hosts = (h: string | undefined) => fetch(`${url}/glaze/v1/hosts`, { headers: h ? { authorization: h } : {} });
+
+  // round trip
+  const data = crypto.randomBytes(5000);
+  let r = await put('envelope', tA, data);
+  let j = (await r.json()) as J;
+  check(r.status === 200 && j.name === 'envelope' && j.size === 5000 && j.sha256 === sha256(data), 'PUT returns {name,size,sha256}', JSON.stringify(j));
+  r = await get('envelope', tA);
+  const got = await bytesOf(r);
+  check(r.status === 200 && /octet-stream/.test(r.headers.get('content-type') ?? '') && got.equals(data), 'GET returns identical bytes as octet-stream');
+  const data2 = crypto.randomBytes(300);
+  r = await put('envelope', tA, data2, 'application/json');
+  j = (await r.json()) as J;
+  check(r.status === 200 && j.size === 300 && j.sha256 === sha256(data2), 'PUT replaces (even with a JSON content-type, body stays raw)', JSON.stringify(j));
+  check((await bytesOf(await get('envelope', tA))).equals(data2), 'GET returns the replacement');
+
+  // nested name
+  const seg = crypto.randomBytes(700);
+  r = await put('catalog/uuid-abc', tA, seg);
+  j = (await r.json()) as J;
+  check(r.status === 200 && j.name === 'catalog/uuid-abc', 'nested name catalog/uuid-abc: PUT', JSON.stringify(j));
+  check((await bytesOf(await get('catalog/uuid-abc', tA))).equals(seg), 'nested name: GET');
+  r = await list(tA);
+  j = (await r.json()) as J;
+  check(r.status === 200 && JSON.stringify(j.blobs.map((b: J) => b.name)) === '["catalog/uuid-abc","envelope"]'
+    && j.blobs.every((b: J) => typeof b.updatedAt === 'number' && /^[0-9a-f]{64}$/.test(b.sha256) && typeof b.size === 'number'), 'list is sorted by name with size/sha256/updatedAt', JSON.stringify(j));
+
+  // invalid names
+  for (const [label, name] of [['../x', '..%2Fx'], ['A', 'A'], ['a/b/c', 'a/b/c'], ['a..b', 'a..b']] as const) {
+    r = await put(name, tA, Buffer.from('x'));
+    const rj = (await r.json().catch(() => ({}))) as J;
+    check(r.status === 400 && rj.code === 'bad_request', `invalid name ${JSON.stringify(label)} → 400`, `${r.status} ${JSON.stringify(rj)}`);
+  }
+  r = await put('', tA, Buffer.from('x'));
+  check(r.status === 400 || r.status === 404, 'empty name rejected', String(r.status));
+  r = await get('A', tA);
+  check(r.status === 400, 'GET invalid name → 400', String(r.status));
+  check(((await (await list(tA)).json()) as J).blobs.length === 2, 'invalid names stored nothing');
+
+  // auth
+  for (const [label, tok] of [['no token', undefined], ['garbage token', 'garbage']] as const) {
+    r = await get('envelope', tok); check(r.status === 401, `GET with ${label} → 401`, String(r.status));
+    r = await put('envelope', tok, Buffer.from('x')); check(r.status === 401, `PUT with ${label} → 401`, String(r.status));
+    r = await list(tok); check(r.status === 401, `list with ${label} → 401`, String(r.status));
+    r = await del('envelope', tok); check(r.status === 401, `DELETE with ${label} → 401`, String(r.status));
+  }
+  check((await bytesOf(await get('envelope', tA))).equals(data2), 'unauthenticated attempts left the blob untouched');
+
+  // isolation: B cannot reach A's blobs
+  r = await get('envelope', tB);
+  check(r.status === 404, 'host B cannot read host A’s blob (404)', String(r.status));
+  j = (await (await list(tB)).json()) as J;
+  check(j.blobs.length === 0, 'host B lists none of host A’s blobs', JSON.stringify(j));
+  r = await del('envelope', tB);
+  check(r.status === 404, 'host B cannot delete host A’s blob (404)', String(r.status));
+  check((await bytesOf(await get('envelope', tA))).equals(data2), 'host A’s blob untouched after B’s delete');
+  const bEnv = crypto.randomBytes(64);
+  await put('envelope', tB, bEnv);
+  check((await bytesOf(await get('envelope', tA))).equals(data2) && (await bytesOf(await get('envelope', tB))).equals(bEnv), 'same name on A and B stays separate');
+
+  // hosts
+  const meta = { name: 'laptop', created: 1 };
+  await put('meta', tB, Buffer.from(JSON.stringify(meta)));
+  await put('meta', tA, Buffer.from('not json'));
+  r = await hosts(sess.session);
+  j = (await r.json()) as J;
+  const find = (g: string): J | undefined => (j.hosts as J[]).find((x) => x.hguid === g);
+  check(r.status === 200 && j.hosts.length === 2, 'GET /hosts lists both hosts of the account', JSON.stringify(j));
+  check(find(hA)?.hasEnvelope === true && find(hA)?.meta === null, 'host A: hasEnvelope, non-JSON meta → null', JSON.stringify(find(hA)));
+  check(find(hB)?.hasEnvelope === true && JSON.stringify(find(hB)?.meta) === JSON.stringify(meta), 'host B: hasEnvelope, meta parsed', JSON.stringify(find(hB)));
+  check(typeof find(hA)?.registeredAt === 'number' && typeof find(hA)?.nqhost === 'string' && 'lastSync' in (find(hA) ?? {}), 'host entries carry nqhost, registeredAt, lastSync', JSON.stringify(find(hA)));
+  await put('meta', tA, Buffer.from('[1,2]'));
+  await del('envelope', tB);
+  j = (await (await hosts(sess.session)).json()) as J;
+  check(find(hA)?.meta === null && find(hB)?.hasEnvelope === false, 'array meta → null; deleting the envelope clears hasEnvelope', JSON.stringify(j));
+  await put('envelope', tB, bEnv);
+  r = await hosts('garbage'); check(r.status === 401, 'GET /hosts with a garbage token → 401', String(r.status));
+  r = await hosts(undefined); check(r.status === 401, 'GET /hosts without a token → 401', String(r.status));
+  r = await hosts(tA); check(r.status === 401, 'GET /hosts with a write token → 401', String(r.status));
+
+  // delete
+  r = await del('catalog/uuid-abc', tA);
+  check(r.status === 204, 'DELETE → 204', String(r.status));
+  r = await get('catalog/uuid-abc', tA);
+  check(r.status === 404 && ((await r.json()) as J).code === 'not_found', 'GET after delete → 404 JSON');
+  r = await del('catalog/uuid-abc', tA);
+  check(r.status === 404, 'second DELETE → 404', String(r.status));
+
+  // 1 MiB
+  const big = crypto.randomBytes(1024 * 1024);
+  r = await put('catalog/big', tA, big);
+  j = (await r.json()) as J;
+  check(r.status === 200 && j.size === big.length && j.sha256 === sha256(big), '1 MiB PUT', JSON.stringify(j));
+  check((await bytesOf(await get('catalog/big', tA))).equals(big), '1 MiB GET round trips');
+  check(fs.existsSync(path.join(dir, 'live-vault', hA, 'blobs', 'catalog__big')), 'bytes stored under live-vault/<hguid>/blobs/<name with / → __>');
+
+  // restart durability
+  await srv.stop();
+  srv = await start(dir);
+  url = srv.url;
+  r = await get('catalog/big', tA);
+  check(r.status === 200 && (await bytesOf(r)).equals(big), 'blob survives a server restart (same token)');
+  j = (await (await list(tA)).json()) as J;
+  check(JSON.stringify(j.blobs.map((b: J) => b.name)) === '["catalog/big","envelope","meta"]', 'list survives a restart', JSON.stringify(j));
+  j = (await (await hosts(sess.session)).json()) as J;
+  check(find(hB)?.hasEnvelope === true, 'hosts view survives a restart', JSON.stringify(j));
+} catch (e) {
+  failures++;
+  console.log('FAIL exception: ' + (e instanceof Error ? e.stack : String(e)));
+} finally {
+  if (srv) await srv.stop();
+  if (failures === 0) fs.rmSync(dir, { recursive: true, force: true });
+  else console.log(`\nstate kept: ${dir}`);
+}
+
+console.log(failures === 0 ? '\nGLAZE CHECK PASSED' : `\nGLAZE CHECK FAILED (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

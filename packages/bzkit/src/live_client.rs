@@ -594,6 +594,129 @@ impl LiveClient {
         Ok(data)
     }
 
+    // ---- glaze extension: per-host blobs and the account's hosts (docs/approach/recovery.md §3) ----
+
+    async fn glaze_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        token: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>)> {
+        let mut req = self
+            .http
+            .request(method.clone(), url)
+            .header("Authorization", token)
+            .header("User-Agent", livewire::user_agent_agent());
+        if let Some(b) = body {
+            req = req
+                .header("Content-Type", "application/octet-stream")
+                .body(b);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BzError::Api(format!("{method} {url} failed: {e}")))?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| BzError::Api(format!("read body from {url} failed: {e}")))?;
+        Ok((status, bytes.to_vec()))
+    }
+
+    fn glaze_error(what: &str, status: u16, data: &[u8]) -> BzError {
+        let detail: String = String::from_utf8_lossy(data).chars().take(200).collect();
+        if status == 404 && Self::no_endpoint(data) {
+            return BzError::Api(format!(
+                "{what}: this server has no glaze extension API (recovery needs a glaze server)"
+            ));
+        }
+        BzError::Api(format!("{what} HTTP {status}: {detail}"))
+    }
+
+    /// A 404 for the route itself (not for a missing blob): the server has no glaze extension.
+    fn no_endpoint(data: &[u8]) -> bool {
+        let t = String::from_utf8_lossy(data);
+        t.contains("no such endpoint") || t.contains("Cannot ") || !t.starts_with('{')
+    }
+
+    fn blob_url(&self, name: &str) -> Result<String> {
+        let id = self.require_identity()?;
+        Ok(join(
+            &id.endpoints.b2_api_url,
+            &format!("glaze/v1/blobs/{name}"),
+        ))
+    }
+
+    /// PUT /glaze/v1/blobs/<name> — atomically replace one of this host's blobs.
+    pub async fn put_blob(&self, hs: &HostSession, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let url = self.blob_url(name)?;
+        let (status, data) = self
+            .glaze_request(reqwest::Method::PUT, &url, &hs.bz_auth_token, Some(bytes))
+            .await?;
+        if status != 200 {
+            return Err(Self::glaze_error(
+                &format!("put blob {name}"),
+                status,
+                &data,
+            ));
+        }
+        Ok(())
+    }
+
+    /// GET /glaze/v1/blobs/<name>; `None` when the host has no such blob.
+    pub async fn get_blob(&self, hs: &HostSession, name: &str) -> Result<Option<Vec<u8>>> {
+        let url = self.blob_url(name)?;
+        let (status, data) = self
+            .glaze_request(reqwest::Method::GET, &url, &hs.bz_auth_token, None)
+            .await?;
+        match status {
+            200 => Ok(Some(data)),
+            404 if !Self::no_endpoint(&data) => Ok(None),
+            _ => Err(Self::glaze_error(
+                &format!("get blob {name}"),
+                status,
+                &data,
+            )),
+        }
+    }
+
+    /// GET /glaze/v1/blobs — the names of this host's blobs.
+    pub async fn list_blobs(&self, hs: &HostSession) -> Result<Vec<String>> {
+        let id = self.require_identity()?;
+        let url = join(&id.endpoints.b2_api_url, "glaze/v1/blobs");
+        let (status, data) = self
+            .glaze_request(reqwest::Method::GET, &url, &hs.bz_auth_token, None)
+            .await?;
+        if status != 200 {
+            return Err(Self::glaze_error("list blobs", status, &data));
+        }
+        let j: Value = serde_json::from_slice(&data).map_err(|e| BzError::Api(e.to_string()))?;
+        Ok(j["blobs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|b| b["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// GET /glaze/v1/hosts with a signed-in session: the account's backups (raw JSON objects:
+    /// `hguid`, `nqhost`, `registeredAt`, `lastSync`, `hasEnvelope`, `meta`).
+    pub async fn list_hosts(&self, s: &B2Session) -> Result<Vec<Value>> {
+        let url = join(&self.endpoints.b2_api_url, "glaze/v1/hosts");
+        let (status, data) = self
+            .glaze_request(reqwest::Method::GET, &url, &s.auth_token, None)
+            .await?;
+        if status != 200 {
+            return Err(Self::glaze_error("list hosts", status, &data));
+        }
+        let j: Value = serde_json::from_slice(&data).map_err(|e| BzError::Api(e.to_string()))?;
+        Ok(j["hosts"].as_array().cloned().unwrap_or_default())
+    }
+
     // ---- 5. upload ----
 
     /// POST <pod>/api/upload_batch_of_files (text/xml). Tries targets in order (primary → fallback).

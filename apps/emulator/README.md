@@ -18,6 +18,11 @@ client and verified against production. That makes it a server you can run yours
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
 | upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
 | restore | `POST /glaze/v1/get_chunk` (**glaze extension**, not Backblaze; see below) |
+| blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
+| hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
+
+The blob and hosts endpoints support recoverable backups; see
+[docs/approach/recovery.md](../../docs/approach/recovery.md) §3.
 
 - **Real codec only.** Uploads are decoded with `packages/protocol-ts/src/bzmany2.ts`. The pod
   checks framing, `totalSize`, the index SHA-1, each chunk's SHA-1, JAMCRC trailer, type digit,

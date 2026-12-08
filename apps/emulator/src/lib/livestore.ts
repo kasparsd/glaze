@@ -23,14 +23,17 @@ export interface LiveHost {
 export interface WriteToken { token: string; hguid: string; accountId: string; cvt: string; expiresAt: number }
 export interface ChunkRecord { hguid: string; fileId: string; size: number; sha1: string; batchFguid: string; storedAt: number }
 
+export interface BlobRecord { hguid: string; name: string; size: number; sha256: string; updatedAt: number }
+
 interface DB {
   hosts: Record<string, LiveHost>;          // by hguid
   writeTokens: Record<string, WriteToken>;  // by token
   chunks: Record<string, ChunkRecord>;      // by `${hguid}:${fileId}`
+  blobs: Record<string, BlobRecord>;        // by `${hguid}:${name}` (glaze extension, recovery.md §3)
   cvtVersion: number;
 }
 
-const empty = (): DB => ({ hosts: {}, writeTokens: {}, chunks: {}, cvtVersion: 1 });
+const empty = (): DB => ({ hosts: {}, writeTokens: {}, chunks: {}, blobs: {}, cvtVersion: 1 });
 let db: DB = empty();
 
 export function init(): void {
@@ -105,6 +108,48 @@ export function readChunk(hguid: string, fileId: string): Buffer | null {
 
 export function chunksForHost(hguid: string): ChunkRecord[] {
   return Object.values(db.chunks).filter(c => c.hguid === hguid);
+}
+
+// ---- blobs (glaze extension: envelope, meta, catalog segments) ----
+
+const blobPath = (hguid: string, name: string): string =>
+  path.join(VAULT_DIR, hguid, 'blobs', name.replaceAll('/', '__'));
+
+export function putBlob(hguid: string, name: string, bytes: Buffer): BlobRecord {
+  const p = blobPath(hguid, name);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.${rand(4)}.tmp`;
+  fs.writeFileSync(tmp, bytes);
+  fs.renameSync(tmp, p); // atomic replace
+  const rec: BlobRecord = { hguid, name, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), updatedAt: Date.now() };
+  db.blobs[`${hguid}:${name}`] = rec;
+  persist(); // metadata after bytes
+  return rec;
+}
+
+export function getBlob(hguid: string, name: string): { rec: BlobRecord; bytes: Buffer } | null {
+  const rec = db.blobs[`${hguid}:${name}`];
+  if (!rec) return null;
+  try { return { rec, bytes: fs.readFileSync(blobPath(hguid, name)) }; } catch { return null; }
+}
+
+export function blobMeta(hguid: string, name: string): BlobRecord | null { return db.blobs[`${hguid}:${name}`] ?? null; }
+
+export function listBlobs(hguid: string): BlobRecord[] {
+  return Object.values(db.blobs).filter(b => b.hguid === hguid).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+export function deleteBlob(hguid: string, name: string): boolean {
+  const key = `${hguid}:${name}`;
+  if (!db.blobs[key]) return false;
+  delete db.blobs[key];
+  persist(); // metadata first on delete: a recorded blob always has its bytes
+  fs.rmSync(blobPath(hguid, name), { force: true });
+  return true;
+}
+
+export function hostsForAccount(accountId: string): LiveHost[] {
+  return Object.values(db.hosts).filter(h => h.accountId === accountId);
 }
 
 /** Debug view without secrets (no tokens or escrowed keys; accounts are in auth/store.ts). */

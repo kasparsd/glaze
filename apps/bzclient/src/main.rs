@@ -7,16 +7,19 @@
 //! while the current one is in flight, through a 2-slot channel, so memory stays bounded to a few
 //! batches regardless of how much is queued.
 
+use bzengine::catalog;
+use bzengine::drives::DriveCache;
 use bzengine::excludes::Excludes;
 use bzengine::index::Index;
+use bzengine::recovery::{self, EnvelopeKeys, RecoveryKey};
 use bzengine::scan::{self, ScanReport};
 use bzengine::upload::{self, SealedBatch, UploadJob, UploadOptions};
 use bzkit::crypto;
-use bzkit::live_client::{LiveClient, LiveEndpoints, LiveIdentity};
+use bzkit::live_client::{HostSession, LiveClient, LiveEndpoints, LiveIdentity};
 use bzkit::livewire;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, Parser, Subcommand};
-use rsa::RsaPublicKey;
+use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -117,12 +120,45 @@ enum Cmd {
         #[arg(long)]
         to: PathBuf,
     },
+    /// Set up (or rotate) this backup's recovery key: a new data key wrapped by a new recovery key,
+    /// stored on your server with the encrypted catalog. Run once for a backup signed in before
+    /// recovery existed; run again to rotate a recovery key that may have leaked.
+    Recovery {
+        #[command(subcommand)]
+        cmd: RecoveryCmd,
+    },
+    /// Recover a backup onto this machine (lost or new computer): sign in, pick the backup, enter
+    /// its recovery key. Rebuilds the index into --prefix (which must be unused), so `restore`
+    /// works and `backup` continues the same backup.
+    Recover {
+        #[arg(long, env = "BZCLIENT_SERVER")]
+        server: String,
+        #[arg(long)]
+        email: String,
+        /// The backup to recover: its name (prefix name on the old machine) or hguid.
+        /// Omit when the account has only one recoverable backup.
+        #[arg(long)]
+        backup: Option<String>,
+        #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
+        password: Option<String>,
+        #[arg(long, env = "BZ_CODE", hide_env_values = true)]
+        code: Option<String>,
+        /// The recovery key (else prompted).
+        #[arg(long, env = "BZ_RECOVERY_KEY", hide_env_values = true)]
+        recovery_key: Option<String>,
+    },
     /// Show identity and index state (use --all for every prefix).
     Status {
         /// Summarize every prefix under --data, not just the active one.
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum RecoveryCmd {
+    /// Create a recovery key (rotating the data key) and upload the envelope and catalog.
+    Setup,
 }
 
 /// Per-prefix metadata (`prefix.json`). The identity/key/index live beside it.
@@ -191,6 +227,48 @@ impl Ctx {
     }
     fn key_path(&self) -> PathBuf {
         self.root.join("keys").join("pek_private.der")
+    }
+    fn catalog_key_path(&self) -> PathBuf {
+        self.root.join("keys").join("catalog.key")
+    }
+    fn old_keys_dir(&self) -> PathBuf {
+        self.root.join("keys").join("old")
+    }
+    /// The current data key, then keys retired by rotations (newest first): restore tries each.
+    fn data_keys(&self) -> AnyResult<Vec<RsaPrivateKey>> {
+        let mut keys = vec![crypto::load_private_key(&self.key_path())?];
+        if let Ok(rd) = std::fs::read_dir(self.old_keys_dir()) {
+            let mut old: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            old.sort();
+            for p in old.iter().rev() {
+                keys.push(crypto::load_private_key(p)?);
+            }
+        }
+        Ok(keys)
+    }
+    /// The catalog key, when this backup's recovery is set up.
+    fn catalog_key(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.catalog_key_path())
+            .ok()
+            .filter(|k| k.len() == 32)
+    }
+    /// Write the keys an envelope holds: current data key, retired ones, catalog key.
+    fn save_keys(&self, keys: &EnvelopeKeys) -> AnyResult<()> {
+        let (current, old) = keys.data_keys.split_first().ok_or("no data key")?;
+        let old_dir = self.old_keys_dir();
+        if old_dir.exists() {
+            std::fs::remove_dir_all(&old_dir)?;
+        }
+        if !old.is_empty() {
+            std::fs::create_dir_all(&old_dir)?;
+        }
+        // Newest retired key gets the highest number (see `data_keys`).
+        for (i, k) in old.iter().rev().enumerate() {
+            crypto::save_private_key(k, &old_dir.join(format!("{i:04}.der")))?;
+        }
+        crypto::save_private_key(current, &self.key_path())?;
+        crypto::write_private_file(&self.catalog_key_path(), &keys.catalog_key)?;
+        Ok(())
     }
     fn index(&self) -> AnyResult<Index> {
         Ok(Index::open(&self.root.join("index.sqlite"))?)
@@ -326,6 +404,24 @@ fn run(cli: Cli) -> AnyResult<()> {
             code,
         } => signin(&ctx, server, &email, host, password, code),
         Cmd::Restore { path, to } => restore(&ctx, &path, &to),
+        Cmd::Recovery {
+            cmd: RecoveryCmd::Setup,
+        } => recovery_setup(&ctx),
+        Cmd::Recover {
+            server,
+            email,
+            backup,
+            password,
+            code,
+            recovery_key,
+        } => recover(
+            &ctx,
+            &server,
+            &email,
+            backup.as_deref(),
+            &Answers { password, code },
+            recovery_key,
+        ),
         Cmd::Scan { sources, filters } => {
             let plan = ctx.plan(&sources.paths, &filters, false)?;
             run_scan(&ctx, &plan)
@@ -675,32 +771,31 @@ fn signin(
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "bzclient".into())
     });
-    // Client-generated identity: 24-hex hguid, 12-hex machine id, RSA-2048 key escrowed inline.
+    // Client-generated identity: 24-hex hguid and 12-hex machine id.
     let hguid = livewire::generate_hguid();
     let machine_id12 = hex::encode(crypto::random_bytes(6));
-    let kp = crypto::generate_rsa_keypair(2048)?;
-    let pem = crypto::export_private_key_pkcs1_pem(&kp.private_key)?;
+    // The protocol escrows an RSA private key with the server at registration. On your own server
+    // that escrow key E unlocks nothing: file keys are sealed to a separate data key D, which the
+    // server only ever sees wrapped by the recovery key (docs/approach/recovery.md). Backblaze's
+    // own restore needs the escrowed key to be the data key, so production keeps D = E.
+    let production = is_production(&server);
+    let escrow = crypto::generate_rsa_keypair(2048)?.private_key;
+    let pem = crypto::export_private_key_pkcs1_pem(&escrow)?;
+    let data_key = if production {
+        escrow
+    } else {
+        crypto::generate_rsa_keypair(2048)?.private_key
+    };
 
     let mut live = LiveClient::new(endpoints, None)?;
+    let answers = Answers { password, code };
     let id = ctx.rt.block_on(async {
-        let session = live
-            .sign_in(email, &host, |challenge| {
-                let ans = if challenge == "password" {
-                    password
-                        .clone()
-                        .map_or_else(|| rpassword::prompt_password("password: "), Ok)
-                } else {
-                    code.clone()
-                        .map_or_else(|| prompt(&format!("{challenge} code: ")), Ok)
-                };
-                ans.map_err(|e| bzkit::BzError::Api(format!("read input: {e}")))
-            })
-            .await?;
+        let session = live.sign_in(email, &host, |c| answers.answer(c)).await?;
         live.register_host(&session, &pem, &hguid, &machine_id12)
             .await
     })?;
 
-    crypto::save_private_key(&kp.private_key, &ctx.key_path())?;
+    crypto::save_private_key(&data_key, &ctx.key_path())?;
     crypto::write_private_file(&ctx.identity_path(), &serde_json::to_vec_pretty(&id)?)?;
     let mut meta = ctx.meta();
     meta.server = Some(server.clone());
@@ -712,10 +807,272 @@ fn signin(
         id.hguid,
         id.license.as_deref().unwrap_or("-")
     );
+    println!("prefix {:?}: state in {}", ctx.prefix, ctx.root.display());
+    if production {
+        println!(
+            "note: Backblaze has no recovery API, so this backup can be restored only from this\n  \
+             machine's state (keep {} safe) or through Backblaze's own restore.",
+            ctx.root.display()
+        );
+        return Ok(());
+    }
+    let keys = EnvelopeKeys {
+        data_keys: vec![data_key],
+        catalog_key: crypto::random_bytes(32),
+    };
+    match setup_envelope(ctx, &live, &keys) {
+        Ok(rk) => print_recovery_key(&rk),
+        Err(e) => println!(
+            "warning: recovery not set up ({e}); run `bzclient recovery setup` once the server\n  \
+             supports it. Until then this backup can be restored only from this machine."
+        ),
+    }
+    Ok(())
+}
+
+/// Answers for the sign-in challenge loop: flags/env first, else prompts.
+struct Answers {
+    password: Option<String>,
+    code: Option<String>,
+}
+
+impl Answers {
+    fn answer(&self, challenge: &str) -> bzkit::Result<String> {
+        let ans = if challenge == "password" {
+            self.password
+                .clone()
+                .map_or_else(|| rpassword::prompt_password("password: "), Ok)
+        } else {
+            self.code
+                .clone()
+                .map_or_else(|| prompt(&format!("{challenge} code: ")), Ok)
+        };
+        ans.map_err(|e| bzkit::BzError::Api(format!("read input: {e}")))
+    }
+}
+
+fn is_production(server: &str) -> bool {
+    server == "production" || server.starts_with("production:")
+}
+
+// ============================================================================
+// recovery
+// ============================================================================
+
+/// Generate a recovery key, upload the envelope for `keys`, then save the keys locally (only once
+/// the server holds the envelope, so local state never claims a recovery the server lacks).
+fn setup_envelope(ctx: &Ctx, live: &LiveClient, keys: &EnvelopeKeys) -> AnyResult<RecoveryKey> {
+    let id = live.identity.as_ref().ok_or("not registered")?;
+    let rk = RecoveryKey::generate();
+    let envelope = recovery::seal_envelope(&rk, &id.hguid, keys)?;
+    ctx.rt.block_on(async {
+        let hs = live.sync_host_info("1234", "none", false).await?;
+        live.put_blob(&hs, "envelope", envelope).await
+    })?;
+    ctx.save_keys(keys)?;
+    Ok(rk)
+}
+
+fn print_recovery_key(rk: &RecoveryKey) {
     println!(
-        "prefix {:?}: state in {} (keep keys/pek_private.der safe: it unlocks restores)",
+        "\nrecovery key (shown once — store it in your password manager or on paper):\n\n    {}\n\n\
+         With your sign-in, it restores this backup on a new machine (`bzclient recover`).\n\
+         Your server can't read your files without it; if you lose it and this machine, the\n\
+         backup is unrecoverable.\n",
+        rk.display()
+    );
+}
+
+/// `recovery setup`: new recovery key and new data key; retired data keys stay in the envelope so
+/// earlier versions remain restorable. A backup signed in before recovery existed escrowed its
+/// data key with the server; after this, new versions are sealed to a key the server never sees.
+fn recovery_setup(ctx: &Ctx) -> AnyResult<()> {
+    let id = ctx.identity()?;
+    if ctx.meta().server.as_deref().is_some_and(is_production) {
+        return Err("recovery needs a glaze server; Backblaze has no recovery API".into());
+    }
+    let mut data_keys = vec![crypto::generate_rsa_keypair(2048)?.private_key];
+    data_keys.extend(ctx.data_keys()?);
+    let keys = EnvelopeKeys {
+        data_keys,
+        catalog_key: ctx
+            .catalog_key()
+            .unwrap_or_else(|| crypto::random_bytes(32)),
+    };
+    let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
+    let rk = setup_envelope(ctx, &live, &keys)?;
+    let ix = ctx.index()?;
+    ctx.rt.block_on(async {
+        let hs = live.sync_host_info("1234", "none", false).await?;
+        upload_catalog(ctx, &ix, &live, &hs).await
+    })?;
+    print_recovery_key(&rk);
+    println!(
+        "data key rotated: new versions use the new key; {} earlier key(s) kept for older versions",
+        keys.data_keys.len() - 1
+    );
+    Ok(())
+}
+
+/// Upload every drive's catalog segment, then the plaintext `meta` blob. Returns the file count.
+async fn upload_catalog(
+    ctx: &Ctx,
+    ix: &Index,
+    live: &LiveClient,
+    hs: &HostSession,
+) -> AnyResult<usize> {
+    let key = ctx.catalog_key().ok_or("recovery not set up")?;
+    let hguid = &live.identity.as_ref().ok_or("not registered")?.hguid;
+    let segments = catalog::build(ix, &mut DriveCache::default())?;
+    let mut files = 0;
+    for seg in &segments {
+        live.put_blob(hs, &seg.blob_name(), catalog::seal(&key, hguid, seg)?)
+            .await?;
+        files += seg.files.len();
+    }
+    live.put_blob(hs, "meta", catalog::meta_json(&ctx.prefix, &segments)?)
+        .await?;
+    Ok(files)
+}
+
+/// `recover`: rebuild a backup's local state on this machine from the server.
+fn recover(
+    ctx: &Ctx,
+    server: &str,
+    email: &str,
+    backup: Option<&str>,
+    answers: &Answers,
+    recovery_key: Option<String>,
+) -> AnyResult<()> {
+    if ctx.identity_path().exists() {
+        return Err(format!(
+            "prefix {:?} already holds a backup — recover into a new one with --prefix <name>",
+            ctx.prefix
+        )
+        .into());
+    }
+    if is_production(server) {
+        return Err("recovery needs a glaze server; Backblaze has no recovery API".into());
+    }
+    let endpoints = LiveEndpoints::from_destination(server)?;
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "bzclient".into());
+    let mut live = LiveClient::new(endpoints.clone(), None)?;
+    let (session, hosts) = ctx.rt.block_on(async {
+        let s = live.sign_in(email, &host, |c| answers.answer(c)).await?;
+        let hosts = live.list_hosts(&s).await?;
+        bzkit::Result::Ok((s, hosts))
+    })?;
+    let name_of = |h: &serde_json::Value| h["meta"]["name"].as_str().unwrap_or("").to_string();
+    let recoverable: Vec<&serde_json::Value> = hosts
+        .iter()
+        .filter(|h| h["hasEnvelope"].as_bool() == Some(true))
+        .collect();
+    let chosen: Vec<&serde_json::Value> = match backup {
+        Some(b) => recoverable
+            .iter()
+            .copied()
+            .filter(|h| h["hguid"].as_str() == Some(b) || name_of(h) == b)
+            .collect(),
+        None => recoverable.clone(),
+    };
+    let host_rec = match chosen.as_slice() {
+        [one] => *one,
+        _ => {
+            println!("backups on this account:");
+            for h in &hosts {
+                println!(
+                    "  {}  name={:?} last backup={} {}",
+                    h["hguid"].as_str().unwrap_or("?"),
+                    name_of(h),
+                    h["lastSync"].as_str().unwrap_or("never"),
+                    if h["hasEnvelope"].as_bool() == Some(true) {
+                        "recoverable"
+                    } else {
+                        "(no recovery key set up)"
+                    }
+                );
+            }
+            return Err(if chosen.is_empty() {
+                "no matching recoverable backup".into()
+            } else {
+                "several backups match — pick one with --backup <name|hguid>".into()
+            });
+        }
+    };
+    let profile = session
+        .account_profile
+        .clone()
+        .ok_or("no account profile")?;
+    let id = LiveIdentity {
+        account_id: profile.account_id,
+        cluster_num: profile.cluster_num,
+        hguid: host_rec["hguid"]
+            .as_str()
+            .ok_or("host without hguid")?
+            .into(),
+        nqhost: host_rec["nqhost"].as_str().unwrap_or_default().into(),
+        auth_token: session.auth_token.clone(),
+        client_token: session.client_token.clone(),
+        license: None,
+        endpoints,
+    };
+    live.identity = Some(id.clone());
+    let hguid = id.hguid.clone();
+
+    let (envelope, hs) = ctx.rt.block_on(async {
+        let hs = live.sync_host_info("1234", "none", false).await?;
+        let env = live.get_blob(&hs, "envelope").await?;
+        bzkit::Result::Ok((env, hs))
+    })?;
+    let envelope = envelope.ok_or("this backup has no recovery envelope")?;
+    let rk = match recovery_key {
+        Some(k) => k,
+        None => rpassword::prompt_password("recovery key: ")?,
+    };
+    let keys = recovery::open_envelope(&RecoveryKey::parse(&rk)?, &hguid, &envelope)?;
+
+    // Rebuild the index from every drive's catalog segment.
+    let segments = ctx.rt.block_on(async {
+        let mut out = Vec::new();
+        for name in live.list_blobs(&hs).await? {
+            if let Some(drive_id) = name.strip_prefix("catalog/") {
+                let blob = live
+                    .get_blob(&hs, &name)
+                    .await?
+                    .ok_or_else(|| bzkit::BzError::Api(format!("{name} vanished")))?;
+                out.push((drive_id.to_string(), blob));
+            }
+        }
+        bzkit::Result::Ok(out)
+    })?;
+    let ix = ctx.index()?;
+    let mut files = 0;
+    for (drive_id, blob) in &segments {
+        let seg = catalog::open(&keys.catalog_key, &hguid, drive_id, blob)?;
+        files += catalog::import(&ix, &seg)?;
+        say!(
+            ctx,
+            "drive {} ({}): {} file(s)",
+            seg.drive.label,
+            seg.drive.root,
+            seg.files.len()
+        );
+    }
+
+    ctx.save_keys(&keys)?;
+    crypto::write_private_file(&ctx.identity_path(), &serde_json::to_vec_pretty(&id)?)?;
+    let mut meta = ctx.meta();
+    meta.server = Some(server.to_string());
+    std::fs::write(ctx.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
+    say!(
+        ctx,
+        "recovered backup {hguid} into prefix {:?}: {files} file(s) across {} drive(s).\n  \
+         `bzclient restore <path> --to <dest>` restores files; `bzclient backup <paths>` continues\n  \
+         this backup from this machine.",
         ctx.prefix,
-        ctx.root.display()
+        segments.len()
     );
     Ok(())
 }
@@ -741,6 +1098,8 @@ struct PassReport {
     changed: usize,
     stopped_early: bool,
     last_error: Option<String>,
+    catalog_files: Option<usize>,
+    catalog_error: Option<String>,
 }
 
 fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
@@ -779,6 +1138,15 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         "upload: {} batch(es) accepted ({} bytes), {} refused; index: {} uploaded, {} pending, {} rejected",
         r.batches_ok, r.bytes, r.batches_refused, c.uploaded, c.pending, c.rejected
     );
+    if let Some(n) = r.catalog_files {
+        say!(ctx, "  catalog: {n} file(s) recoverable");
+    }
+    if let Some(e) = &r.catalog_error {
+        say!(
+            ctx,
+            "  warning: catalog upload failed ({e}); retried after the next pass"
+        );
+    }
     if r.changed > 0 {
         say!(
             ctx,
@@ -888,6 +1256,14 @@ async fn upload_pass(
     }
     drop(rx);
     producer.join().map_err(|_| "sealer thread panicked")?;
+    if report.batches_ok > 0 && ctx.catalog_key().is_some() {
+        // Keep the server's catalog current, so this backup stays recoverable. A failure here
+        // doesn't fail the pass: the files are uploaded, and the next pass retries.
+        match upload_catalog(ctx, ix, &live, &hs).await {
+            Ok(n) => report.catalog_files = Some(n),
+            Err(e) => report.catalog_error = Some(e.to_string()),
+        }
+    }
     Ok(report)
 }
 
@@ -941,7 +1317,7 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
     let key = std::path::absolute(path)?;
     let key = key.to_str().ok_or("non-UTF-8 path")?;
     let ix = ctx.index()?;
-    let private_key = crypto::load_private_key(&ctx.key_path())?;
+    let keys = ctx.data_keys()?;
     let live = LiveClient::new(LiveEndpoints::default(), Some(ctx.identity()?))?;
     let hs = ctx
         .rt
@@ -952,7 +1328,7 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
     let r = upload::restore_file(
         &ix,
         key,
-        &private_key,
+        &keys,
         |c| {
             ctx.rt
                 .block_on(live.fetch_chunk(&hs, c.file_id))
@@ -994,6 +1370,16 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
             ctx.meta().server.unwrap_or_else(|| "?".into())
         ),
         Err(_) => println!("host: not registered (run `bzclient signin`)"),
+    }
+    if ctx.identity_path().exists() {
+        let state = if ctx.meta().server.as_deref().is_some_and(is_production) {
+            "unsupported (Backblaze destination)"
+        } else if ctx.catalog_key().is_some() {
+            "ready"
+        } else {
+            "not set up — run `bzclient recovery setup` (this backup's data key is escrowed with the server)"
+        };
+        println!("recovery: {state}");
     }
     let ix = ctx.index()?;
     let c = ix.counts()?;

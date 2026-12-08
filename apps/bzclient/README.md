@@ -28,7 +28,11 @@ bzclient [--data <dir>] [--prefix <name>] [--threads <n>] <command>
            (scan/backup/watch: omit paths to reuse the prefix's recorded ones;
             --all runs every prefix)
   push     upload specific files
-  status   index summary (tracked, pending, uploaded, rejected); --all for every prefix
+  status   index summary (tracked, pending, uploaded, rejected) and recovery state;
+           --all for every prefix
+  recovery setup   create or rotate this backup's recovery key (own server only)
+  recover  rebuild a backup on a new machine: --server <url> --email <e>
+           [--backup <name|hguid>]; asks for the recovery key (or BZ_RECOVERY_KEY)
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
@@ -74,10 +78,28 @@ A prefix is what Backblaze calls a *computer*; the volumes it covers are its *dr
 one prefix per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
 for when a second one is worth it.
 
+## Recovery (own server)
+
+`signin` to your own server prints a **recovery key** once (`XXXX-XXXX-…`, 8 groups). Store it
+in a password manager. Your server can't read your files: they're sealed to a data key it only
+holds wrapped by the recovery key. After each backup the client uploads an encrypted catalog
+(one segment per drive), so a new machine can rebuild the backup:
+
+```
+bzclient --data ~/.bzclient recover --server https://backup.example.com --email you@... --backup default
+bzclient restore ~/Documents/notes.txt --to ./notes.txt
+bzclient backup ~/Documents      # continues the same backup from this machine
+```
+
+A backup signed in before recovery existed shows `recovery: not set up` in `status`; run
+`bzclient recovery setup` once. Running it again rotates the recovery key (earlier versions stay
+restorable). Design: [docs/approach/recovery.md](../../docs/approach/recovery.md). On the
+production destination there's no recovery API, so recovery is unavailable there.
+
 ## Notes
 
-- Each file is encrypted with its own AES-128-CBC key, sealed to the host RSA
-  public key and stored in the local index — the client owns restore.
+- Each file is encrypted with its own AES-128-CBC key, sealed to the backup's RSA
+  data key and stored in the local index (and, encrypted, in the server-side catalog).
 - Upload payloads are framed `flag + IV + ciphertext + 0x71`; the decoders are
   strict and never panic on hostile input.
 - Byte identity with the TS and Swift implementations is enforced by the shared

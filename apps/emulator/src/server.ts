@@ -12,6 +12,7 @@ import storage from './routes/storage.ts';
 import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
 import live from './routes/live.ts';
+import glaze from './routes/glaze.ts';
 import * as authStore from './auth/store.ts';
 import { config as authConfig } from './auth/router.ts';
 import * as owner from './auth/owner.ts';
@@ -39,6 +40,8 @@ const RAW_PATHS = [
   '/api/upload_healing_log'
 ];
 app.use(RAW_PATHS, express.raw({ type: '*/*', limit: '1gb' }));
+// Glaze extension blobs: raw bytes of any content-type, PUT only (before the JSON parsers).
+app.put('/glaze/v1/blobs/*', express.raw({ type: () => true, limit: '512mb' }));
 // Registration sends a JSON body labelled x-www-form-urlencoded (sic); read it as text.
 app.use('/api2/at_install_time_add_host', express.text({ type: '*/*', limit: '1mb' }));
 // The live control plane posts multipart/form-data; keep the raw bytes for live.ts to parse.
@@ -59,7 +62,7 @@ if (process.env.BZ_DEBUG === '1') {
 
 // The live flow mints write tokens on the control plane and checks them at the pod, so it needs
 // both planes' state: it runs in the all-in-one tier (the split tiers serve the legacy surface).
-if (TIER === 'all') app.use(live);
+if (TIER === 'all') { app.use(live); app.use(glaze); }
 if (TIER === 'ca' || TIER === 'all') app.use(control);
 if (TIER === 'b2' || TIER === 'all') { app.use(storage); app.use(restore); }
 

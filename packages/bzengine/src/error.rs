@@ -10,6 +10,8 @@ pub enum Error {
     Glob(#[from] globset::Error),
     #[error("watch: {0}")]
     Notify(#[from] notify::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
     #[error("{0}")]
     Other(String),
 }

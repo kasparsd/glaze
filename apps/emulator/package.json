@@ -9,7 +9,7 @@
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
     "smoke": "node scripts/smoke.ts",
-    "test": "node scripts/auth-check.ts",
+    "test": "node scripts/auth-check.ts && node scripts/glaze-check.ts",
     "admin": "node scripts/admin.ts",
     "typecheck": "tsc --noEmit"
   },

@@ -422,6 +422,107 @@ impl Index {
         })
     }
 
+    /// Every uploaded file (path, stat, plaintext SHA-1), by path — the catalog's input.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn uploaded(&self) -> Result<Vec<FileRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, size, mtime_ns, inode, ctime_ns, sha1 FROM files WHERE state = 1 ORDER BY path",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(FileRow {
+                path: r.get(0)?,
+                stat: Stat {
+                    size: from_db(r.get(1)?),
+                    mtime_ns: r.get(2)?,
+                    inode: from_db(r.get(3)?),
+                    ctime_ns: r.get(4)?,
+                },
+                sha1: r.get(5)?,
+                state: FileState::Uploaded,
+                reason: None,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The next fileId [`Index::allocate_file_ids`] would hand out, if any was ever allocated.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn next_file_id(&self) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT v FROM meta WHERE k='next_file_id'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .map(from_db))
+    }
+
+    /// Raise the fileId counter to at least `min` (never lowers it), so a recovered backup never
+    /// reuses an id the server already holds.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn raise_next_file_id(&self, min: u64) -> Result<()> {
+        if self.next_file_id()?.is_some_and(|cur| cur >= min) {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('next_file_id', ?1) ON CONFLICT(k) DO UPDATE SET v=?1",
+            params![to_db(min)],
+        )?;
+        Ok(())
+    }
+
+    /// Import a file as uploaded at the version its `chunks` carry (recovery). Chunks already
+    /// present (same fileId) are kept.
+    ///
+    /// # Errors
+    /// If `chunks` is empty or mixes versions, or on a database error.
+    pub fn import_uploaded(
+        &self,
+        path: &str,
+        stat: &Stat,
+        sha1: &[u8],
+        chunks: &[ChunkRecord],
+    ) -> Result<()> {
+        let key = &chunks
+            .first()
+            .ok_or_else(|| Error::Other(format!("{path}: no chunks to import")))?
+            .sealed_key;
+        if chunks
+            .iter()
+            .any(|c| &c.sealed_key != key || c.path != path)
+        {
+            return Err(Error::Other(format!("{path}: chunks of mixed versions")));
+        }
+        self.mark_uploaded(path, stat, sha1, key)?;
+        for c in chunks {
+            self.conn
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO chunks(file_id, path, chunk_index, offset, len, sealed_key,
+                       content_sha1, batch_fguid, cvt, uploaded_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?
+                .execute(params![
+                    to_db(c.file_id),
+                    c.path,
+                    c.chunk_index,
+                    to_db(c.offset),
+                    to_db(c.len as u64),
+                    c.sealed_key,
+                    c.content_sha1,
+                    c.batch_fguid,
+                    c.cvt,
+                    c.uploaded_at
+                ])?;
+        }
+        Ok(())
+    }
+
     /// Up to `limit` rejected files with their reasons (for `status`).
     ///
     /// # Errors

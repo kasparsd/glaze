@@ -37,7 +37,7 @@ e.g. `ABCD-EFGH-…`. Input is case-insensitive and ignores spaces and dashes.
 
 - `W = HKDF-SHA256(ikm = R, salt = utf8(hguid), info = "glaze/envelope/v1", 32 bytes)`.
 - `ct = AES-256-GCM(W, nonce, plaintext, aad = "glaze/envelope/v1|" + hguid)`.
-- `plaintext = {"data_keys":[<b64 PKCS#8 DER>, …], "catalog_key":"<b64>", "created":"<rfc3339>"}`.
+- `plaintext = {"data_keys":[<b64 PKCS#1 DER>, …], "catalog_key":"<b64>", "created":"<rfc3339>"}`.
   `data_keys[0]` is current; older keys remain so earlier versions stay restorable after a
   rotation.
 
@@ -62,7 +62,9 @@ Server blob `catalog/<drive id>`:
 
 - Only **uploaded** files, at their last completed version (`Index::latest_version`).
 - `p` is relative to the drive root (forward slashes). The absolute path on recovery is
-  `drive.root` joined with `p`.
+  `drive.root` joined with `p`. When the indexed path isn't lexically under the root, `p` is the
+  absolute path instead (macOS firmlinks: `/Users/…` lives on the volume mounted at
+  `/System/Volumes/Data`).
 - `next_file_id` is the index's counter, so a recovered backup never reuses a fileId (the server
   stores chunks by `(hguid, fileId)`).
 - After every upload pass that committed at least one batch, the client rebuilds and uploads
@@ -93,8 +95,9 @@ the token's host; a token never reaches another host's blobs.
 ## 4. Client flows
 
 - **`signin`** (new backup): generate E, D, C and R. Register with E (escrow). Save D and C.
-  Upload the envelope. Print R once with clear instructions. Production destination: skip the
-  envelope and catalog and warn that this backup can't be recovered without this machine.
+  Upload the envelope. Print R once with clear instructions. Production destination: keep
+  D = E (Backblaze's own restore decrypts with the escrowed key), skip the envelope and catalog,
+  and say that this backup can't be recovered through glaze.
 - **`recovery setup`** (existing backup): rotates. New R; new D (the old one stays in
   `data_keys`); upload the envelope. A backup signed in before this design has D = E. Setup
   moves it to a fresh D, so new versions are no longer readable by the server. Old versions
@@ -115,6 +118,11 @@ the token's host; a token never reaches another host's blobs.
   `not set up`, or `legacy key escrowed` (D = E; run `recovery setup`).
 
 ## 5. What this does not do yet
+
+- Deleting a drive's segment once the drive has no backed-up files left (a stale segment
+  re-imports files that are no longer backed up; harmless, but untidy).
+- Recording the backup's source paths for the recovered machine: after `recover`, run
+  `backup <paths>` once.
 
 - Incremental catalog segments (v1 re-uploads a drive's whole segment).
 - Re-keying old versions that were sealed to an escrowed key.

@@ -120,7 +120,7 @@ fn restore(ix: &Index, pod: &Pod, path: &Path) -> Vec<u8> {
     restore_file(
         ix,
         &key(path),
-        &keys().private_key,
+        &[keys().private_key.clone()],
         |c| Ok(pod.store[&c.file_id].clone()),
         &mut out,
     )

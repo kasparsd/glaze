@@ -139,9 +139,98 @@ pub fn load_private_key(path: &Path) -> Result<RsaPrivateKey> {
         .map_err(|e| BzError::Crypto(format!("load privkey failed: {e}")))
 }
 
+// ---- glaze key wrapping: HKDF-SHA256 + AES-256-GCM (docs/approach/recovery.md) ----
+
+/// HKDF-SHA256 (RFC 5869) → `len` bytes.
+pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; len];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), ikm)
+        .expand(info, &mut out)
+        .map_err(|e| BzError::Crypto(format!("hkdf: {e}")))?;
+    Ok(out)
+}
+
+/// AES-256-GCM seal with a fresh random 12-byte nonce. Returns `(nonce, ciphertext‖tag)`.
+pub fn aead_seal(key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<([u8; 12], Vec<u8>)> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(key)
+        .map_err(|_| BzError::Crypto("AES-256-GCM key must be 32 bytes".into()))?;
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&random_bytes(12));
+    let ct = cipher
+        .encrypt(
+            aes_gcm::Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_| BzError::Crypto("AES-256-GCM seal failed".into()))?;
+    Ok((nonce, ct))
+}
+
+/// AES-256-GCM open. A wrong key, nonce, AAD or any tampering fails authentication.
+pub fn aead_open(key: &[u8], nonce: &[u8], ciphertext: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    if nonce.len() != 12 {
+        return Err(BzError::Crypto("AES-256-GCM nonce must be 12 bytes".into()));
+    }
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(key)
+        .map_err(|_| BzError::Crypto("AES-256-GCM key must be 32 bytes".into()))?;
+    cipher
+        .decrypt(
+            aes_gcm::Nonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .map_err(|_| BzError::Crypto("authentication failed (wrong key or tampered data)".into()))
+}
+
+/// PKCS#1 DER of a private key (the local on-disk format), for wrapping in an envelope.
+pub fn private_key_to_der(priv_key: &RsaPrivateKey) -> Result<Vec<u8>> {
+    Ok(priv_key
+        .to_pkcs1_der()
+        .map_err(|e| BzError::Crypto(format!("export privkey failed: {e}")))?
+        .as_bytes()
+        .to_vec())
+}
+
+/// Parse a PKCS#1 DER private key.
+pub fn private_key_from_der(der: &[u8]) -> Result<RsaPrivateKey> {
+    RsaPrivateKey::from_pkcs1_der(der)
+        .map_err(|e| BzError::Crypto(format!("load privkey failed: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aead_round_trip_and_tamper() {
+        let key = hkdf_sha256(b"ikm", b"salt", b"info", 32).unwrap();
+        let (nonce, ct) = aead_seal(&key, b"secret", b"aad").unwrap();
+        assert_eq!(aead_open(&key, &nonce, &ct, b"aad").unwrap(), b"secret");
+        assert!(aead_open(&key, &nonce, &ct, b"other").is_err());
+        let mut bad = ct.clone();
+        bad[0] ^= 1;
+        assert!(aead_open(&key, &nonce, &bad, b"aad").is_err());
+        let wrong = hkdf_sha256(b"ikm2", b"salt", b"info", 32).unwrap();
+        assert!(aead_open(&wrong, &nonce, &ct, b"aad").is_err());
+    }
+
+    #[test]
+    fn hkdf_rfc5869_case_1() {
+        let ikm = [0x0bu8; 22];
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let okm = hkdf_sha256(&ikm, &salt, &info, 42).unwrap();
+        assert_eq!(
+            hex::encode(okm),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+        );
+    }
 
     #[test]
     fn aes_cbc_round_trip() {

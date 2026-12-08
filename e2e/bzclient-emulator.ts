@@ -3,7 +3,8 @@
 //
 //   signin (password + real RFC 6238 TOTP challenge loop) → backup → restore (byte-compare) → change → backup
 //   → restore new version → second prefix on the same account → isolation + refusal checks
-//   → server restart (durability) → restore again.
+//   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
+//   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
 //
 // Usage: cargo build -p bzclient && node e2e/bzclient-emulator.ts
 //   BZCLIENT_BIN  path to the bzclient binary (default target/debug/bzclient[.exe])
@@ -94,10 +95,10 @@ async function stopServer(): Promise<void> {
   await new Promise<void>((resolve) => { s.once('exit', () => resolve()); s.kill(); });
 }
 
-function bz(args: string[], env: Record<string, string> = {}): { ok: boolean; out: string } {
-  const r = spawnSync(BIN, ['--data', state, ...args], {
+function bz(args: string[], env: Record<string, string> = {}, data = state): { ok: boolean; out: string } {
+  const r = spawnSync(BIN, ['--data', data, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER: '', ...env },
+    env: { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER: '', BZ_RECOVERY_KEY: '', ...env },
     timeout: 120_000,
   });
   return { ok: r.status === 0, out: (r.stdout ?? '') + (r.stderr ?? '') };
@@ -132,11 +133,15 @@ try {
 
   r = bz(['signin', '--server', URL_, '--email', 'e2e@example.test', '--host', 'e2e-box'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
   check(r.ok && r.out.includes(`registered with ${URL_}`), 'signin: password + TOTP challenge loop, host registered', r.out);
+  const RK_RE = /^ {4}([A-Z2-7]{4}(?:-[A-Z2-7]{4}){7})$/m;
+  const recoveryKey = RK_RE.exec(r.out)?.[1] ?? '';
+  check(recoveryKey !== '', 'signin prints a recovery key once', r.out);
 
   // --- backup + restore -----------------------------------------------------
   r = bz(['backup', tree]);
   check(r.ok && /upload: 1 batch\(es\) accepted .* 0 refused/.test(r.out), 'backup: batch accepted by the server pod', r.out);
   check(/index: 3 uploaded, 0 pending, 0 rejected/.test(r.out), 'backup: every file uploaded', r.out);
+  check(/catalog: \d+ file\(s\) recoverable/.test(r.out), 'backup: encrypted catalog uploaded', r.out);
 
   for (const f of ['note.txt', 'big.bin']) {
     const out = path.join(tmp, `restored-${f}`);
@@ -187,6 +192,47 @@ try {
   const again = path.join(tmp, 'restored-after-restart.bin');
   r = bz(['restore', path.join(tree, 'big.bin'), '--to', again]);
   check(r.ok && sameBytes(again, path.join(tree, 'big.bin')), 'after a server restart, restore still works', r.out);
+  r = bz(['status']);
+  check(r.ok && r.out.includes('recovery: ready'), 'status: recovery ready', r.out);
+
+  // The server holds the escrowed registration key, never the data key: the escrowed key must
+  // not unseal any file key.
+  const liveDb = JSON.parse(fs.readFileSync(path.join(dataDir, 'live.json'), 'utf8')) as { hosts: Record<string, { privateKey: string }> };
+  const escrowed = liveDb.hosts[identity('default').hguid]?.privateKey ?? '';
+  const localDer = fs.readFileSync(path.join(state, 'prefixes', 'default', 'keys', 'pek_private.der'));
+  const localPem = crypto.createPrivateKey({ key: localDer, format: 'der', type: 'pkcs1' }).export({ format: 'pem', type: 'pkcs1' }).toString();
+  check(escrowed.includes('PRIVATE KEY') && escrowed.trim() !== localPem.trim(), 'the server holds an escrowed key, and it is not the data key');
+
+  // --- recover onto a fresh machine ------------------------------------------
+  const fresh = path.join(tmp, 'fresh-machine');
+  const signinEnv = async () => ({ BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test'], { ...await signinEnv(), BZ_RECOVERY_KEY: recoveryKey }, fresh);
+  check(!r.ok && r.out.includes('several backups match') && r.out.includes('name="photos"'), 'recover lists backups when several match', r.out);
+  const wrong = recoveryKey.startsWith('A') ? 'B' + recoveryKey.slice(1) : 'A' + recoveryKey.slice(1);
+  r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test', '--backup', 'default'], { ...await signinEnv(), BZ_RECOVERY_KEY: wrong }, fresh);
+  check(!r.ok && r.out.includes('wrong recovery key'), 'a wrong recovery key is refused', r.out);
+  check(!fs.existsSync(path.join(fresh, 'prefixes', 'default', 'live-identity.json')), 'a failed recovery leaves no identity');
+  r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test', '--backup', 'default'], { ...await signinEnv(), BZ_RECOVERY_KEY: recoveryKey.toLowerCase() }, fresh);
+  check(r.ok && /recovered backup [0-9a-f]{24}/.test(r.out), 'recover with the recovery key rebuilds the backup', r.out);
+  for (const f of ['note.txt', 'big.bin']) {
+    const out = path.join(tmp, `fresh-restored-${f}`);
+    r = bz(['restore', path.join(tree, f), '--to', out], {}, fresh);
+    check(r.ok && sameBytes(out, path.join(tree, f)), `fresh machine restores ${f} byte-exact`, r.out);
+  }
+  fs.writeFileSync(path.join(tree, 'note.txt'), 'version three, from the recovered machine\n');
+  r = bz(['backup', tree], {}, fresh);
+  check(r.ok && /1 new\/changed/.test(r.out) && /1 batch\(es\) accepted/.test(r.out), 'the recovered machine continues the backup (only the change uploads)', r.out);
+  const v3 = path.join(tmp, 'fresh-note-v3.txt');
+  r = bz(['restore', path.join(tree, 'note.txt'), '--to', v3], {}, fresh);
+  check(r.ok && sameBytes(v3, path.join(tree, 'note.txt')), 'restore returns the version uploaded after recovery', r.out);
+
+  // --- rotate: new recovery key + data key; older versions stay restorable ---
+  r = bz(['--prefix', 'photos', 'recovery', 'setup']);
+  const rotated = RK_RE.exec(r.out)?.[1] ?? '';
+  check(r.ok && rotated !== '' && r.out.includes('1 earlier key(s) kept'), 'recovery setup rotates keys', r.out);
+  const cat = path.join(tmp, 'restored-cat.jpg');
+  r = bz(['--prefix', 'photos', 'restore', path.join(photos, 'cat.jpg'), '--to', cat]);
+  check(r.ok && sameBytes(cat, path.join(photos, 'cat.jpg')), 'after rotation, a version sealed to the old key restores', r.out);
 } finally {
   await stopServer();
   if (failures === 0) fs.rmSync(tmp, { recursive: true, force: true });
