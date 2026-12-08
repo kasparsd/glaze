@@ -6,7 +6,7 @@
    */
   import type { Surface } from '../../platforms/Mock.svelte';
   import { Icon, Logo } from '../../ui';
-  import { pages, panes, type PageId, type PaneId, type Target } from '../../screens/settings/panes';
+  import { pages, panes, paneLabel, type PageId, type PaneId, type Target } from '../../screens/settings/panes';
   import AppContent from '../../screens/app/AppContent.svelte';
   import SettingsContent from '../../screens/settings/SettingsContent.svelte';
 
@@ -16,7 +16,7 @@
   } = $props();
 
   const inSettings = $derived(surface === 'settings');
-  const title = $derived(inSettings ? panes.find((p) => p.id === pane)!.label : pages.find((p) => p.id === page)!.label);
+  const title = $derived(inSettings ? paneLabel('windows', pane) : pages.find((p) => p.id === page)!.label);
 
   function goPage(id: PageId) { onpage(id); onsurface?.('app'); }
   function goPane(id: PaneId) { onpane(id); onsurface?.('settings'); }
@@ -44,7 +44,7 @@
       <h4>Settings</h4>
       {#each panes as p (p.id)}
         <button class:active={inSettings && p.id === pane} aria-current={inSettings && p.id === pane} onclick={() => goPane(p.id)}>
-          <Icon name={p.icon} size={16} /><span>{p.label}</span>
+          <Icon name={p.icon} size={16} /><span>{paneLabel('windows', p.id)}</span>
         </button>
       {/each}
     </nav>

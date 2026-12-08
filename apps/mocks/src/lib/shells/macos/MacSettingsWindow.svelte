@@ -2,10 +2,10 @@
   /** Classic macOS Settings window: toolbar tabs, title = pane, no zoom, no sidebar. */
   import type { Snippet } from 'svelte';
   import { Icon } from '../../ui';
-  import { panes, type PaneId } from '../../screens/settings/panes';
+  import { panes, paneLabel, type PaneId } from '../../screens/settings/panes';
 
   let { pane, onpane, children }: { pane: PaneId; onpane: (p: PaneId) => void; children: Snippet } = $props();
-  const title = $derived(panes.find((p) => p.id === pane)!.label);
+  const title = $derived(paneLabel('macos', pane));
 </script>
 
 <div class="win">
@@ -18,7 +18,7 @@
       {#each panes as p (p.id)}
         <button role="tab" aria-selected={p.id === pane} class:active={p.id === pane} onclick={() => onpane(p.id)}>
           <Icon name={p.icon} size={22} />
-          <span>{p.label}</span>
+          <span>{paneLabel('macos', p.id)}</span>
         </button>
       {/each}
     </div>

@@ -2,7 +2,7 @@
   /** AdwPreferencesDialog: a floating sheet over the dimmed window, panes as view-switcher pages. */
   import type { Snippet } from 'svelte';
   import { Icon } from '../../ui';
-  import { panes, type PaneId } from '../../screens/settings/panes';
+  import { panes, paneLabel, type PaneId } from '../../screens/settings/panes';
 
   let { pane, onpane, onclose, children }: {
     pane: PaneId; onpane: (p: PaneId) => void; onclose?: () => void; children: Snippet;
@@ -15,7 +15,7 @@
     <div class="switcher" role="tablist">
       {#each panes as p (p.id)}
         <button role="tab" aria-selected={p.id === pane} class:active={p.id === pane} onclick={() => onpane(p.id)}>
-          <Icon name={p.icon} size={16} /><span>{p.label}</span>
+          <Icon name={p.icon} size={16} /><span>{paneLabel('linux', p.id)}</span>
         </button>
       {/each}
     </div>

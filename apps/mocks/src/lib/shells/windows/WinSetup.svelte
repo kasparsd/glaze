@@ -1,7 +1,7 @@
 <script lang="ts">
-  /** First run on Windows: sign in, make the tray icon visible, startup, folders. */
+  /** First run on Windows: destination and sign in (shared flow), tray icon, startup, encryption key, folders. */
   import { Button, Icon, Logo, Toggle } from '../../ui';
-  import SignIn from '../../screens/settings/SignIn.svelte';
+  import SetupDestination, { stepsFor, type SetupStep } from '../../screens/destination/SetupDestination.svelte';
   import { store } from '../../model/store.svelte';
   import { sourceLabel, sourcePath } from '../../model/platform';
   import * as f from '../../model/format';
@@ -9,14 +9,25 @@
 
   let { open }: { open: (t: Target) => void } = $props();
 
-  const steps = ['Sign in', 'Keep Glaze in view', 'Startup', 'Folders'];
-  let step = $state(0);
+  const platformSteps = ['Keep Glaze in view', 'Startup', 'Your encryption key', 'Folders'];
+  // The destination flow (choice, connect, sign in, name) comes first and draws its own buttons.
+  let inDest = $state(true);
+  let dstep = $state<SetupStep>('destination');
+  let step = $state(0); // index into platformSteps
   let startup = $state(true);
   let tray = $state(true);
   const sources = $derived(store.sourcesOn('windows'));
-  const last = $derived(step === steps.length - 1);
-  const canNext = $derived(step !== 0 || store.signedIn);
+  const last = $derived(step === platformSteps.length - 1);
 
+  const kind = $derived(dstep === 'connect' || store.destination.kind === 'glaze' ? 'glaze' : 'backblaze');
+  const destSteps = $derived(stepsFor(kind));
+  const steps = $derived([...destSteps.map((s) => s.label), ...platformSteps]);
+  const current = $derived(inDest ? Math.max(0, destSteps.findIndex((s) => s.id === dstep)) : destSteps.length + step);
+
+  function back() {
+    if (step > 0) step -= 1;
+    else { inDest = true; dstep = 'name'; }
+  }
   function finish() { store.backUpNow(); open('overview'); }
 </script>
 
@@ -29,19 +40,13 @@
   </header>
   <div class="body">
     <ol class="steps" aria-label="Setup progress">
-      {#each steps as s, i (s)}<li class:on={i === step} class:done={i < step}>{s}</li>{/each}
+      {#each steps as s, i (s)}<li class:on={i === current} class:done={i < current} aria-current={i === current ? 'step' : undefined}>{s}</li>{/each}
     </ol>
 
     <section>
-      {#if step === 0}
-        {#if store.signedIn}
-          <h1>You’re signed in</h1>
-          <p class="lead">Glaze will back up this computer to {store.account.email}.</p>
-          <div class="ok"><Icon name="check-circle" size={20} /><span>{store.account.email}</span></div>
-        {:else}
-          <SignIn />
-        {/if}
-      {:else if step === 1}
+      {#if inDest}
+        <SetupDestination bind:step={dstep} oncomplete={() => { inDest = false; step = 0; }} />
+      {:else if step === 0}
         <h1>Keep Glaze in view</h1>
         <p class="lead">Windows hides new tray icons. To see your backup status at a glance, turn Glaze on in taskbar settings.</p>
         <div class="mini" aria-label="Taskbar settings, with Glaze turned on">
@@ -53,11 +58,15 @@
         </div>
         <div><Button icon="external">Open taskbar settings</Button></div>
         <p class="fine">Opens <code>ms-settings:taskbar</code>.</p>
-      {:else if step === 2}
+      {:else if step === 1}
         <h1>Start Glaze when I sign in</h1>
         <p class="lead">Glaze runs quietly in the background. It needs to be running to protect new and changed files.</p>
         <div class="card"><span>Start Glaze when I sign in</span><Toggle checked={startup} onchange={(v) => (startup = v)} label="Start Glaze when I sign in" /></div>
         <p class="fine">You can change this later in Settings › Apps › Startup.</p>
+      {:else if step === 2}
+        <h1>Your encryption key</h1>
+        <p class="lead">Glaze encrypts your files on this computer before they leave it. The key that unlocks them is stored only on this computer.</p>
+        <div class="card warn"><Icon name="shield-check" size={20} /><span>If you lose this computer, you won’t be able to restore this backup. Saving a recovery key is coming in a future version.</span></div>
       {:else}
         <h1>Folders to back up</h1>
         <p class="lead">Glaze will back up these. Change them any time in Settings.</p>
@@ -73,14 +82,17 @@
       {/if}
     </section>
   </div>
-  <footer>
-    <Button disabled={step === 0} onclick={() => (step -= 1)}>Back</Button>
-    {#if last}
-      <Button variant="primary" onclick={finish}>Start backup</Button>
-    {:else}
-      <Button variant="primary" disabled={!canNext} onclick={() => (step += 1)}>Next</Button>
-    {/if}
-  </footer>
+  <!-- The destination steps have their own buttons; a second Next would compete. -->
+  {#if !inDest}
+    <footer>
+      <Button onclick={back}>Back</Button>
+      {#if last}
+        <Button variant="primary" onclick={finish}>Start backup</Button>
+      {:else}
+        <Button variant="primary" onclick={() => (step += 1)}>Next</Button>
+      {/if}
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -101,8 +113,6 @@
   .lead { margin: 0; color: var(--text-2); }
   .fine { margin: 0; font-size: var(--fs-small); color: var(--text-2); }
   code { font-family: ui-monospace, Consolas, monospace; }
-  .ok { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 4px; background: var(--bg-group); color: var(--ok); }
-  .ok span { color: var(--text); }
   .mini { border: 1px solid var(--separator); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; background: var(--bg-group); }
   .crumbs { display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--text-2); }
   .sec { font-weight: 600; margin: 6px 0 2px; }
@@ -111,6 +121,8 @@
   .trow.hl { outline: 2px solid var(--accent); outline-offset: 1px; }
   .ti { display: grid; place-items: center; width: 20px; }
   .card { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-radius: 4px; background: var(--bg-group); border: 1px solid var(--separator); }
+  .card.warn { justify-content: flex-start; gap: 12px; color: var(--text); }
+  .card.warn :global(svg) { flex: none; color: var(--accent); }
   .srcs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .srcs li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 4px; background: var(--bg-group); }
   .srcs li.off { opacity: .6; }

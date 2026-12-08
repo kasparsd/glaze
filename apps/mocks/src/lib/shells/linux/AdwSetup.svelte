@@ -1,15 +1,21 @@
 <script lang="ts">
-  /** First-run flow as an AdwCarousel: sign in, background permission, folders, start. */
+  /** First-run flow as an AdwCarousel: destination and sign in (shared flow), background permission, encryption key, folders, start. */
   import { Button, Icon, Logo } from '../../ui';
-  import SignIn from '../../screens/settings/SignIn.svelte';
+  import SetupDestination, { stepsFor, type SetupStep } from '../../screens/destination/SetupDestination.svelte';
   import { store } from '../../model/store.svelte';
   import { sourceLabel, sourcePath } from '../../model/platform';
   import * as f from '../../model/format';
   import type { Target } from '../../screens/settings/panes';
 
   let { open }: { open: (t: Target) => void } = $props();
-  const titles = ['Sign in', 'Run in the background', 'Your folders', 'Start backup'];
-  let step = $state(0);
+  const platformTitles = ['Run in the background', 'Your encryption key', 'Your folders', 'Start backup'];
+  // Carousel page 0 is the shared destination flow (choice, connect, sign in, name); it draws its own buttons.
+  let page = $state(0);
+  let dstep = $state<SetupStep>('destination');
+  const kind = $derived(dstep === 'connect' || store.destination.kind === 'glaze' ? 'glaze' : 'backblaze');
+  const destSteps = $derived(stepsFor(kind));
+  const titles = $derived([...destSteps.map((s) => s.label), ...platformTitles]);
+  const current = $derived(page === 0 ? Math.max(0, destSteps.findIndex((s) => s.id === dstep)) : destSteps.length + page - 1);
   let allowed = $state<boolean | null>(null);
   const sources = $derived(store.sourcesOn('linux').filter((s) => s.included));
 
@@ -22,13 +28,9 @@
 <div class="win">
   <header><strong>Welcome to Glaze</strong><span class="close"><Icon name="x" size={12} /></span></header>
   <div class="car">
-    <div class="track" style="transform: translateX(-{step * 100}%)">
+    <div class="track" style="transform: translateX(-{page * 100}%)">
       <section>
-        {#if store.signedIn}
-          <div class="center"><Logo size={56} /><h2>You’re signed in</h2><p>Alex’s computer is ready to be set up.</p></div>
-        {:else}
-          <SignIn />
-        {/if}
+        <SetupDestination bind:step={dstep} oncomplete={() => (page = 1)} />
       </section>
       <section>
         <div class="center">
@@ -47,6 +49,14 @@
         {#if allowed !== null}
           <p class="note">{allowed ? 'Allowed. Glaze runs as a systemd user service and shows its status in Quick Settings.' : 'Not allowed. Backups only run while the Glaze window is open. Change this in Settings › Apps.'}</p>
         {/if}
+      </section>
+      <section>
+        <div class="center">
+          <span class="badge"><Icon name="shield-check" size={30} /></span>
+          <h2>Your encryption key</h2>
+          <p>Glaze encrypts your files on this computer before they leave it. The key that unlocks them is stored only on this computer.</p>
+          <p class="note">If you lose this computer, you won’t be able to restore this backup. Saving a recovery key is coming in a future version.</p>
+        </div>
       </section>
       <section>
         <div class="center"><h2>Folders to back up</h2><p>Glaze will protect these. You can change them later in Preferences.</p></div>
@@ -69,11 +79,11 @@
     </div>
   </div>
   <footer>
-    <button class="nav" disabled={step === 0} onclick={() => step--}>Back</button>
-    <span class="dots">
-      {#each titles as t, i (t)}<button class="dot" class:on={i === step} aria-label={t} onclick={() => (step = i)}></button>{/each}
+    <button class="nav" disabled={page === 0} onclick={() => (page === 1 ? ((page = 0), (dstep = 'name')) : page--)}>Back</button>
+    <span class="dots" role="img" aria-label="Step {current + 1} of {titles.length}: {titles[current]}">
+      {#each titles as t, i (t)}<span class="dot" class:on={i === current} title={t}></span>{/each}
     </span>
-    <button class="nav" disabled={step === titles.length - 1} onclick={() => step++}>Next</button>
+    <button class="nav" disabled={page === 0 || page === platformTitles.length} onclick={() => page++}>Next</button>
   </footer>
 </div>
 
