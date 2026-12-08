@@ -1,7 +1,7 @@
 # Client apps: shared design
 
 Glaze is an open backup client that speaks the Backblaze Personal Backup protocol. It backs up
-to a **destination**: your own Glaze server or Backblaze, and no screen assumes either (see
+to a **destination**: Backblaze (the default) or your own Glaze server, and no screen assumes either (see
 [destinations.md](destinations.md)). It is not affiliated with or endorsed by Backblaze. This
 page is the design every client app shares.
 Per-platform specifics are in [macos.md](macos.md), [windows.md](windows.md),
@@ -203,7 +203,7 @@ How a restore works depends on the destination ([destinations.md](destinations.m
 | 2026-12-08 | App window with an Overview on all desktops; Restore and Activity move there; Settings keeps five panes | The glance surface is optional on every OS, so the window people launch must answer the status question. Settings is for rarely changed options |
 | 2026-12-08 | No push service for now | iOS says it checks a few times a day and shows data freshness. Timely "computer went quiet" alerts are a separate backend project |
 | 2026-12-08 | Linux packaging: native first (rpm/deb plus a systemd user service), Flatpak later | The cgroup enforces the CPU promise with `CPUWeight`/`Nice`/idle IO. Flatpak follows with `~/.var/app` and removable-drive caveats documented |
-| 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should your backups go?" (own server first, Backblaze second) | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens |
+| 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should your backups go?", Backblaze first and preselected in every choice | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens |
 | 2026-12-08 | Check App Store guideline 5.2.2 before any native iOS work | An independent client signing in with Backblaze credentials may face review questions. It does not block the mocks |
 
 ## Open questions

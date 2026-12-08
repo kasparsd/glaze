@@ -1,8 +1,8 @@
 # Destinations: one app, any backup server
 
-Glaze backs up to a **destination**: your own Glaze server or Backblaze Personal Backup. The apps
-are not "a Backblaze client with a server option". Backblaze is one destination among others, and
-nothing in the UI assumes it. This page is how that shapes every app, above all setup and sign-in.
+Glaze backs up to a **destination**: Backblaze Personal Backup (the default) or your own Glaze server. Backblaze
+is the default in every choice the app offers, but it is one destination among others: screens
+read capabilities and never assume it. This page is how that shapes every app, above all setup and sign-in.
 
 Sources: [self-hosting sign-in modes](../approach/self-hosting-auth.md),
 [backups and drives](../approach/backups-and-drives.md),
@@ -65,12 +65,13 @@ not answer it, and has the production hostnames, is Backblaze. A server that ans
 Every desktop setup flow and the iOS sign-in follow this order. Platform steps (Full Disk Access,
 tray visibility, the background portal) stay where they are, after sign-in.
 
-1. **Where should your backups go?** Two equal choices, own server first:
+1. **Where should your backups go?** Backblaze first and selected, your own server second:
+   - **Backblaze** (default). "Use your Backblaze Personal Backup subscription. Each computer
+     uses one licence."
    - **Your own server.** "A Glaze server you or someone you trust runs. Free for any number of
      computers. The server can't read your files."
-   - **Backblaze.** "Use your Backblaze Personal Backup subscription. Each computer uses one
-     licence."
-   No default and no ranking beyond the order. A setup link (below) skips this step.
+   Continue with the default goes straight to Backblaze sign-in, so the common path is one click
+   longer than a Backblaze-only app, not more. A setup link (below) skips this step.
 2. **Connect** (own server only). One field, "Server address", that accepts a host name and adds
    `https://`. Connect calls `/glaze/v1/info` and shows the server's name and version before
    asking for anything secret. Problems are answered here, not at the password step:
@@ -145,7 +146,7 @@ setup.
 
 - Adding a destination uses the same steps 1–3, plus scanning the server's setup QR code.
 - The app can hold more than one destination (Backblaze account and a home server) and lists
-  computers per destination.
+  computers per destination. Adding one defaults to Backblaze.
 - Open: whether a Glaze server can list an account's computers to the phone (Backblaze does
   this through the account; the emulator has no such call yet).
 - Restoring on the phone from a Glaze server needs the computer's key, which only that computer
@@ -164,7 +165,7 @@ setup.
 
 1. Model: `Destination` with capabilities; fixtures for a home server (`owner` mode, TOTP) and
    Backblaze; a gallery switch for the destination next to the scenario.
-2. Setup flows on all platforms gain steps 1–4 (and the step 5 placeholder warning).
+2. Setup flows on all platforms gain steps 1–4 (and the step 5 placeholder warning). Backblaze is preselected wherever a destination is chosen, and is the gallery's default destination.
 3. Shared `SignIn` and `IosSignIn` become destination-aware: server address and connect,
    TOTP and SMS (with "Text me a code"), generic errors, lockout, per-destination links. Remove
    "Sign in with SSO": nothing in the captured protocol supports it.
