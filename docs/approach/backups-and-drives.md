@@ -1,0 +1,166 @@
+# Backups and drives
+
+How Backblaze structures one computer's backup (host → drives → files), what we know about it
+and how firmly, and how it maps onto glaze's **prefix** (to be renamed **backup**).
+
+**Summary.** Two levels, and they do different jobs:
+
+- A **backup** (Backblaze's *computer*/host; glaze's prefix) is a **trust and lifecycle
+  boundary**: its own identity (hguid), key, index, license, retention and destination.
+- A **drive** is a **namespace inside one backup**: one volume of that machine. It shares the
+  backup's identity and key and partitions its file tree, and restores are chosen per drive.
+
+Default: **one backup per machine, holding all its drives.** Make a second backup only when you
+need a different trust boundary, destination or lifecycle.
+
+---
+
+## 1. What Backblaze does
+
+Evidence labels: **CAPTURED** = seen on the wire (`docs/protocol/`) or in the web dashboard
+(owner's screenshot of a test computer, 2026-12-08),
+**PUBLIC** = public reverse-engineering, **INFERRED** = our reading of the evidence, not
+verified.
+
+### The computer (host) is the unit of identity, billing and retention
+
+- **CAPTURED.** A host is one `hguid` (client-generated, 24 hex), registered once with
+  `at_install_time_add_host`. That call escrows the host's RSA key and claims a **license** for
+  it (capture-log §2).
+- **CAPTURED.** The dashboard titles a computer with its `nqhost`: the screenshot's
+  `6fec21d12740_2026_12_07` is `<12-hex machine id>_<registration date>`, the same value the
+  client sends as `nqhostHex` at registration (capture-log §2; `livewire::nqhost`).
+- **CAPTURED.** **License** and **Version History** (retention, e.g. 30-day) are shown per
+  computer, so they are host-level settings.
+- **CAPTURED.** Everything after sign-in is per host: `sync_host_info` mints a write token for
+  one hguid, uploads are `fguid`s that embed the hguid, and restores name one `hguid`.
+- **CAPTURED.** A replacement machine can **inherit** a host's backup state
+  (`inherit_backup_state_*`, capture-log §8e). The host outlives the physical machine.
+
+### Drives are volumes inside a host
+
+- **CAPTURED.** The dashboard lists **Selected Drives** per computer (e.g. `C:\`), each with its
+  own "Latest File Uploaded".
+- **CAPTURED.** `host_testimony` sends a `bzpostinfo` XML with host, volume and mountpoint
+  stats, `backup_stage` and selected-file counts (capture-log §6). The dashboard's "Selected for
+  Backup: 13 files / 749 KB" and "Remaining Files" match this. **INFERRED:** this attestation is
+  where the dashboard's per-host and per-drive figures come from. Its full schema isn't in our
+  captures.
+- **CAPTURED.** Creating a restore names **one** drive: the web form carries
+  `hexTopLevelDriveName` = hex of the volume name (`4d6163696e746f7368204844` = `Macintosh HD`;
+  capture-log §8g). So a restore is scoped to a single drive of a single host.
+- **CAPTURED / INFERRED.** The web restore tree is browsed per folder
+  (`user_b1_build_file_tree`, server-assigned `folderId`s). **INFERRED:** its top level is the
+  host's drives.
+- **PUBLIC.** The client keeps a `.bzvol` directory at the root of each backed-up drive (it also
+  stages large-file parts there), and keeps per-volume file lists under
+  `bzdata/bzfilelists/` (e.g. `v0000_root_filelist.dat`). **INFERRED:** a drive's identity is a
+  marker on the volume itself, not its letter or mount point, so `E:` becoming `F:` or a
+  renamed mount stays the same drive. `v0000` looks like a per-volume index.
+
+### Where drive and path information travels
+
+- **CAPTURED.** It is **not** in the upload batch. `bz_many_files_2` carries `fileId`,
+  `contentSha1` and the encrypted chunk; the `fguid` carries hguid, a date and the cvt. No
+  path, no drive.
+- **CAPTURED.** Paths, and with them drives, travel in the **backup catalog**: `upload_bzcomb`
+  sends `bz_comb_YYYYMMDD_1.bzcf`, whose records are themselves bzff-encrypted (capture-log §6),
+  plus `upload_backup_state_extras`.
+- **INFERRED.** Backblaze can show the tree and build restores because it holds the escrowed key
+  and decrypts the catalog server-side (consistent with its server-side zip restore, spec §6).
+
+---
+
+## 2. glaze today
+
+- A **prefix** is exactly a Backblaze host. `--data/prefixes/<name>/` holds its own hguid
+  (`live-identity.json`), RSA key (`keys/pek_private.der`), SQLite index, and `prefix.json`
+  (recorded `sources`, `excludes` and `server`). See `apps/bzclient/README.md`.
+- A prefix's sources are a flat list of paths. There is **no drive concept**: the index keys
+  files by absolute path.
+- We send **no catalog** (review item 2), so the server knows no paths or drives. All restore
+  metadata lives in the local index, which is also why losing the machine loses the backup today.
+
+---
+
+## 3. Mapping
+
+| Backblaze | glaze concept | glaze CLI / storage |
+|---|---|---|
+| account | account (owner mode: exactly one) | server-side; `signin --email` |
+| computer / host (`hguid`, license, retention) | **backup** (today: prefix) | `--prefix <name>` → `prefixes/<name>/` |
+| host display name (`nqhost`) | backup name + machine | `prefix.json` `name`; `nqhost` at registration |
+| drive (volume, `.bzvol`, `hexTopLevelDriveName`) | **drive** (new, derived) | index `drives` table (proposed, §5) |
+| selected folders + exclusions | backup sources + excludes | `prefix.json` `sources` / `excludes` |
+| destination (implicit: Backblaze) | backup destination | `prefix.json` `server` (`--server`) |
+| catalog (`.bzcf`, encrypted) | catalog (review item 2) | not yet sent |
+| inherit backup state (new machine) | move or adopt a backup | copy `prefixes/<name>/` (future: `adopt`) |
+| restore (one drive, zip, server decrypts) | restore (client decrypts) | `bzclient restore <path>`; per drive (proposed) |
+
+---
+
+## 4. When to use a drive, when a separate backup
+
+**Use drives, the default.** Every volume the backup's sources touch becomes a drive on its
+own: `C:\` and `D:\`, or `Macintosh HD` and an external `Photos SSD`. No configuration. On
+Backblaze this costs one license per machine, as the official client does.
+
+**Make a separate backup only when you need one of these:**
+
+| Need | Why a drive can't do it |
+|---|---|
+| A different **key / trust boundary** (e.g. work vs personal) | drives share the host's key; one leaked key exposes every drive |
+| A different **destination** (home server vs Backblaze) | the destination is per host |
+| A different **lifecycle**: retention, schedule, or deleting it independently | retention and license are per host |
+| Unlinkable backups (the server must not correlate them) | drives share an hguid |
+| **Portable data**: a drive backed up from whichever machine it's plugged into | a drive belongs to one host (see below) |
+
+**Cost.** On Backblaze every backup is a licensed computer. On your own server, backups are free.
+
+**Portable drives** are the interesting edge. As a drive, an external SSD belongs to the host
+that backed it up; plugged into another machine it becomes a new drive of *that* host, which
+uploads it again. As its own backup, it can continue from any machine, if the backup's state
+travels with it. Option for later: keep that backup's `prefixes/<name>/` on the drive itself,
+encrypted at rest with a passphrase.
+
+---
+
+## 5. Proposed design
+
+1. **Rename prefix → backup** in user-facing text and flags: `--backup <name>`, with `--prefix`
+   kept as a hidden alias. On disk `prefixes/` becomes `backups/`, migrated once like the flat
+   layout was.
+2. **Drives in the index.** Add a `drives` table, `{drive_id, label, fs_uuid, last_mount,
+   last_seen}`, and key files by `(drive_id, path relative to the drive root)` instead of the
+   absolute path. Identity comes from the volume, not the mount point:
+
+   | OS | Mount point | Stable identity | Label |
+   |---|---|---|---|
+   | Windows | `GetVolumePathNameW` (`C:\`) | volume GUID (`\\?\Volume{…}`) | volume label |
+   | macOS | `statfs` `f_mntonname` | volume UUID (`getattrlist` `ATTR_VOL_UUID`) | volume name |
+   | Linux | `/proc/self/mountinfo` | filesystem UUID (`/dev/disk/by-uuid`) | fs label, else mount point |
+
+   A volume without a stable identity (some network shares) falls back to its mount point,
+   and `status` says so.
+3. **Catalog per drive** (review item 2). The encrypted catalog is organized by drive, so
+   restoring a single drive, or listing what a drive holds, needs only that section.
+4. **What the server sees.** On Backblaze the server reads everything. For glaze servers, decide
+   explicitly. Proposal: drive **labels and counts** go in plaintext (status pages and the
+   dashboard can show them, as with `bzpostinfo`); **file paths stay inside the encrypted
+   catalog**, so a glaze server can't read them, even your own. Plaintext paths could be an
+   opt-in later.
+5. **CLI.**
+   - `status` lists drives under each backup: label, mount, files, last upload, attached or not.
+   - `restore --drive "Photos SSD" [path…]` restores a whole drive or part of one.
+   - A detached drive stays in the index as "not attached". It is never treated as deleted.
+6. **Removable drives.** Back them up when attached and never mark their files deleted
+   because the volume vanished. Server-side retention for detached drives is a policy
+   decision (Backblaze applies one); ours is open.
+
+## 6. Open questions
+
+- The `bzpostinfo` schema: which per-volume fields `host_testimony` sends. A controlled capture
+  with two drives attached would answer it.
+- What `.bzvol` contains, and whether Backblaze identifies a volume by it alone.
+- Whether `user_b1_build_file_tree`'s top level is the drive list (check on a two-drive host).
+- Whether drive labels must be unique within a host (two volumes named `Untitled`).

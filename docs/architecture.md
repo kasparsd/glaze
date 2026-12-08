@@ -44,6 +44,11 @@ The emulator's all-in-one tier serves the live flow on the real codec, so "works
 Glaze-only extensions (currently `POST /glaze/v1/get_chunk`, for own-key restore) live under
 `/glaze/` so they can't be mistaken for Backblaze protocol.
 
+Data model: account → **backup** (CLI `--prefix`; one hguid, key, index and destination, like a
+Backblaze computer) → **drive** (a volume) → files. See
+[approach/backups-and-drives.md](approach/backups-and-drives.md); sign-in modes for self-hosted
+servers are in [approach/self-hosting-auth.md](approach/self-hosting-auth.md).
+
 ## How a protocol change flows
 
 ```

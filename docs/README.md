@@ -13,6 +13,8 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | Live API verification report | [protocol/api-verification.md](protocol/api-verification.md) |
 | Reverse-engineering methodology | [approach/methodology.md](approach/methodology.md) |
 | Backup engine design | [approach/engine-design.md](approach/engine-design.md) |
+| Backups and drives (data model; maps Backblaze's computer/drive to prefixes) | [approach/backups-and-drives.md](approach/backups-and-drives.md) |
+| Self-hosting: server sign-in modes | [approach/self-hosting-auth.md](approach/self-hosting-auth.md) |
 | Client apps: shared design (anatomy, model, decisions) | [apps/client-apps.md](apps/client-apps.md) |
 | Client apps per platform | [macOS](apps/macos.md), [Windows](apps/windows.md), [Linux](apps/linux.md), [iOS](apps/ios.md) |
 | Notes & reality checks | [notes/](notes/) |

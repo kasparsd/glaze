@@ -37,6 +37,14 @@ payloads are framed `flag + IV + ciphertext + 0x71`.
 - Pods are tried primary → fallback; after `max_failures` consecutive refusals the
   pass stops rather than hammering.
 
+## Backups and drives
+
+A **backup** (CLI: `--prefix`) is an isolated unit: its own hguid, key, index and destination,
+the equivalent of a Backblaze computer. A **drive** is a volume inside one backup. Default: one
+backup per machine with all its drives; a second backup only for a different trust boundary,
+destination or lifecycle. Evidence, mapping and the proposed index and catalog changes are in
+[backups-and-drives.md](backups-and-drives.md).
+
 ## Restore
 
 Restore re-downloads, unseals the per-file key, decrypts and verifies against the

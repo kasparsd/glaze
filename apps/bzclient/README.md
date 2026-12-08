@@ -70,6 +70,10 @@ all. A prefix is a plain directory; to delete one, remove
 `--data/prefixes/<name>/` (its `keys/` unlocks restores, so that's permanent).
 An older flat `--data` layout is migrated into `prefixes/default/` on first run.
 
+A prefix is what Backblaze calls a *computer*; the volumes it covers are its *drives*. Prefer
+one prefix per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
+for when a second one is worth it.
+
 ## Notes
 
 - Each file is encrypted with its own AES-128-CBC key, sealed to the host RSA
