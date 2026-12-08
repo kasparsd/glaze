@@ -12,7 +12,8 @@
 <div class="mac-desktop">
   <div class="menubar">
     <div class="left">
-      <span class="apple"><Icon name="cloud" size={14} fill /></span>
+      <!-- Stand-in for the Apple menu: a plain dot, not Apple's logo, and not a cloud that could read as a backup brand. -->
+      <span class="apple" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.5" fill="currentColor" /></svg></span>
       <strong>Finder</strong><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     </div>
     <div class="right">
