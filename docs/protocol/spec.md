@@ -12,12 +12,23 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
 ## 1. Identifiers
 
 - **hguid** — 24 lowercase hex, client-generated at registration (CONFIRMED).
+  It identifies one *backup*, not a machine. The author says "host" is a
+  misnomer: uninstalling and reinstalling creates a second hguid, and both stay
+  restorable. When B2 was built, the hguid concept became the bucket (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/plj4ah/_/hcb6iuu/),
+  [source](https://www.reddit.com/r/backblaze/comments/83ebom/_/dvi3clf/)).
 - **fguid** — 83 ASCII chars:
   `4_h<hguid:24>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`.
   The batch header uses fileId `0`. No content hash is embedded.
 - **cvt** — `c<cluster>_v<vault>_t<target>`, from `sync_host_info` / `get_b1_upload_urls`.
   The client's author calls the last part the **tome**: the physical location
-  inside a vault. Vault `v0312009` uploads to pod host `pod-031-2009-XY` (REPORTED,
+  inside a vault. `ca` hosts are "cluster authorities". Clusters 000–002 are US-West
+  (datacenters near Sacramento and Phoenix) and 003 is EU Central (near Amsterdam).
+  An account is bound to one cluster for life, and the cluster fixes the region
+  (REPORTED, [source](https://www.reddit.com/r/backblaze/comments/pl5t6z/_/hc8jj1y/),
+  [source](https://www.reddit.com/r/backblaze/comments/mhf5ut/_/gt0fxu4/)).
+  A customer log from 2024 shows `ca004.backblaze.com`, so there are more clusters
+  now ([source](https://www.reddit.com/r/backblaze/comments/1boaghv/_/kwus2xy/)). Vault `v0312009` uploads to pod host `pod-031-2009-XY` (REPORTED,
   [source](https://www.reddit.com/r/backblaze/comments/pl5t6z/_/hcc9xi8/)).
 - **fileId** — 64-bit. Glaze assigns consecutive IDs to its own file chunks.
   The official client maps persistent 16-hex `fileId`s to paths in `bzfileids.dat`
@@ -25,7 +36,12 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   (`k5_nXXXXX` with chunk-specific `cf<16hex>` IDs), and final reassembly rows
   (`!` with `k1_n<count>`) in `bz_done_YYYYMMDD_0.dat` (§4).
   The author calls this the **Short BzFileId**. It only ever increases, is unique
-  within one backup, and stays tied to one path. The server prunes old versions by
+  within one backup, and stays tied to one path. `bzfileids.dat` exists to keep
+  that tie: an edited file "must ALSO have" its old fileId, and the history of a
+  file is every upload that shares its fileId. The file costs about 80 bytes per
+  path, and the client loads it into RAM while it assigns IDs. The 32-bit-era
+  "bzfileids too large" stop came from capping that at 1 GB of RAM (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/885gey/_/dwlq1ct/)). The server prunes old versions by
   seeing that a fileId's contents were replaced, without knowing the filename
   (REPORTED, see §4 server-side consumers). Glaze doesn't follow this. Each upload
   of a changed file takes fresh fileIds, so Backblaze can't link two versions of
@@ -91,6 +107,17 @@ sealed_FEK(256) + AES-128-CBC ciphertext
 - **Privacy consequence:** on a no-passphrase account the key is sealed to the
   escrowed key that Backblaze holds, so **Backblaze can decrypt every non-PEK
   backup** (proven by decrypting real captured chunks with the escrow key alone).
+- **How the author describes the key model (REPORTED).**
+  - The client keeps only the public key, as `userPub.pem` in the install folder.
+  - The RSA-2048 private key lives on Backblaze's servers in PEM form.
+  - What the UI calls the "Private Encryption Key" is the OpenSSL *passphrase*
+    on that server-side PEM. It is never written to disk.
+  - Without one, the passphrase is a random 50-character value that Backblaze
+    holds and rotates.
+
+  That matches the captured escrow and the server-side decryption above
+  ([source](https://www.reddit.com/r/backblaze/comments/1b8vhdt/_/ktx40v3/),
+  [source](https://www.reddit.com/r/backblaze/comments/1b8vhdt/_/ktxowub/)).
 
 **glaze client (today):**
 
@@ -131,6 +158,19 @@ record layout:
     one single-part unit (`k0_n00000`) per HTTPS POST.
   - **Large files (`> 100 MB`):** split into **10 MB (`10,485,760`-byte)**
     plaintext chunks (`k5_nXXXXX`) staged in `bzcurrentlargefile/`.
+  - **The author's own figures differ (REPORTED).** In 2022 he described files
+    under **2.5 MB** batched up to 999 files or 2.5 MB per POST, then one file per
+    POST up to 100 MB, then 10 MB chunks. In 2023 he called anything over **30 MB**
+    a large file. The thresholds have probably moved between releases, so treat
+    every cutoff as version-specific
+    ([source](https://www.reddit.com/r/backblaze/comments/uwusam/_/i9z5af0/),
+    [source](https://www.reddit.com/r/backblaze/comments/10mjbcg/_/j655jry/)).
+  - **`bz_todo_YYYYMMDD_0.dat`** is the queue written during "Producing File
+    List": one file, dated today, one line per file to send, smallest first:
+    `1 + <fileId:16hex> <mtimeMs:16hex> <sizeBytes> <path>`. The GUI's
+    pending list shows only its first 1,000 lines (REPORTED,
+    [source](https://www.reddit.com/r/backblaze/comments/gqju21/_/frtyydz/),
+    [source](https://www.reddit.com/r/backblaze/comments/ljuxil/_/gnhd3k4/)).
   - **Queue order:** unfinished multi-chunk large files resume first, then the
     smallest file from each attached volume (so every drive records immediate
     activity), then remaining files in ascending size order (`size ASC`).
@@ -249,6 +289,13 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
   floods of these instructions, logged as
   `SelfHealBzDoneFiles … remove_from_all_bzdone` (REPORTED,
   [source](https://www.reddit.com/r/backblaze/comments/rq41jn/_/hq88k4x/)).
+- **Why self-heal exists.** The heaviest instruction is a "Self Healing Purge".
+  The client's `bz_done` lists a file the datacenter can't find, so the entry is
+  struck. The code dates from before vaults, when one failed server filesystem
+  could lose a file. The author says healing requests arrive slowly, over about
+  three months, then loop once more for anything that failed (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/qb78vd/_/hj2c18c/),
+  [source](https://www.reddit.com/r/backblaze/comments/qb78vd/_/hmxgrmz/)).
 - **Where dedup really happens.** On the client, against its own table of SHA-1s it
   has already sent. Dedup covers all drives of one backup, but never other backups
   or accounts (REPORTED,
@@ -315,6 +362,12 @@ encrypted chunks and decrypt them locally.
   (`JSESSIONID` + CSRF token + Cloudflare `cf_clearance` + 2FA-verified `bz_2fv`), **not**
   by the `bz_v5` token as a bearer — so it is reproducible only by driving the full web
   session, not from the client token. The desktop client never creates restores.
+- **Restore servers (REPORTED).** ZIP and USB restores are prepared on
+  "restore servers" with large SSDs. They predate B2, which is why ZIP restores
+  have their own download path. B2's Snapshots are the same thing stored in a
+  normal B2 bucket. ZIP downloads went from 20 to 100 threads in 8.0
+  ([source](https://www.reddit.com/r/backblaze/comments/jy1oqr/_/gd6fajv/),
+  [source](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzngrfo/)).
 - **ZIP restore (verified for an official-client upload):** *Create Restore* writes a server-side-decrypted
   ZIP to B2 and returns a signed URL
   `https://f{NNN}.backblazeb2.com/file/b2-zipRestoreStorage-{NNN}/{hguid}/{restoreId}/{name}.zip?Authorization=3_…_dnld`

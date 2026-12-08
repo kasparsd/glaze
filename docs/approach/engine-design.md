@@ -92,6 +92,17 @@ are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-re
   ([source](https://www.reddit.com/r/backblaze/comments/nqhccc/_/h0efl25/)).
   Glaze uses threads in one process.
 
+- **No idea of a rename.** Renaming a folder of 100,000 files looks like 100,000
+  new files. Each is read in full, then deduped at the last moment by SHA-1, so no
+  bandwidth is spent but every byte is read
+  ([source](https://www.reddit.com/r/backblaze/comments/o9imsw/_/h3oo9oo/)).
+  The watcher sees renames as events. Glaze can carry the index row across instead
+  of re-hashing, as long as the stat matches.
+- **One reading thread.** File contents are read in one main thread, and only
+  `bzfilelist` is deliberately throttled. If a full listing hasn't finished in a few
+  days, it removes its own throttle
+  ([source](https://www.reddit.com/r/backblaze/comments/w5reim/_/ihbd1le/)).
+
 **What to keep:**
 
 - **Files that change during upload.** Hash every 10 MB chunk before uploading,
@@ -117,6 +128,39 @@ are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-re
   process must recover. In the stock client, recovering after a kill costs more
   RAM and time than pausing does
   ([source](https://www.reddit.com/r/backblaze/comments/16iokyb/_/k0mzwy4/)).
+
+- **Portable by default.** The author kept settings in files rather than the
+  Windows registry, and avoided resource forks and other platform-only features, so
+  one code path runs everywhere. That is also why hard links get no special handling
+  ([source](https://www.reddit.com/r/backblaze/comments/nqhccc/_/h0ftc6f/)).
+- **A background service that runs without a signed-in user.** `bzserv` runs as
+  SYSTEM or root and reads config files the GUI writes. The author says backups run
+  best with nobody signed in, because no app is holding files open
+  ([source](https://www.reddit.com/r/backblaze/comments/p8srvj/_/h9t582g/),
+  [source](https://www.reddit.com/r/backblaze/comments/njkxdh/_/gz8dqnt/)).
+  That matches the daemon plus app split.
+- **Exclusions in two tiers.** The *mandatory* rules cover what the OS can rebuild.
+  The *editable* rules are defaults the user owns. Deleting either file restores it
+  from the client's built-in copy
+  ([source](https://www.reddit.com/r/backblaze/comments/1lyh3tf/_/n2uupfl/),
+  [source](https://www.reddit.com/r/backblaze/comments/qqafqs/_/hz6g1rs/)).
+  `excludes.rs` mirrors these rules. Keep the split visible, so a user can tell
+  "Glaze refuses" apart from "Glaze suggests".
+
+**Ideas the author had that Glaze can build:**
+
+- **Silent-corruption check.** Re-hash files the backup already holds and compare
+  with the stored SHA-1. A mismatch with an unchanged mtime means bit rot, or an
+  edit that kept the timestamp. Either way it is actionable: back up the new
+  content, or restore the old
+  ([source](https://www.reddit.com/r/backblaze/comments/1imvg0p/_/mc84m8y/)).
+  `bzclient verify --check-sha1` already does the comparison. Scheduling it and
+  telling the two cases apart is the missing part.
+- **Locked files without VSS.** Backblaze never used Volume Shadow Copy because
+  of its complexity, its performance cost, and the risk that Microsoft drops it.
+  The author preferred other ways to read locked files
+  ([source](https://www.reddit.com/r/backblaze/comments/ppjrpu/_/hd5y1ha/)).
+  APFS snapshots are the macOS equivalent, and the same question is open there.
 
 **Policies of the stock client that Glaze doesn't have to copy:**
 

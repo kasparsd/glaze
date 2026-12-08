@@ -138,7 +138,7 @@ backup pass gets fresh targets with a primary + fallback.
 | Endpoint | Purpose |
 |---|---|
 | `POST api000…/api/bz_comb_inventory` `{accountId,hguid}` | reconcile combs already stored (500 when `accountId` empty) |
-| `POST ca000…/api/host_testimony` (multipart) | host heartbeat / liveness attestation |
+| `POST ca000…/api/host_testimony` (multipart) | progress report: feeds the dashboard's "Latest File Uploaded" and support's view of RAM and OS version; the client also writes `bzreports/bzhost_testimony_x.xml` and `_i.txt` (REPORTED, [source](https://www.reddit.com/r/backblaze/comments/pvt1n9/_/hed49ca/)) |
 | `POST ca000…/api/filecheck` (multipart) | backup-state health check; the reply can tell the client to self-heal its `bz_done` state. Not upload dedup ([spec §5](spec.md#5-control-plane-summary)) |
 | `POST ca000…/api/upload_backup_state_extras` (multipart, `bzdata=bzdataz.zip`) | ships client state blob |
 | `POST ca000…/api/upload_bzcomb` | alternate comb-upload path (control cluster) |

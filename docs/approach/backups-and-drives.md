@@ -44,7 +44,10 @@ verified.
 - **CAPTURED.** `host_testimony` sends a `bzpostinfo` XML with host, volume and mountpoint
   stats, `backup_stage` and selected-file counts (capture-log §6). The dashboard's "Selected for
   Backup: 13 files / 749 KB" and "Remaining Files" match this. **INFERRED:** this attestation is
-  where the dashboard's per-host and per-drive figures come from. Its full schema isn't in our
+  where the dashboard's per-host and per-drive figures come from. The client's author
+  confirms it: the testimony is how the server learns progress ("Latest File Uploaded"), plus
+  RAM and OS version for support (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/pvt1n9/_/hed49ca/)). Its full schema isn't in our
   captures.
 - **CAPTURED.** Creating a restore names **one** drive: the web form carries
   `hexTopLevelDriveName` = hex of the volume name (`4d6163696e746f7368204844` = `Macintosh HD`;
@@ -61,7 +64,11 @@ verified.
   volume name and the marker can affect reassociation. The exact matching rules
   remain unverified. Community issue reports also describe volume detection
   failures with some virtual filesystems on Windows.
-
+- **REPORTED.** The author says `.bzvol` holds nothing but the drive's 24-hex ID (the `v000`
+  prefix plus 24 hex makes the 28 characters). Deleting it never helps. Cloning it
+  doesn't either: selecting the drive mints a fresh ID, and dedup finds files wherever they
+  are now ([source](https://www.reddit.com/r/backblaze/comments/waeuej/_/odp6iu1/),
+  [source](https://www.reddit.com/r/backblaze/comments/q3n535/_/hg49azr/)).
 - **COMMUNITY REPORT.** Customers reported outreach around 90 TB. The published
   terms grant discretion and specify no numeric threshold.
 
