@@ -5,14 +5,16 @@
   "description": "Monorepo: Backblaze personal-backup protocol (reverse-engineered), independent clients (Rust, Swift, TypeScript) and a datacenter emulator.",
   "workspaces": [
     "packages/protocol-ts",
-    "apps/emulator"
+    "apps/emulator",
+    "apps/mocks"
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
     "verify:protocol": "npm run bzmany2:verify -w @glaze/protocol-ts",
     "conformance": "node conformance/check-ts.ts",
     "emulator": "npm start -w @glaze/emulator",
-    "emulator:smoke": "npm run smoke -w @glaze/emulator"
+    "emulator:smoke": "npm run smoke -w @glaze/emulator",
+    "mocks": "npm run dev -w @glaze/mocks"
   },
   "engines": {
     "node": ">=24"
