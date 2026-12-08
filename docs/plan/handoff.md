@@ -57,6 +57,15 @@ protocol, typecheck and emulator tests, the loopback E2E, and 121 Swift tests.
   (build both, then run
   [backblaze-takeover-verification.md](../approach/backblaze-takeover-verification.md)
   with a real account).
+- **Restore stays in the one app** (decision in
+  [macos-app.md](../approach/macos-app.md#decision-one-app-for-backup-and-restore)). Next:
+  - **Restore from another computer:** a setup path that signs in, runs `recover`
+    and opens Restore Files without registering a computer, starting the daemon or asking for
+    Full Disk Access. The recovered backup stays read-only until `takeover`. Needs a
+    read-only recovered state in `bzclient`, the setup flow in the app, and the matching mock.
+  - **Prepared Backblaze restores:** list web-created restores (`restoreinfo`) in
+    Restore Files and download their signed `b2_url` ZIPs. Needs `bzclient` commands for
+    listing and downloading, the window section and the matching mock.
 - **Not yet verified on hardware:** a live menu bar capture, and runs on real
   macOS 13 to 26 and on Intel Macs (Rosetta smoke tests only).
 - **Owner-only:** Developer ID signing and notarization, an always-on glaze
