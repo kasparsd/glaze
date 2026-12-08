@@ -442,9 +442,9 @@ The modern restore path, and the one a thin client should use:
 
 1. **Prepare (web).** Signed-in `secure.backblaze.com` → select files → *Create Restore*. The
    server gathers the files, **decrypts them with the escrowed key**, and writes a standard ZIP
-   into a B2 bucket. (This step is behind interactive 2FA; it is a website action, not a
-   client-token API — ~20 candidate `/api/*restore*prepare*` names across `ca`/`api`/`secure`/`www`
-   all 404/405.) It yields a restore id and a signed download URL.
+   into a B2 bucket. This step is a web-session action behind interactive 2FA, not a client-token
+   API — now **captured and fully characterized in §8g** (`POST /user_restore.htm`, a Struts2 form
+   with a page-scoped CSRF token). It yields a restore id and a signed download URL.
 2. **Download (B2 native).** The prepared zip is a plain B2 object fetched over HTTPS:
 
    ```
@@ -494,19 +494,95 @@ Pulling an account's data down to a fresh machine purely over the API is almost 
 | discover prepared restores | `restoreinfo` → `<restore rid serverhost b2_url state …/>` | ✓ live, client token |
 | refresh download token | re-call `restoreinfo` (re-mints `b2_url` `3_…_dnld`) | ✓ live |
 | download + assemble | `GET b2_url` (zip object) **or** `restorezipdownloadex` byte ranges (bzftp) | ✓ zip live; bzftp framing known |
-| **create** the restore job | the *Create Restore* action | ✗ **web-session gated** |
+| **create** the restore job | `POST /user_restore.htm` (Struts2 form) on the tree host | ◑ **captured; web-session gated** (§8g) |
 
-The **only** step not reachable with the client token is *creating* the restore job. It is an
-authenticated account-session action (the web file-browser on `tree-*.secure.backblaze.com`, see
-`baseURL`), not a `ca`/`api` client endpoint (~20 `create/prepare` names probed → 404/405). It is
-still an HTTP API, so a client that completes sign-in can likely call it; pinning the exact
-endpoint needs one capture of the web *Create Restore* request (behind 2FA). Everything downstream
-of it is client-token API, verified live.
+The one step not reachable with the client token alone is *creating* the restore job — now
+**captured** (§8g). It is an authenticated web-session action on the tree host
+`tree-*.secure.backblaze.com` (the `baseURL`): `POST /user_restore.htm` with `restore=restore` and a
+page-scoped **Struts2 CSRF token**, authorized by the session (`JSESSIONID` + Struts token +
+Cloudflare `cf_clearance` + 2FA-verified `bz_2fv`), **not** by a bearer token. So it is HTTP-drivable
+only by replaying the full signed-in session (sign-in → 2FA → `GET` restore page to mint the token →
+`POST` the form) — not by presenting the `bz_v5` token. The desktop client never creates restores;
+it only downloads prepared ones. Everything downstream of create is client-token API, verified live.
 
 **Encryption on restore.** Each `<restore>` carries an `enc_pass_key` (e.g. `1D34-KCJX-1573`). On a
 default (no-passphrase) account the zip is decrypted server-side and downloads as cleartext (§8b);
 the `enc_pass_key` path is for accounts with a private encryption passphrase, where the zip stays
 encrypted and the key/passphrase unwraps it client-side (not exercised here).
+
+### 8g. Create Restore — the web step, now CAPTURED (the last gap)
+
+Captured live from the signed-in browser (the one step a headless client can't reach — Cloudflare
+`cf_clearance` is bound to the browser fingerprint + IP that solved the challenge, so a
+datacenter/automated browser is `403`'d at the edge; token/cookie **values redacted here**). Four
+requests, all on the per-cluster **tree host** `tree-phx1-0009.secure.backblaze.com` — the
+`baseURL`/`serverhost` that `restoreinfo` hands back (§8a):
+
+1. **Browse the backup tree** — `POST /api2/user_b1_build_file_tree` (XHR, JSON body), once per
+   expanded folder:
+
+   ```json
+   {"action":"files","folderId":"fd2","checkExpanded":true,"expanded":true,
+    "hguid":"<hguid>","clusterNum":"000","beginBackupTime":"begin","lastBackupTime":"now"}
+   ```
+
+   `folderId` (`fd2`, `fd12`, …) are server-assigned tree-node ids; the response is the backed-up
+   file/folder tree for the selected point-in-time window.
+
+2. **Check the restore name** — `POST /api/myrestore_download?bznetid=<n>` (XHR, form body):
+
+   ```
+   action=verify_file_name&rid=&fileName=<name-without-.zip>&type=Restore
+   ```
+
+   Same `myrestore_download` endpoint as the download long-poll (§8c), action-multiplexed; verifies
+   the output name is free before the job is created.
+
+3. **Create the restore** — `POST /user_restore.htm` (full-page navigation → HTML),
+   `application/x-www-form-urlencoded`. This is the *Create Restore* action:
+
+   | field | example | meaning |
+   |---|---|---|
+   | `struts.token.name` + `token` | `token` + `<32-char base36>` | **Struts2 CSRF token**, minted in the restore page's HTML and bound to `JSESSIONID`; must be posted back |
+   | `restore` | `restore` | the action selector |
+   | `restoreMethod` | `zip` | zip vs. downloader |
+   | `hguid` | `11d477…` | the backed-up host |
+   | `clusterNum` | `000` | cluster |
+   | `restoreFileName` | `<hostid>_<date>.zip` | output zip name (the one verified in step 2) |
+   | `hexTopLevelDriveName` | `4d6163696e746f7368204844` → `Macintosh HD` | hex(volume name) of the source machine |
+   | `beginBackupTime` / `lastBackupTime` / `endBackupTime` | `begin` / `now` / `2026-12-08 10:30` | point-in-time window to restore |
+   | `selectedTotal` | `2048` | total bytes selected |
+   | `loadingNumOfFiles` | `12` | file-count hint |
+   | `os` | `win32` | web-client platform constant — **not** the source OS (source is a Mac) |
+   | `snapshotFileName`/`selectedFilter`/`searchKeyword`/`invnum`/`startBackupTime` | empty | unused for this restore |
+
+   The response renders the restore page with the new job queued. From then on `restoreinfo`
+   returns the new `<restore rid … b2_url … state …/>` with a freshly minted `3_…_dnld` download
+   token (§8a/§8b) — the downstream path we already verified end-to-end.
+
+**Auth model — why it is web-session-gated, not a bearer call.** The create request sends **no
+`Authorization` header**; it rides on cookies, and three of them are *not* reproducible from the
+client token:
+
+- `JSESSIONID` — the Struts2 servlet session. The `token` CSRF value is only valid against the
+  session that rendered it, so creating a restore is a **two-step stateful flow**: `GET
+  /user_restore.htm` (mints `token` + `JSESSIONID`) → `POST` the form carrying that `token`.
+- `cf_clearance` — Cloudflare clearance, bound to the browser + IP that solved the challenge (this
+  is precisely what blocks a headless/datacenter client).
+- `bz_2fv` — the 2FA-verified cookie (`settings: seven_days` → 2FA remembered for 7 days); marks the
+  session as having cleared 2FA.
+
+The account cookie `bz_auth_token` **is** the same family as the desktop client's `bz_v5` session
+token (both `5_000-…`), but the server authorizes the create by **session** (`JSESSIONID` + Struts
+`token` + `cf_clearance` + `bz_2fv`), not by that token as a bearer. So a thin client **cannot**
+create a restore by presenting its `bz_v5` token alone — it must drive the full signed-in web
+session (sign-in → 2FA → `GET` restore page → `POST` the form). Consistent with Backblaze's design:
+**the desktop client never creates restores; it only downloads prepared ones.**
+
+This also resolves the earlier dead end: the real endpoint is the **legacy Struts action on the
+HTML page itself** (`POST /user_restore.htm` with `restore=restore` + a page-scoped CSRF token), not
+an `api2/`/`ca`/`api` JSON route — which is why ~20 `create`/`prepare` API-style name probes all
+returned 404/405.
 
 ### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
 
@@ -523,5 +599,7 @@ So provisioning (continuity) and restore (data retrieval) are distinct mechanism
 
 The read direction is solved for a thin independent client: `restoreinfo` (auth + list, client
 token) → signed B2 `b2_url` GET + unzip, verified live end-to-end with known plaintext, with the
-`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. The sole web-gated step is
-creating the restore job. Full backup *and* restore round-trips now hold against production.
+`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. The one web-gated step —
+creating the restore job — is now captured and characterized (§8g: `POST /user_restore.htm`, Struts2
+session + CSRF, 2FA-gated), so the whole restore lifecycle is documented end to end. Full backup
+*and* restore round-trips hold against production.

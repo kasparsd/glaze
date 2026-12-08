@@ -106,7 +106,15 @@ server-side with the escrowed key.
   state b2_url enc_pass_key …/>` with a **freshly re-minted** signed `b2_url` — so a
   client discovers and downloads restores on the client token alone (verified live).
   The backed-up-file manifest comes from `bz_comb_inventory` + the `.bzcf` catalog.
-- **Zip restore (verified):** a web *Create Restore* writes a server-side-decrypted
+- **Create Restore (web-session only):** `POST /user_restore.htm` on the tree host
+  (`baseURL`/`tree-*.secure.backblaze.com`) — a Struts2 form (`restore=restore`,
+  `restoreMethod=zip`, `hguid`, `restoreFileName`, `hexTopLevelDriveName`, the
+  `begin`/`last`/`endBackupTime` window) carrying a page-scoped **Struts2 CSRF token**
+  minted by a prior `GET` of the restore page. Authorized by the signed-in session
+  (`JSESSIONID` + CSRF token + Cloudflare `cf_clearance` + 2FA-verified `bz_2fv`), **not**
+  by the `bz_v5` token as a bearer — so it is reproducible only by driving the full web
+  session, not from the client token. The desktop client never creates restores.
+- **Zip restore (verified):** that *Create Restore* writes a server-side-decrypted
   ZIP to B2 and returns a signed URL
   `https://f{NNN}.backblazeb2.com/file/b2-zipRestoreStorage-{NNN}/{hguid}/{restoreId}/{name}.zip?Authorization=3_…_dnld`
   (a `3_`-prefix B2 **download** capability token). Download = HTTPS GET + unzip.

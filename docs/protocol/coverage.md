@@ -7,13 +7,15 @@ scoreboard; the rules are in [spec.md](spec.md), the evidence in
 
 **Verdict:** both directions — **backup (write)** and **restore (read)** — are reversed and
 proven end-to-end against production with known plaintext. A fully independent client can back up
-with its own keys and restore to a local machine over the API. **One** step remains web-gated:
-*creating* a restore job (the exact endpoint is unconfirmed; everything before and after it is
-client-token API, verified).
+with its own keys and restore to a local machine over the API. The one step that is **not** a
+client-token API — *creating* a restore job — is now **captured**: it is a web-session Struts2 form
+(`POST /user_restore.htm`), authorized by the signed-in session + a page-scoped CSRF token + 2FA, so
+it is reproducible only by driving the full web session, not by presenting the client token.
+Everything before and after it is client-token API, verified live.
 
 Legend: **LIVE** = driven against production this project · **CAPTURED** = observed on the real
-client's wire · **RE** = reconstructed from static analysis / public RE, not yet live-driven ·
-**GAP** = not yet reachable with the client token.
+client's/web wire · **RE** = reconstructed from static analysis / public RE, not yet live-driven ·
+**WEB** = reachable only via the signed-in web session (not the client token).
 
 ## Formats (byte-exact codecs)
 
@@ -59,7 +61,7 @@ client's wire · **RE** = reconstructed from static analysis / public RE, not ye
 | Server-side decryption on default (no-passphrase) accounts | **LIVE** (encrypted upload restored as cleartext) |
 | `myrestore_download` (readiness long-poll) | **LIVE** (exists; `"timeout"` without a job) |
 | `restorezipdownloadex` (byte-ranged `bzftp` on per-restore `restore-*` host) | **RE** topology; framing decoder shipped |
-| **Create Restore** (mint the `rid`/job) | **GAP** — web account-session action (`tree-*.secure.backblaze.com`), not on `ca`/`api` |
+| **Create Restore** (mint the `rid`/job) | **CAPTURED / WEB** — `POST /user_restore.htm` Struts2 form on `tree-*.secure.backblaze.com`; session + CSRF + 2FA, not a bearer-token call (capture-log §8g) |
 | `cluster_restore` | **RE** |
 
 ## New-computer provisioning (distinct from restore)
@@ -76,12 +78,21 @@ client's wire · **RE** = reconstructed from static analysis / public RE, not ye
 | Backblaze's **own** per-file key | **Not recovered** — not on disk, not in any payload/catalog (OAEP scans negative). Unnecessary for an independent client; needed only to read BB's own ciphertext offline. |
 | `enc_pass_key` (per-restore) | Documented; drives client-side unwrap on **passphrase** accounts. Not exercised (test account has no passphrase). |
 
-## The remaining gap, concretely
+## Create Restore — captured, and why it's web-only
 
-Creating a restore job is the only step not reproduced from code. It is an authenticated
-account-session call behind the website file-browser (`baseURL`/`tree-*.secure.backblaze.com`),
-not a `ca`/`api` client endpoint (~20 `create`/`prepare` names probed → 404/405). It is still an
-HTTP API, so a client that completes sign-in can likely call it; confirming the exact endpoint
-needs **one** capture of the web *Create Restore* request (behind 2FA). Once captured, the entire
-restore loop — create → `restoreinfo` list → `b2_url`/`restorezipdownloadex` download — is
-reproducible headlessly on the account token.
+Creating a restore job is the one step not driven from the client token — now **captured** from the
+signed-in browser (capture-log §8g). It is **`POST /user_restore.htm`** on the tree host
+(`baseURL`/`tree-*.secure.backblaze.com`): a legacy **Struts2 form** carrying `restore=restore`, the
+restore window (`beginBackupTime`/`lastBackupTime`/`endBackupTime`), the output `restoreFileName`,
+`hexTopLevelDriveName`, and a page-scoped **Struts2 CSRF token** minted by a prior `GET` of the
+restore page. This is why the earlier ~20 `create`/`prepare` API-name probes all 404/405'd — it is
+not a `ca`/`api` JSON route but the HTML page's own form action.
+
+Authorization is by **session**, not bearer token: `JSESSIONID` (ties the CSRF token), Cloudflare
+`cf_clearance` (browser+IP bound), and the 2FA-verified `bz_2fv` cookie. The account cookie
+`bz_auth_token` is the same `5_000-…` family as the client's `bz_v5` token, but the server does not
+accept it as a bearer for create. So the create loop is reproducible **only by driving the full
+signed-in web session** (sign-in → 2FA → `GET` restore page → `POST` form), consistent with the
+product design: the desktop client never creates restores, it only downloads prepared ones. Once a
+job exists, the rest of the loop — `restoreinfo` list → `b2_url`/`restorezipdownloadex` download — is
+client-token API, verified live.
