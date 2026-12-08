@@ -494,7 +494,9 @@ Pulling an account's data down to a fresh machine purely over the API is almost 
 | discover prepared restores | `restoreinfo` → `<restore rid serverhost b2_url state …/>` | ✓ live, client token |
 | refresh download token | re-call `restoreinfo` (re-mints `b2_url` `3_…_dnld`) | ✓ live |
 | download + assemble | `GET b2_url` (zip object) **or** `restorezipdownloadex` byte ranges (bzftp) | ✓ zip live; bzftp framing known |
-| **create** the restore job | `POST /user_restore.htm` (Struts2 form) on the tree host | ◑ **captured; web-session gated** (§8g) |
+| **create** the restore job (web) | `POST /user_restore.htm` (Struts2 form) on the tree host | ◑ **captured; web-session gated** (§8g) |
+| **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ◑ **RE (restore-app 10.0.4.1082); session-gated, not Cloudflare-gated** (§8h) |
+| download (app transport) | `api/download_b1_files_from_vault` → local hunk reassembly | **RE** (§8h) |
 
 The one step not reachable with the client token alone is *creating* the restore job — now
 **captured** (§8g). It is an authenticated web-session action on the tree host
@@ -584,6 +586,76 @@ HTML page itself** (`POST /user_restore.htm` with `restore=restore` + a page-sco
 an `api2/`/`ca`/`api` JSON route — which is why ~20 `create`/`prepare` API-style name probes all
 returned 404/405.
 
+### 8h. The standalone Restore app — a third transport: direct vault chunk download
+
+Source: the official **macOS Standalone Restore app `10.0.4.1082`** (Oct 2026,
+`f000.backblazeb2.com/file/b2-computer-backup-public/macos/standalone-restore/backblaze_restore.dmg`
+· dmg sha256 `4a2a15d8…`). A Swift/TCA UI over a C++ "RestAPI shim" (mostly shared Windows code).
+Reversed from its Mach-O symbols, embedded Jenkins source paths
+(`bzdesk/bzlibs/restapipp/src/api/b1/…`), and its local SQLite schema — **static RE, labelled per
+line below**; the live probing that bounds it is in the next block.
+
+This app does **not** use the web *Create Restore* (§8g) or the Zip path (§8b). It is a full client
+that logs in itself and streams your files back as **chunks** ("hunks" in BB's code) straight from
+the vault:
+
+1. **Session:** `ApiB2CreateSession` → `ApiB2PresentCredentials` (password + 2FA once) →
+   `ApiB2AuthorizeAccount`. Same primitives as the backup client — it calls
+   `GetFourCharBzSanityCheck` (= our `bzsanity`), `GetMyClusterNum`, `hguid`,
+   `GetBackendSessionAuthTokenForAccountId`.
+2. **Pick machine:** `api2/list_b1_computers` (`ApiListB1Computers`).
+3. **Create the restore:** `api2/user_b1_build_file_tree` with
+   `SetRequestJson_AssignRestoreIdAndCreateCandidateList` →
+   `ResponseApiUserB1BuildFileTree_AssignRestoreIdCreateCandidateList`. This **assigns a `restoreId`
+   and builds a server-side candidate list** of the chunks to restore, over a `beginDate`/`endDate`
+   window (`createCandidateList:beginDate:endDate:`) — i.e. the *create* step happens here, via the
+   API, not the web form.
+4. **Wait:** `user_b1_candidate_list_status` (`SetRequestJson_CandidateListStatus`) — poll until the
+   server has gathered/decrypted the candidate list.
+5. **Download from vault:** `api/download_b1_files_from_vault` (`ApiDownloadB1FilesFromVault`) —
+   pull the selected file **chunks** directly, batched by `MaxTotalSizePerDownloadRequest` /
+   `MaxFileChunksCountPerDownload`, returning `DownloadB1FilesFromVaultReturnedFileChunkInfo`;
+   `SetFileIdForEveryDownloadedFileChunk`.
+6. **Reassemble locally:** a per-restore `restore.sql` + `candidate_list.txt`. The DB mirrors the
+   backup chunk model:
+
+   ```sql
+   CREATE TABLE FileChunks (FileID INTEGER, ChunkID INTEGER, SeqNum INTEGER,
+                            FileOffset INTEGER, FileChunkState TEXT);
+   -- chunks start 'NeedsDownload'; RestoreOneDownloadedHunk writes each back by SeqNum/FileOffset
+   ```
+
+   `RestoreAllDownloadedHunks` / `BlockUntilAllDownloadingHunksAreDownloaded` reassemble files from
+   their hunks. Then `api2/upload_restore_stats`.
+
+So there are **three** restore transports, all ending in "your files back": web **Zip** (§8b,
+server-built ZIP → signed B2 URL), **bzftp** byte-ranged downloader (§8c), and this app's **direct
+vault chunk** download. On a default account all three get cleartext (server-side decryption, §8b).
+
+**Live probing — what is and isn't reachable with the client token (this session, datacenter IP):**
+
+- **The Cloudflare wall fronts only the HTML pages, not the `api2/` API.** `POST`ing the client
+  `bz_v5` token to `tree-phx1-0009.secure.backblaze.com/api2/user_b1_build_file_tree` returns an
+  **app-level JSON** `{"message":"timeout","status":false}` (HTTP 401) — **no challenge, no HTML, no
+  403** — from the same datacenter IP that Cloudflare `403`s on `user_signin.htm`/`user_restore.htm`.
+  So the earlier "web-gated ⇒ needs a browser past Cloudflare" was imprecise: the create path is an
+  `api2/` JSON API, edge-reachable headless.
+- `ca000.backblaze.com/api2/list_b1_computers` **exists** and is client-token-reachable (HTTP 401
+  `empty_input` — handler hit, body shape not yet matched; not a 404, not Cloudflare).
+- **But the tree/list ops are session-gated, not bearer-gated.** Every auth presentation of the bare
+  `bz_v5` token (as `Authorization` header, as a `bz_auth_token` cookie — same `5_000-…` family the
+  web session uses — and as assorted body fields, with the exact raw-JSON-as-form-body `api2`
+  convention) returns the identical `401 "timeout"`. The web `build_file_tree` succeeded only with a
+  full signed-in **session** (`JSESSIONID` + `bz_strict_token` + `bz_2fv`). So driving the app
+  transport headless needs the app's own session handshake
+  (`b2_create_session`/`b2_present_credentials`, 2FA once) to mint that session — **not** achieved
+  from the stored client token alone. This is the precise next step to turn §8h from RE into LIVE.
+
+**Net correction.** Creating a restore is **session-gated, and the session has two front doors**:
+the HTML web flow (§8g, Cloudflare + Struts CSRF + 2FA) *and* the native app's `api2` flow (no
+Cloudflare; `b2_present_credentials` session + 2FA). The *backup* client still never creates
+restores; the dedicated *Restore* client does, over the API.
+
 ### 8e. "Inherit backup state" ≠ restore (new-computer provisioning)
 
 Setting up a **new/replacement** computer offers to *inherit* an existing host's backup — the
@@ -599,7 +671,11 @@ So provisioning (continuity) and restore (data retrieval) are distinct mechanism
 
 The read direction is solved for a thin independent client: `restoreinfo` (auth + list, client
 token) → signed B2 `b2_url` GET + unzip, verified live end-to-end with known plaintext, with the
-`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. The one web-gated step —
-creating the restore job — is now captured and characterized (§8g: `POST /user_restore.htm`, Struts2
-session + CSRF, 2FA-gated), so the whole restore lifecycle is documented end to end. Full backup
-*and* restore round-trips hold against production.
+`restorezipdownloadex`/bzftp byte-ranged transport as the alternative. Creating the restore has two
+documented front doors: the **web** Struts flow (§8g, `POST /user_restore.htm`, Cloudflare + CSRF +
+2FA — captured) and the **native Restore app's** `api2` flow (§8h, `user_b1_build_file_tree`
+AssignRestoreId + direct `download_b1_files_from_vault` — RE from the 10.0.4.1082 binary). Live
+probing shows the `api2` path is **not** Cloudflare-gated (reachable headless from a datacenter IP)
+but is **session-gated**: it needs the app's `b2_present_credentials` session, not the bare `bz_v5`
+token. So the whole restore lifecycle is documented end to end; the one piece still to drive live is
+the app's session handshake to reach a `200` on the `api2` create/download ops.

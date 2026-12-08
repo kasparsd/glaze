@@ -122,6 +122,13 @@ server-side with the escrowed key.
   `{hguid, rid, request_firstbyteindex, request_numbytes}`, framed with a 24-byte
   prelude `bzftp001t_aaaaaabzftp002` and a 56-byte postlude
   `bzftpsha<40-hex-sha1>bzftpend`. Decoder: `packages/protocol-ts/src/bzftp.ts`.
+- **Native Restore app (direct vault chunks):** the standalone macOS Restore app
+  (`10.0.4.1082`) creates the restore over `api2` — `list_b1_computers` →
+  `user_b1_build_file_tree`(AssignRestoreId+CreateCandidateList) → `candidate_list_status`
+  → `download_b1_files_from_vault` — streaming file **chunks** reassembled locally from a
+  `FileChunks(FileID, ChunkID, SeqNum, FileOffset, state)` table. Session-gated
+  (`b2_present_credentials`, 2FA), but **not** Cloudflare-gated. RE from the app binary;
+  see [capture-log.md](capture-log.md) §8h.
 
 Full detail in [capture-log.md](capture-log.md) §8.
 
