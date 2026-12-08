@@ -1,22 +1,49 @@
-# Two-tier Backblaze backend emulator, mirroring the real split:
-#   ca-cluster  → designated-authority control plane (caNNN.backblaze.com)
-#   b2-api      → B2 storage / vault + restore        (apiNNN.backblazeb2.com)
-# Same image, different BZ_TIER. Clients point their two base URLs here.
+# Self-host a glaze server: `docker compose up -d`, then on each machine
+#   bzclient signin --server http://<this-host>:8080 --email you@example.com
+#
+# Default sign-in mode is `owner` (one account: you). Without BZ_OWNER_PASSWORD the server
+# generates a password on first start and prints it ONCE: `docker compose logs glaze`.
+# Modes and settings: docs/approach/self-hosting-auth.md. Put TLS in front of it (Caddy,
+# Traefik, nginx) before exposing it beyond your LAN, and set BZ_PUBLIC_URL to the https URL.
 # The image builds from the repo root (npm workspaces): see apps/emulator/Dockerfile.
 
 services:
+  glaze:
+    build:
+      context: .
+      dockerfile: apps/emulator/Dockerfile
+    image: glaze-server:latest
+    environment:
+      BZ_TIER: all
+      PORT: "8080"
+      BZ_DATA_DIR: /data
+      BZ_AUTH_MODE: ${BZ_AUTH_MODE:-owner}
+      BZ_OWNER_EMAIL: ${BZ_OWNER_EMAIL:-}
+      BZ_OWNER_PASSWORD: ${BZ_OWNER_PASSWORD:-}
+      BZ_OWNER_TOTP_SECRET: ${BZ_OWNER_TOTP_SECRET:-}
+      BZ_PUBLIC_URL: ${BZ_PUBLIC_URL:-}
+      LOG_FORMAT: tiny
+    ports:
+      - "8080:8080"
+    volumes:
+      - glaze-data:/data   # accounts, hosts and every uploaded chunk: back this up too
+    restart: unless-stopped
+
+  # Legacy two-tier split (stand-in format; the live client flow needs the `glaze` service).
+  # `docker compose --profile legacy-tiers up ca-cluster b2-api`
   ca-cluster:
     build:
       context: .
       dockerfile: apps/emulator/Dockerfile
-    image: backblaze-emulator:latest
+    image: glaze-server:latest
+    profiles: ["legacy-tiers"]
     environment:
       BZ_TIER: ca
       PORT: "8080"
       BZ_DATA_DIR: /data
       LOG_FORMAT: tiny
     ports:
-      - "8081:8080"      # http://localhost:8081  == caNNN.backblaze.com
+      - "8081:8080"
     volumes:
       - ca-data:/data
     restart: unless-stopped
@@ -25,16 +52,16 @@ services:
     build:
       context: .
       dockerfile: apps/emulator/Dockerfile
-    image: backblaze-emulator:latest
+    image: glaze-server:latest
+    profiles: ["legacy-tiers"]
     environment:
       BZ_TIER: b2
       PORT: "8080"
       BZ_DATA_DIR: /data
       LOG_FORMAT: tiny
-      # B2 validates auth tokens against the CA identity authority (service DNS).
       BZ_CA_INTROSPECT_URL: http://ca-cluster:8080
     ports:
-      - "8082:8080"      # http://localhost:8082  == apiNNN.backblazeb2.com
+      - "8082:8080"
     volumes:
       - b2-data:/data
     restart: unless-stopped
@@ -42,24 +69,7 @@ services:
       ca-cluster:
         condition: service_healthy
 
-  # Optional convenience: one process serving every endpoint (BZ_TIER=all).
-  # `docker compose --profile dev up all-in-one`
-  all-in-one:
-    build:
-      context: .
-      dockerfile: apps/emulator/Dockerfile
-    image: backblaze-emulator:latest
-    profiles: ["dev"]
-    environment:
-      BZ_TIER: all
-      PORT: "8080"
-    ports:
-      - "8080:8080"
-    volumes:
-      - all-data:/data
-    restart: unless-stopped
-
 volumes:
+  glaze-data:
   ca-data:
   b2-data:
-  all-data:
