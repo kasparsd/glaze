@@ -145,7 +145,18 @@ These are cheap now and expensive later.
 | Linux | Main window with an Overview; a dbusmenu indicator instead of a popover; the GNOME no-tray path (portal consent, `SetStatus` line, actionable notifications); sandbox and permission story. |
 | iOS | No promise of timely alerts without push; freshness timestamps; confirmation sheet for phone backup; restore that matches the protocol; sign-in with AutoFill. |
 
-## Decisions for the product owner
+## Decisions (made 2026-12-08)
+
+1. **App window with an Overview: yes**, on all desktops. Restore and Activity live there.
+   Settings keeps the five panes of options people rarely change.
+2. **Push service: not now.** iOS says honestly that it checks a few times a day and shows how
+   fresh its data is. Timely "computer went quiet" alerts are a separate backend project.
+3. **Linux packaging: native first.** rpm/deb plus a systemd user service, with
+   `CPUWeight`/`Nice`/idle IO enforcing the CPU promise. Flatpak follows, with the
+   `~/.var/app` and removable-drive caveats documented.
+4. **App Store:** check guideline 5.2.2 before any native iOS work. It doesn't block the mocks.
+
+## Questions that were put to the product owner
 
 1. **App window with an Overview.** Add it on all desktops, and move Restore and Activity
    there? Recommended. It keeps the menu bar + Settings shape, but the window people launch
