@@ -1,11 +1,14 @@
 # Two-tier Backblaze backend emulator, mirroring the real split:
 #   ca-cluster  → designated-authority control plane (caNNN.backblaze.com)
 #   b2-api      → B2 storage / vault + restore        (apiNNN.backblazeb2.com)
-# Same image, different BZ_TIER. The Swift client points its two base URLs here.
+# Same image, different BZ_TIER. Clients point their two base URLs here.
+# The image builds from the repo root (npm workspaces): see apps/emulator/Dockerfile.
 
 services:
   ca-cluster:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: apps/emulator/Dockerfile
     image: backblaze-emulator:latest
     environment:
       BZ_TIER: ca
@@ -19,7 +22,9 @@ services:
     restart: unless-stopped
 
   b2-api:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: apps/emulator/Dockerfile
     image: backblaze-emulator:latest
     environment:
       BZ_TIER: b2
@@ -40,7 +45,9 @@ services:
   # Optional convenience: one process serving every endpoint (BZ_TIER=all).
   # `docker compose --profile dev up all-in-one`
   all-in-one:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: apps/emulator/Dockerfile
     image: backblaze-emulator:latest
     profiles: ["dev"]
     environment:

@@ -1,21 +1,29 @@
-# dependencies
+# --- toolchain outputs ---
 node_modules/
-# emulator runtime state / stored vault blobs
-backend/data/
-# secrets / keys / local env (none should ever be committed)
+/target/
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# --- runtime state ---
+apps/emulator/data/
+
+# --- secrets / keys / local env (none should ever be committed) ---
 *.pem
 *.key
 *.p12
+*.der
 .env
 .env.*
-# proprietary Backblaze binaries & installers (never commit)
+
+# --- proprietary Backblaze binaries, installers and captures (never commit) ---
 *.arm64
 *.dmg
 *.exe
-# capture artifacts
 *.mitm
 mitm*.log
-# OS cruft
+
+# --- OS cruft ---
 .DS_Store
-# Swift build
-client-swift/.build/
+Thumbs.db

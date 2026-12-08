@@ -1,0 +1,8 @@
+# Docker builds use the repo root as context (npm workspaces); keep it small.
+**/node_modules
+target
+**/.build
+.git
+apps/emulator/data
+docs
+conformance
