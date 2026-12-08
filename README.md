@@ -11,6 +11,34 @@ Personal Backup protocol, reverse-engineered from the official client
 > Not affiliated with or endorsed by Backblaze. For interoperability and
 > research. See [`docs/`](docs/) for the protocol spec and how it was recovered.
 
+## What it looks like
+
+Design mocks of the Glaze client: the menu bar or tray menu, the app window and Settings on one desktop per platform.
+Only the macOS menu bar extra, setup and Restore Files windows are built; the macOS Settings window is Future and the
+Windows and Linux apps are not built yet. Every surface, state and setup step is in [docs/mocks.md](docs/mocks.md); the
+interactive mocks are in [`apps/mocks`](apps/mocks/README.md).
+
+**macOS**: menu bar extra, Restore Files window, Settings window (Future)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mocks/showcase/macos-dark.png">
+  <img src="docs/mocks/showcase/macos-light.png" alt="Glaze on macOS: the menu bar extra open, the Restore Files window and the Settings window">
+</picture>
+
+**Windows** (not built yet): tray flyout and Settings window
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mocks/showcase/windows-dark.png">
+  <img src="docs/mocks/showcase/windows-light.png" alt="Glaze on Windows: the tray flyout open above the taskbar and the Settings window">
+</picture>
+
+**Linux / GNOME** (not built yet): top bar indicator and Preferences window
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mocks/showcase/linux-dark.png">
+  <img src="docs/mocks/showcase/linux-light.png" alt="Glaze on Linux: the top bar indicator menu open and the libadwaita Preferences window">
+</picture>
+
 ## Layout
 
 ```

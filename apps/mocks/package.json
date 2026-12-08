@@ -9,11 +9,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "typecheck": "npm run check -- --fail-on-warnings"
+    "typecheck": "npm run check -- --fail-on-warnings",
+    "screenshots": "node scripts/capture-docs.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
+    "playwright-core": "^1.65.2",
+    "sharp": "^0.35.6",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.0",

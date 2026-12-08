@@ -1,0 +1,129 @@
+// Captures every mock into docs/mocks/ for docs/mocks.md and the root README.
+// Builds the gallery into a temp folder and serves it to headless Chromium through request routing.
+//
+//   npm run screenshots
+//
+// Needs Playwright's Chromium: `npx playwright-core install chromium` once.
+import { chromium } from 'playwright-core';
+import { build } from 'vite';
+import sharp from 'sharp';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.resolve(root, '../../docs/mocks');
+const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-mocks-'));
+await build({ root, base: './', logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } });
+fs.rmSync(out, { recursive: true, force: true });
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 2000, height: 1200 }, deviceScaleFactor: 1 });
+await ctx.route('http://mocks.local/**', (r) => {
+  const u = new URL(r.request().url());
+  const f = path.join(dist, u.pathname === '/' ? 'index.html' : u.pathname);
+  r.fulfill({ body: fs.readFileSync(f), contentType: types[path.extname(f)] ?? 'application/octet-stream' });
+});
+const page = await ctx.newPage();
+page.on('pageerror', (e) => console.log('pageerror', e.message));
+const made = [];
+async function open(hash) {
+  await page.goto('about:blank');
+  await page.goto(`http://mocks.local/#/${hash}`);
+  await page.waitForTimeout(500);
+}
+async function save(file, target, clip) {
+  const f = path.join(out, file);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const raw = clip ? await page.screenshot({ clip }) : await target.screenshot();
+  // Palette PNG through libimagequant (what pngquant uses): about a quarter of the size, flat UI colours stay exact.
+  await sharp(raw).png({ palette: true, quality: 90, effort: 10, compressionLevel: 9 }).toFile(f);
+  made.push(file);
+}
+const q = (scenario, dark, step) => `?scenario=${scenario}${dark ? '&theme=dark' : ''}${step ? `&step=${step}` : ''}`;
+const stage = () => page.locator('.focus-stage .inner').first();
+const pad = 24;
+
+/** Menu bar / tray crop: the open menu plus the bar it hangs from. */
+async function trayShot(platform, scenario, dark, file) {
+  await open(`${platform}/menubar${q(scenario, dark)}`);
+  const frame = await stage().boundingBox();
+  const pop = await page.locator(`.focus-stage ${platform === 'windows' ? '.flyout' : '.popover'}`).first().boundingBox();
+  const x = Math.max(frame.x, pop.x - pad * 3);
+  const right = frame.x + frame.width;
+  const clip = platform === 'windows'
+    ? { x, y: pop.y - pad, width: right - x, height: frame.y + frame.height - (pop.y - pad) }
+    : { x, y: frame.y, width: right - x, height: pop.y + pop.height + pad - frame.y };
+  await save(file, null, clip);
+}
+/** A window, cropped to the window with a margin of desktop around it. */
+async function windowShot(hash, file, before) {
+  await open(hash);
+  if (before) await before();
+  await page.waitForTimeout(200);
+  const frame = await stage().boundingBox();
+  const w = await page.locator('.focus-stage .win').first().boundingBox();
+  const x = Math.max(frame.x, w.x - pad), y = Math.max(frame.y, w.y - pad);
+  await save(file, null, { x, y, width: Math.min(frame.x + frame.width, w.x + w.width + pad) - x, height: Math.min(frame.y + frame.height, w.y + w.height + pad) - y });
+}
+const clickPane = (label) => () => page.locator('.focus-stage .win button', { hasText: label }).first().click();
+
+const scenarios = ['backed-up', 'backing-up', 'first-backup', 'paused', 'needs-attention', 'full-disk-access', 'daemon-stopped',
+  'not-set-up', 'finish-setup', 'moved', 'drive-absent', 'backblaze', 'mixed', 'seeding', 'offline'];
+const panes = [['general', 'General'], ['account', 'Account'], ['folders', 'Folders & Drives'], ['exclusions', 'Exclusions'],
+  ['performance', 'Performance'], ['activity', 'Activity'], ['restore', 'Restore']];
+const steps = ['destination', 'email', 'password', 'password-error', 'code', 'recovery-key', 'folders', 'finishing', 'done',
+  'done-backblaze', 'finish-folders', 'edit-folders', 'new-key-intro', 'new-key', 'new-key-warning'];
+
+// Showcase: one desktop per platform.
+for (const dark of [false, true]) {
+  await open(`showcase${q('backed-up', dark)}`);
+  for (const p of ['macos', 'windows', 'linux']) {
+    const el = page.locator(`.show[data-platform=${p}] .inner`).first();
+    const b = await el.boundingBox();
+    if (Math.round(b.width) !== 1600) console.log('showcase scaled', p, b.width);
+    await save(`showcase/${p}-${dark ? 'dark' : 'light'}.png`, el);
+  }
+}
+// Overview: the gallery's all-platforms matrix.
+for (const dark of [false, true]) {
+  await open(`matrix${q('backed-up', dark)}`);
+  await page.addStyleTag({ content: '.bar { position: static !important; }' });
+  await page.setViewportSize({ width: 1800, height: 1200 });
+  await page.waitForTimeout(400);
+  await save(`overview/all-platforms-${dark ? 'dark' : 'light'}.png`, page.locator('.matrix'));
+  await page.setViewportSize({ width: 2000, height: 1200 });
+}
+// macOS
+for (const s of scenarios) await trayShot('macos', s, false, `macos/menubar/${s}.png`);
+await trayShot('macos', 'backed-up', true, 'macos/menubar/backed-up-dark.png');
+for (const st of steps) await windowShot(`macos/setup${q('not-set-up', false, st)}`, `macos/setup/${st}.png`);
+await windowShot(`macos/setup${q('not-set-up', true, 'destination')}`, 'macos/setup/destination-dark.png');
+await windowShot(`macos/restore${q('backed-up', false)}`, 'macos/restore/browser.png');
+await windowShot(`macos/restore${q('backed-up', true)}`, 'macos/restore/browser-dark.png');
+await windowShot(`macos/restore${q('drive-absent', false)}`, 'macos/restore/folder-list.png');
+for (const [id, label] of panes) await windowShot(`macos/settings${q('backed-up', false)}`, `macos/settings/${id}.png`, clickPane(label));
+await windowShot(`macos/settings${q('backed-up', true)}`, 'macos/settings/general-dark.png');
+// Windows and Linux
+for (const p of ['windows', 'linux']) {
+  for (const s of ['backed-up', 'backing-up', 'needs-attention', 'not-set-up', 'backblaze']) await trayShot(p, s, false, `${p}/tray/${s}.png`);
+  await trayShot(p, 'backed-up', true, `${p}/tray/backed-up-dark.png`);
+  for (const [id, label] of panes) await windowShot(`${p}/settings${q('backed-up', false)}`, `${p}/settings/${id}.png`, clickPane(label));
+  await windowShot(`${p}/settings${q('backed-up', true)}`, `${p}/settings/general-dark.png`);
+  await windowShot(`${p}/settings${q('not-set-up', false)}`, `${p}/settings/account-not-set-up.png`);
+}
+// iOS
+for (const dark of [false, true]) { await open(`ios/menubar${q('backed-up', dark)}`); await save(`ios/widget${dark ? '-dark' : ''}.png`, stage()); }
+for (const [id, label] of [['computers', 'Computers'], ['files', 'Files'], ['settings', 'Settings']]) {
+  await open(`ios/settings${q('backed-up', false)}`);
+  await page.locator('.focus-stage .tabbar button', { hasText: label }).first().click();
+  await page.waitForTimeout(200);
+  await save(`ios/app-${id}.png`, stage());
+}
+await open(`ios/settings${q('backed-up', true)}`); await save('ios/app-computers-dark.png', stage());
+await open(`ios/settings${q('not-set-up', false)}`); await save('ios/sign-in.png', stage());
+
+await browser.close();
+fs.rmSync(dist, { recursive: true, force: true });
+console.log(`${made.length} images in ${path.relative(process.cwd(), out)}`);

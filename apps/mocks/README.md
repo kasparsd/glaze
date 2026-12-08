@@ -35,10 +35,15 @@ npm install
 npm run dev        # http://localhost:5173
 npm run check      # svelte-check (types + a11y)
 npm run build      # static build in dist/
+npm run screenshots  # regenerate docs/mocks/*.png (needs `npx playwright-core install chromium` once)
 ```
 
+[`docs/mocks.md`](../../docs/mocks.md) embeds every screenshot. Run `npm run screenshots` after changing a mock and commit the
+images with the change.
+
 The gallery shows every app surface on every platform side by side ("All platforms").
-Click a cell to open it full size with design notes. Every mock is clickable and
+Click a cell to open it full size with design notes. **Showcase** puts the main surfaces of each desktop platform on one
+desktop (menu bar or tray menu open, the app window and Settings); the root README uses it. Every mock is clickable and
 shares one simulated engine and one status report, so pressing **Back Up Now** on the Mac also moves the
 Windows tray and the iPhone widget. Two menus switch the state: **Scenario** (the eight states the app derives, plus
 the Future ones) and **Setup step** (every screen of the setup flow). The URL holds the view, scenario, setup
@@ -101,6 +106,7 @@ src/
     screens/    product screens, written once: StatusMenu, SetupFlow, settings panes (Future), iOS screens
     shells/     platform chrome: desktops, menu bar / taskbar / top bar, windows, phone
     platforms/  Mock.svelte: platform × surface → shell + screens
+                Showcase.svelte: one desktop per platform with its menu, app window and Settings together
   gallery/      the matrix / focus viewer, URL state, design notes
 ```
 
