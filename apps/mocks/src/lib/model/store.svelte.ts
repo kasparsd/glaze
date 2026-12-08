@@ -80,6 +80,8 @@ class MockStore {
   tree = $state<FileNode>(fx.homeTree());
   restores = $state<PreparedRestore[]>(fx.restores());
   phone = $state<PhoneBackup>(fx.phoneBackup());
+  /** When the phone last refreshed what it shows about the account's computers. */
+  lastChecked = $state<Date>(ago(2 * MIN));
   /** Wall clock, ticked so relative times ("2 min ago") stay live. */
   now = $state(new Date());
 
@@ -101,6 +103,7 @@ class MockStore {
     this.others = fx.otherComputers();
     this.restores = id === 'signed-out' ? [] : fx.restores();
     this.phone = fx.phoneBackup();
+    this.lastChecked = ago(2 * MIN);
   }
 
   /** Visible issues for a platform (some issues only exist on one OS). */
@@ -223,6 +226,29 @@ class MockStore {
     if (on) this.phone.lastRun = null;
   }
 
+  /** Phone: start an immediate run (a continued background task on iOS). */
+  backUpPhoneNow() {
+    if (!this.phone.enabled || this.phone.running) return;
+    this.phone.running = true;
+    this.phone.progress = 0;
+  }
+
+  /** Phone: pull-to-refresh of the computers list. */
+  refresh() {
+    this.lastChecked = new Date();
+  }
+
+  private tickPhone() {
+    const p = this.phone;
+    if (!p.running) return;
+    p.progress = Math.min(100, p.progress + 8);
+    if (p.progress >= 100) {
+      p.running = false;
+      p.lastRun = new Date();
+      p.pending = 0;
+    }
+  }
+
   private tickRestores() {
     for (const r of this.restores) {
       if (r.state === 'preparing' && Date.now() - r.requested.getTime() > 6000) r.state = 'ready';
@@ -240,6 +266,7 @@ class MockStore {
     const sample = e.phase === 'uploading' ? 5 + Math.random() * 10 : Math.random() * 0.4;
     e.cpu = [...e.cpu.slice(1), +sample.toFixed(2)];
     this.tickRestores();
+    this.tickPhone();
 
     if (e.phase !== 'uploading' || !e.run) return;
     const r = e.run;

@@ -1,3 +1,4 @@
+import * as f from '../../model/format';
 import { store } from '../../model/store.svelte';
 import { status } from '../../model/status';
 import { iosPrimary, thisComputer } from '../../model/platform';
@@ -25,3 +26,13 @@ export const healthLabel = (h: Computer['health']) =>
   ({ protected: 'Backed up', running: 'Backing up', seeding: 'First backup', attention: 'Needs attention', paused: 'Paused', offline: 'Offline' })[h];
 
 export const osIcon = (c: Computer) => (c.os === 'linux' && c.model.includes('Server') ? 'server' : c.os === 'windows' && !c.model.includes('Laptop') ? 'monitor' : c.model.includes('iMac') ? 'monitor' : 'laptop');
+
+/** Status by shape, not only colour: each health state has its own glyph. */
+export const glyphFor = (h: Computer['health']) =>
+  ({ protected: 'check-circle', running: 'upload', seeding: 'upload', attention: 'alert-triangle', paused: 'pause-circle', offline: 'cloud-off' })[h];
+
+/** "Updated 2 min ago": the phone shows snapshots, so say how old they are. */
+export const updated = () => {
+  const a = f.ago(store.lastChecked, store.now);
+  return a === 'just now' ? 'Updated just now' : `Updated ${a}`;
+};

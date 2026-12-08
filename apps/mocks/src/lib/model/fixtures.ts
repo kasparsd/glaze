@@ -94,7 +94,7 @@ export const restores = (): PreparedRestore[] => [
 ];
 
 export const phoneBackup = (): PhoneBackup => ({
-  enabled: false, photos: true, folders: ['iCloud Drive › Documents', 'Scans'], lastRun: null, pending: 1_204,
+  enabled: false, photos: true, folders: ['iCloud Drive › Documents', 'Scans'], lastRun: null, pending: 1_204, running: false, progress: 0,
 });
 
 export const rules = (): ExcludeRule[] => [

@@ -181,4 +181,8 @@ export interface PhoneBackup {
   folders: string[];
   lastRun: Date | null;
   pending: number;
+  /** A "Back Up Now" run is in progress. */
+  running: boolean;
+  /** 0–100 while running. */
+  progress: number;
 }
