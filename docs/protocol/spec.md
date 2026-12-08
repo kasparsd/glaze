@@ -233,6 +233,50 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
 → `upload_batch_of_files`. Full detail and endpoint matrix in
 [capture-log.md](capture-log.md) and [api-verification.md](api-verification.md).
 
+**`filecheck` is a backup-state health check, not upload dedup.**
+- **Request.** The client sends values from its local stats file (`numbytesbzcf`,
+  `numbytesorig`, the last completed backup).
+- **Reply.** The server sends XML attributes, matched by substring in the client:
+  - `file_check_is_clean` (true or false)
+  - `failure_reason`
+  - `bzcomb_shrunk` lines
+  - `remove_from_all_bzdone` lines, naming short fileIds to strike from the
+    `bz_done` logs
+- **Handler.** The client acts on the reply in `_RunFileCheckThenSelfHealIfNeeded`
+  (binary evidence, [client-revisions.md §4.4–4.5](client-revisions.md)).
+- **What the author says.** It is the "healing" path: the server tells the client
+  how to clean errors out of its backup state. A server-side bug in late 2021 sent
+  floods of these instructions, logged as
+  `SelfHealBzDoneFiles … remove_from_all_bzdone` (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/rq41jn/_/hq88k4x/)).
+- **Where dedup really happens.** On the client, against its own table of SHA-1s it
+  has already sent. Dedup covers all drives of one backup, but never other backups
+  or accounts (REPORTED,
+  [source](https://www.reddit.com/r/backblaze/comments/tgmy51/_/i13f41t/)).
+- **What this means for Glaze.** A client must not skip uploads because `filecheck`
+  said "clean", and must not apply `remove_from_all_bzdone` to state it doesn't
+  keep as `bz_done`. The emulator's `/api/filecheck` and the TypeScript reference
+  engine (`packages/protocol-ts/src/engine.ts`) still model it as content dedup.
+  The Rust engine doesn't call it.
+
+**The API families are close relatives.** The client's author says the B2 API is
+the Personal Backup ("B1") API cleaned up, with JSON where B1 uses XML. He expected
+porting the client to B2 calls to be easy (REPORTED,
+[source](https://www.reddit.com/r/backblaze/comments/pw821b/_/hfjt9ue/),
+[source](https://www.reddit.com/r/backblaze/comments/l9yr6y/_/glpvnay/)).
+
+That fits the captures:
+- B1 sign-in already uses the B2 session calls (`b2_create_session`,
+  `b2_present_credentials`).
+- The client binary carries `b2api/v1/*` endpoint names
+  ([client-revisions-facets.md](client-revisions-facets.md)).
+- Newer calls such as `set_pek` and
+  `create_account_in_group_and_add_backup_client` already answer in JSON
+  ([api-verification.md](api-verification.md)).
+
+For Glaze, a B2-bucket destination is a cleaner protocol, not a different one. It is
+the route the author himself favoured for an open client.
+
 ## 6. Restore (read direction)
 
 Backblaze decrypted the official-client fixture server-side and returned a

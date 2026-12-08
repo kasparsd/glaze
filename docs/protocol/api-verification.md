@@ -60,7 +60,7 @@ Our two-tier split (CA control cluster `caNNN.backblaze.com` + B2 storage
 | `/api/host_testimony` | 200 | form | Real. Same rich XML, `reason=none`. Keys off a **signed host credential**, not email (email field ignored → `emailaddr=none`). |
 | `/api/set_pek` | 400 | **JSON** | Real. Requires **`cluster_num`**. |
 | `/api/create_account_in_group_and_add_backup_client` | 400 | **JSON** | Real. First required field **`backupClientVersion`** (registration entry point). |
-| `/api/filecheck` | 504 | (payload) | Real; empty body times out — expects a real dedup payload. |
+| `/api/filecheck` | 504 | (payload) | Real; empty body times out — expects a real state-check payload (stats-file values). A health and self-heal check, not dedup ([spec §5](spec.md#5-control-plane-summary)). |
 | `/api/get_fguids` | 404 | — | Not a CA path. |
 | `/api/get_hguids` | 404 | — | Not a CA path. |
 | `/api/authquery` | 404 | — | Not a real prod path (reconstruction guess). Real auth = B2 session flow. |
@@ -215,7 +215,7 @@ provisioning bootstrap**, neither reproducible without (a) locating the Backblaz
 is sealed to and reversing the hybrid+Base74 scheme, and (b) the server-side provisioning token.
 Attempting it blind risks a `set_pek` "safety freeze". The chunk-upload pipeline itself is proven
 end-to-end against the 1:1 emulator (`packages/protocol-ts/src/chunk-upload-demo.ts`): encrypt → bzff → bzcomb
-`bz_many_files_2` batch → `upload_to_vault` → server-side dedup via `filecheck` → decrypt round-trip.
+`bz_many_files_2` batch → `upload_to_vault` → `filecheck` (modelled in the emulator as dedup; production uses it as a state check, see [spec §5](spec.md#5-control-plane-summary)) → decrypt round-trip.
 
 ### 7c. set_pek data structure (recovered via disassembly)
 
