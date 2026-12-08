@@ -9,8 +9,16 @@ const r: Router = Router();
 
 function auth(req: Request): store.Account | null {
   const body = req.body as Record<string, unknown> | undefined;
-  const token = (req.get('x-bz-auth') || body?.bz_v5_auth_token || body?.auth_token) as string | undefined;
+  const token = (req.get('x-bz-auth') || req.get('authorization') || body?.bz_v5_auth_token || body?.auth_token) as string | undefined;
   return token ? store.accountByToken(token) : null;
+}
+
+const xmlEsc = (v: unknown): string => String(v ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
+
+// Production JSON error envelope for the JSON-bodied CA endpoints (see docs/protocol/api-verification.md).
+function badRequest(res: Response, message: string): Response {
+  return res.status(400).json({ code: 'bad_request', message, status: 400 });
 }
 
 // GET /api/clientversion.xml — version gate + forced-upgrade threshold.
@@ -74,27 +82,74 @@ r.post('/api/host_testimony', (req: Request, res: Response) => {
   res.json({ result: 'success', licensed: true });
 });
 
-// POST /api/sync_host_info — push host info; returns DC time for the clock gate
+// POST /api/sync_host_info — mints the session token + upload target; also the clock gate.
+// Real envelope is <content><response result="true" .../></content>. The attribute set is the one
+// 10.0.2+ clients read by XPath (/content/response/@…, docs/protocol/client-revisions.md §4.4) plus the
+// upload fields from the live capture (docs/protocol/capture-log.md §3). Production authenticates this call by
+// the registered hguid alone (bzchk="1234", no user secret), so a known hguid is accepted without a
+// token. Values for renewal_fail_* and bzgeoloc are placeholders: only the names are known.
 r.post('/api/sync_host_info', (req: Request, res: Response) => {
-  if (!auth(req)) return res.status(401).json({ result: 'fail' });
   const b = (req.body ?? {}) as Record<string, string>;
-  if (b.hostGuid) store.syncHost(b.hostGuid, { name: b.name, os: b.os });
-  res.type('application/xml').send(
-    `<?xml version="1.0" encoding="UTF-8"?>
-<synchostinfo result="success" datacenter_epoch_millis="${Date.now()}" />`
-  );
+  const hguid = b.hguid || b.hostGuid;
+  const host = hguid ? store.getHost(hguid) : null;
+  const acct = auth(req) ?? (host ? store.accountById(host.accountId) : null);
+  if (!acct) return res.status(401).json({ result: 'fail' });
+  if (host) store.syncHost(host.hostGuid, { name: b.name || host.name, os: b.os || host.os });
+  const nqhost = b.nqhost_hex ? Buffer.from(b.nqhost_hex, 'hex').toString('utf8') : (host?.name ?? '');
+  const uploadUrl = process.env.BZ_B2_PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+  const attrs: Record<string, string | number> = {
+    result: 'true',
+    reason: 'none',
+    bzlicense_status: 'billing_active',
+    bzlicense: 'unlimitedstorage_billing',
+    bz_upload_url: uploadUrl,
+    bz_auth_token: acct.token,
+    bz_cvt: 'c000_v0000001_t0001',
+    cluster_num: '000',
+    hexAccountId: acct.accountId,
+    emailaddr: acct.email,
+    bzlogin: acct.email,
+    nqhost,
+    bzgeoloc: acct.region,
+    hostkey: host?.hostGuid ?? '',
+    safety_frozen: host?.safetyFrozen ? 'true' : 'false',
+    renewal_fail_datetime_gmt: '',
+    renewal_fail_reason: 'none',
+    bzserver_time: Date.now(),
+    datacenter_epoch_millis: Date.now()
+  };
+  const attrStr = Object.entries(attrs).map(([k, v]) => `${k}="${xmlEsc(v)}"`).join(' ');
+  res.type('text/xml').send(`<?xml version="1.0" encoding="UTF-8" ?><content><response ${attrStr}/></content>`);
 });
 
-// POST /api/set_pek — register the account RSA public key
-r.post('/api/set_pek', (req: Request, res: Response) => {
+// POST /api/set_pek — change the account's private encryption key.
+// Two request shapes:
+//  - 10.0.0+ real client: JSON {hguid, cluster_num, version, data}, where `data` is the client's
+//    "Base74"-encoded blob carrying {timestamp, hexoldprivkey, hexnewprivkey, public_key}
+//    (docs/protocol/api-verification.md §7c, docs/protocol/client-revisions.md §4.2). Stored opaquely per host.
+//    Missing fields fail like production: 400 {code:"bad_request", message:"required field … is missing"}.
+//    The success body is an assumption: 10.x looks for a "result" key in the reply JSON.
+//  - Emulator shorthand used by the Glaze clients: {pek: <RSA public key PEM>}.
+function setPek(req: Request, res: Response, group: boolean): Response {
   const acct = auth(req);
   if (!acct) return res.status(401).json({ result: 'fail' });
   const b = (req.body ?? {}) as Record<string, string>;
-  const pek = b.pek || b.publicKeyPem;
-  if (!pek) return res.status(400).json({ result: 'fail', reason: 'missing pek' });
-  store.setPek(acct.accountId, pek);
-  res.type('application/xml').send(`<?xml version="1.0"?><setprivkey result="success" />`);
-});
+  if (!group && (b.pek || b.publicKeyPem)) {
+    store.setPek(acct.accountId, b.pek || b.publicKeyPem!);
+    return res.type('application/xml').send(`<?xml version="1.0"?><setprivkey result="success" />`);
+  }
+  const required = ['cluster_num', 'hguid', 'data', ...(group ? ['groupId', 'groupToken'] : [])];
+  for (const f of required) if (!b[f]) return badRequest(res, `required field ${f} is missing`);
+  const host = store.getHost(b.hguid!);
+  if (!host || host.accountId !== acct.accountId) return badRequest(res, 'unknown hguid');
+  store.setHostPekData(host.hostGuid, {
+    data: b.data!, clusterNum: b.cluster_num!, version: b.version ?? '',
+    ...(group ? { groupId: b.groupId } : {}), at: Date.now()
+  });
+  return res.json({ result: 'true' });
+}
+r.post('/api/set_pek', (req: Request, res: Response) => void setPek(req, res, false));
+r.post('/api/set_pek_group', (req: Request, res: Response) => void setPek(req, res, true));
 
 // POST /api/get_fguids — allocate file GUIDs
 r.post('/api/get_fguids', (req: Request, res: Response) => {

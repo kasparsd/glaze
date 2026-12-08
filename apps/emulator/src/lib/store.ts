@@ -27,6 +27,11 @@ export interface Host {
   os: string;
   lastSync: number | null;
   extras: unknown;
+  // 10.0.0+ PEK change (api/set_pek / api/set_pek_group): the client's opaque `data` blob.
+  // The emulator cannot (and does not try to) decrypt it; it records the latest one per host.
+  pekData?: { data: string; clusterNum: string; version: string; groupId?: string; at: number } | null;
+  // Surfaced as sync_host_info's safety_frozen attribute (10.0.2+ clients read it via XPath).
+  safetyFrozen?: boolean;
 }
 export interface StoredFile {
   fguid: string;
@@ -83,6 +88,7 @@ export function accountByToken(token: string | undefined | null): Account | null
   if (!token) return null;
   return Object.values(db.accounts).find(a => a.token === token) ?? null;
 }
+export function accountById(accountId: string): Account | null { return db.accounts[accountId] ?? null; }
 export function accountByEmail(email: string): Account | null {
   return Object.values(db.accounts).find(a => a.email === email) ?? null;
 }
@@ -103,6 +109,12 @@ export function getHost(hostGuid: string): Host | null { return db.hosts[hostGui
 export function syncHost(hostGuid: string, info: Partial<Host>): Host | null {
   const h = db.hosts[hostGuid];
   if (h) { Object.assign(h, info, { lastSync: Date.now() }); persist(); }
+  return h ?? null;
+}
+
+export function setHostPekData(hostGuid: string, rec: NonNullable<Host['pekData']>): Host | null {
+  const h = db.hosts[hostGuid];
+  if (h) { h.pekData = rec; persist(); }
   return h ?? null;
 }
 

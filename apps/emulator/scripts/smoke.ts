@@ -31,6 +31,27 @@ const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const pek = await j(`${CA}/api/set_pek`, { pek: pem }, H);
 assert(String(pek.body).includes('success'), 'set_pek accepted RSA public key');
 
+// 10.0.0+ set_pek shape: {hguid, cluster_num, version, data}; missing fields → production-style 400.
+const pekMissing = await j(`${CA}/api/set_pek`, { hguid: hostGuid, version: '10.0.4.1082', data: 'x' }, H);
+assert(pekMissing.status === 400 && (pekMissing.body as { message?: string }).message === 'required field cluster_num is missing',
+  'set_pek (10.x shape) rejects missing cluster_num like production');
+const pek10 = await j(`${CA}/api/set_pek`,
+  { hguid: hostGuid, cluster_num: '000', version: '10.0.4.1082', data: Buffer.from('{"timestamp":"0"}').toString('base64') }, H);
+assert(pek10.status === 200 && (pek10.body as { result?: string }).result === 'true', 'set_pek (10.x shape) accepted');
+const pekGroup = await j(`${CA}/api/set_pek_group`,
+  { hguid: hostGuid, cluster_num: '000', version: '10.0.4.1082', data: 'x' }, H);
+assert(pekGroup.status === 400 && String((pekGroup.body as { message?: string }).message).includes('groupId'),
+  'set_pek_group requires groupId');
+
+// sync_host_info: real <content><response …/> envelope; hguid alone authenticates (no token).
+const shi = await fetch(`${CA}/api/sync_host_info`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ hguid: hostGuid, version: '10.0.4.1082', bzchk: '1234', cluster_num: '000' }) });
+const shiXml = await shi.text();
+assert(shi.status === 200 && /<content><response [^>]*result="true"/.test(shiXml), 'sync_host_info returns real envelope via hguid-only auth');
+for (const a of ['bz_auth_token', 'bz_upload_url', 'bz_cvt', 'hexAccountId', 'nqhost', 'safety_frozen', 'renewal_fail_reason', 'renewal_fail_datetime_gmt'])
+  assert(new RegExp(` ${a}="`).test(shiXml), `sync_host_info carries ${a}`);
+assert(shiXml.includes(`bz_auth_token="${token}"`), 'sync_host_info mints the account token');
+
 const fg = await j(`${CA}/api/get_fguids`, { count: 1 }, H);
 assert((fg.body as { fguids?: string[] }).fguids?.length === 1, 'get_fguids allocated 1');
 
@@ -56,6 +77,19 @@ const inv = await j(`${B2}/api/bz_comb_inventory`, { hostGuid }, H);
 const invBody = inv.body as { inventory?: Array<{ fguid: string }> };
 assert(invBody.inventory?.length === 1, 'bz_comb_inventory lists the file');
 const storedFguid = invBody.inventory![0]!.fguid;
+
+const inv10 = await j(`${B2}/api/bz_comb_inventory`, { accountId: ab.hex_account_id, hguid: hostGuid }, { 'x-bz-auth': token });
+assert((inv10.body as { inventory?: unknown[] }).inventory?.length === 1, 'bz_comb_inventory accepts real {accountId, hguid} shape');
+const invEmpty = await j(`${B2}/api/bz_comb_inventory`, { accountId: '', hguid: hostGuid }, { 'x-bz-auth': token });
+assert(invEmpty.status === 500, 'bz_comb_inventory 500s on empty accountId like production');
+
+const heal = await j(`${B2}/api2/upload_healing_report`, {
+  accountId: ab.hex_account_id, clientVersion: '10.0.4.1082', clientOs: 'macOS', systemInfo: {},
+  failures: [{ filenameId: '13', backupDateTime: '20261206120000', error: { code: 'NOT_FOUND', details: { message: 'The file does not exist for the filenameId.' } } }]
+}, H);
+assert(heal.status === 200 && (heal.body as { successful?: boolean }).successful === true, 'api2/upload_healing_report accepted');
+const stats = await j(`${B2}/api2/upload_restore_stats`, { files: 1 }, H);
+assert((stats.body as { successful?: boolean }).successful === true, 'api2/upload_restore_stats accepted');
 
 const dl = await fetch(`${B2}/api/myrestore_download`, { method: 'POST', headers: { 'content-type': 'application/json', ...H }, body: JSON.stringify({ fguid: storedFguid }) });
 const back = Buffer.from(await dl.arrayBuffer());

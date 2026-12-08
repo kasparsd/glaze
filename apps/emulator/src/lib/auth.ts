@@ -19,6 +19,7 @@ export interface Principal {
 
 export function extractToken(req: Request): string | null {
   return (req.get('x-bz-auth')
+    || req.get('authorization')
     || (req.body as Record<string, unknown> | undefined)?.bz_v5_auth_token
     || (req.body as Record<string, unknown> | undefined)?.auth_token
     || null) as string | null;

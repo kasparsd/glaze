@@ -71,11 +71,37 @@ r.post('/api/upload_bzcomb', (req: Request, res: Response) => void ingestBzcomb(
 r.post('/api/upload_batch_of_files', (req: Request, res: Response) => void ingestBzcomb(req, res, false));
 r.post('/api/upload_batch_of_files_to_server_chosen_vault', (req: Request, res: Response) => void ingestBzcomb(req, res, true));
 
-// POST /api/bz_comb_inventory — server lists what it has for a host
+// POST /api/bz_comb_inventory — server lists what it has for a host.
+// Real 10.0.2+ client sends JSON {accountId, hguid} to api<cluster>.backblazeb2.com and production
+// answers 500 when accountId is empty (docs/protocol/capture-log.md §3). The emulator shorthand {hostGuid} works too.
 r.post('/api/bz_comb_inventory', async (req: Request, res: Response) => {
   if (!(await principal(req))) return res.status(401).json({ result: 'fail' });
-  const hostGuid = (req.get('x-bz-host') || (req.body as Record<string, string>)?.hostGuid) as string | undefined;
+  const b = (req.body ?? {}) as Record<string, string>;
+  if ('accountId' in b && !b.accountId) return res.status(500).json({ result: 'fail', reason: 'empty accountId' });
+  const hostGuid = (req.get('x-bz-host') || b.hguid || b.hostGuid) as string | undefined;
   res.json({ result: 'success', hostGuid, inventory: store.combInventory(hostGuid) });
+});
+
+// POST /api2/upload_healing_report — 9.2.2.878+: the client reports fileIds it could not self-heal.
+// Body (from the client's JSON template, docs/protocol/client-revisions.md §4.3):
+//   {accountId, failures:[{filenameId, backupDateTime, error:{code, details:{message}}}],
+//    clientVersion, clientOs, systemInfo}
+// The client parses a "successful" key from the reply.
+r.post('/api2/upload_healing_report', async (req: Request, res: Response) => {
+  if (!(await principal(req))) return res.status(401).json({ result: 'fail' });
+  const b = (req.body ?? {}) as { accountId?: string; failures?: unknown; clientVersion?: string };
+  if (!b.accountId) return res.status(400).json({ code: 'bad_request', message: 'required field accountId is missing', status: 400 });
+  if (!Array.isArray(b.failures)) return res.status(400).json({ code: 'bad_request', message: 'required field failures is missing', status: 400 });
+  store.writeClientLog(`healing_report_${b.accountId}.json`, Buffer.from(JSON.stringify(b)));
+  res.json({ successful: true, numFailuresRecorded: b.failures.length });
+});
+
+// POST /api2/upload_restore_stats — 9.2.2.878+, sent by the Restore app (ApiUploadRestoreStats).
+// The body shape is not recovered; the emulator stores whatever JSON arrives.
+r.post('/api2/upload_restore_stats', async (req: Request, res: Response) => {
+  if (!(await principal(req))) return res.status(401).json({ result: 'fail' });
+  store.writeClientLog('restore_stats.json', Buffer.from(JSON.stringify(req.body ?? {})));
+  res.json({ successful: true });
 });
 
 async function acceptBlob(req: Request, res: Response, kind: string): Promise<void> {
