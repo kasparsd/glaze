@@ -758,10 +758,14 @@ above is wrong for `list_b1_computers`.** Captured from the app's own trace log 
   Response `200`, `[]` for an account with no backed-up computer. The earlier `empty_input` and
   `timeout` replies came from a request missing these headers or this host form, not from a missing
   `JSESSIONID`/`bz_sso`.
-- **Caveat: this account has no 2FA.** The bearer call is proven for a no-2FA account only. The earlier
-  account had SMS 2FA, and its failures may also come from the session's scope after a 2FA login (the
-  token returned after the SMS step was not tried against `ca000` with these headers). Re-test with a
-  2FA-enabled account before calling this general.
+- **2FA does not change it (TOTP, same account after enabling it, 2026-12-08).** Password step returns
+  `challenge:{challengeType:"totp"}`; the second `b2_present_credentials` sends
+  `{"credentials":{"credentialsType":"totp","code":"<6 digits>","enableTrustedClient":false},"infoRequested":[…same four…]}`
+  and returns `isAuthenticated:true` with a `ct_1_…` `clientToken`. The app's next call,
+  `api2/list_b1_computers` on the same `ca003` host with the same `Authorization` + `Account-Id`
+  headers and no cookies, returns `200 []`. So the bearer call works for no-2FA and TOTP logins.
+  Still untested: SMS 2FA on this cluster (the earlier SMS account was on cluster 000, and its
+  failed probes were not re-run with these headers).
 - Still open: whether `user_b1_build_file_tree`, `candidate_list_status`, `download_b1_files_from_vault`
   take the same header pair (expected from the shared base class, unverified), and what the vault
   response contains. Needs an account with a backup (see [capture-plan.md](capture-plan.md)).

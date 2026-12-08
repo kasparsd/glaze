@@ -162,7 +162,7 @@ says. This is the acceptance test for gap 4: it shows the official catalog is su
 ## 6. Risks and open choices
 
 - **Gate 0 may fail** on the macOS daemon (bundled CA, pinning). The Wine route worked before and remains the fallback, but its client build may differ from current macOS builds; record both versions and don't generalise across them without a check.
-- **2FA coverage.** The new account has no 2FA, so the bearer-auth finding (`list_b1_computers`) is proven for no-2FA only. Add one run with 2FA enabled (restore app sign-in, then `list_b1_computers` with the same headers) before treating it as general.
+- **2FA coverage.** The bearer-auth finding (`list_b1_computers`) holds for no-2FA and TOTP logins. SMS 2FA is untested on the new account's cluster; one run closes it.
 - **SMS 2FA on a new account** every sign-in until a trusted client is enabled (`enableTrustedClient` exists in the sign-in request). Decide whether to enable it for the test account to cut the number of codes you type.
 - **Backup client version.** Cutoffs vary by release. Pin one version for phases B–E and capture it; repeat B3 on a second version only if the numbers look unstable.
 - **Account hygiene.** One account cannot test both key modes at the same time. A2 and A4 change the key mode; run them on a second new account so the B–E account stays on the default key.

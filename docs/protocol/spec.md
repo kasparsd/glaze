@@ -92,7 +92,9 @@ trailer  4  raw    JAMCRC (little-endian) over header..qbzend
 ### Backblaze default-account payload
 
 The payload the pod stores is opaque to the pod — it validates framing only (see
-below) — so two layouts coexist:
+below). Glaze now writes the same layout as the real client, to Backblaze and to a
+self-hosted server. An older layout still exists in stored chunks (see
+[Glaze payload](#glaze-payload-legacy-read-only)).
 
 **Real Backblaze client (recovered & verified, see capture-log §7):**
 
@@ -125,19 +127,14 @@ sealed_FEK(256) + AES-128-CBC ciphertext
   ([source](https://www.reddit.com/r/backblaze/comments/1b8vhdt/_/ktx40v3/),
   [source](https://www.reddit.com/r/backblaze/comments/1b8vhdt/_/ktxowub/)).
 
-**glaze client (today):**
+**glaze client (today):** the same layout. Each chunk is
+`sealed_FEK(256) + AES-128-CBC(zlib(slice))`, with a fresh IV per chunk and one AES key
+per file version. On a self-hosted server the key and IV are sealed to the backup's data
+key, which only the client holds, so the server can store the chunk and can't read it.
+The index keeps no file key for these versions: restore unseals the first 256 bytes of
+each chunk with the private key.
 
-```
-flag(1=0x7d) + IV(16) + AES-128-CBC ciphertext
-```
-
-glaze keeps its own AES key/IV locally and ships no sealed FEK, so glaze uploads
-are restorable only by glaze — **not** by Backblaze's own tools. To make glaze
-uploads BB-restorable, glaze must write the real layout above (seal its key+IV as a
-256-byte PKCS#1-v1.5 block to the account's escrow/PEK pubkey at the start of each
-chunk payload).
-
-Both layouts are immediately followed by the chunk's `qbzend` end marker (§3).
+The payload is immediately followed by the chunk's `qbzend` end marker (§3).
 
 - **end marker** — the real client writes `qbzend`, not `bzend`; the `q` (`0x71`)
   is the marker's first byte. The pod requires it: a chunk whose encrypted region
@@ -250,18 +247,23 @@ why the uploaded `bz_done` is a contract and not a private client file.
   mentioned in his accounts
   ([source](https://www.reddit.com/r/backblaze/comments/opvc2t/_/h6hhs7k/)).
 
-### Glaze payload
+### Glaze payload (legacy, read-only)
 
-The established Glaze format uses a one-byte flag, a 16-byte plaintext IV,
-and AES-128-CBC ciphertext, followed by `qbzend`. Glaze keeps file keys in
-its own index for this format. Its default 62,096-byte chunk setting is an
-implementation choice. The production-facing clients can emit the default
-Backblaze envelope with zlib-compressed input. Native file and catalog records
-and end-to-end production restore remain unverified.
+Earlier self-hosted uploads used a one-byte flag `0x7d`, a 16-byte plaintext IV,
+and AES-128-CBC ciphertext over the raw slice (no zlib), followed by `qbzend`. The
+file key was sealed separately with RSA-OAEP(SHA-1) and kept in the local index and
+the encrypted catalog (256 bytes per version).
+
+Nothing writes this layout any more. It does not match the official client, so it
+could not be read by Backblaze's tools. The client still reads it, so chunks stored
+this way stay restorable. It tells the two layouts apart by the version key in the
+index: a 256-byte sealed file key is this layout, a 16-byte random tag is the official
+envelope. Native file and catalog records and end-to-end production restore remain
+unverified.
 
 ### Pod acceptance
 
-Both formats share the six-byte `qbzend` marker and the JAMCRC trailer.
+Both layouts share the six-byte `qbzend` marker and the JAMCRC trailer.
 The codec represents the first marker byte `q` at the end of its internal
 payload slice. The tested production pod accepted opaque payloads with
 valid outer framing and rejected the altered marker. The successful pod
