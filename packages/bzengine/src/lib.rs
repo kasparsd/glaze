@@ -19,6 +19,7 @@ pub mod drives;
 pub mod error;
 pub mod excludes;
 pub mod index;
+pub mod profile;
 pub mod recovery;
 pub mod scan;
 pub mod upload;

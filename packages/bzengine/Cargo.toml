@@ -7,8 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-# The protocol kit without its HTTP client: the engine never touches the network.
-bzkit = { path = "../bzkit", default-features = false }
+# The protocol kit with its HTTP client: backup passes, recovery and restore talk to the
+# destination (`backup`, `profile`). Index, scan and watch stay offline.
+bzkit = { path = "../bzkit" }
 # SQLite compiled in (no system library): identical on every OS.
 rusqlite = { version = "0.32", features = ["bundled"] }
 walkdir = "2"
@@ -20,7 +21,8 @@ notify-debouncer-mini = "0.4"
 sha1 = "0.10"
 rsa = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "rt"] }
+fs2 = "0.4"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

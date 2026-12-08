@@ -10,20 +10,18 @@
 use bzengine::app::{
     evaluate_health, human_age, HealthCondition, HealthInputs, HealthReport, HEALTH_CONDITIONS,
 };
-use bzengine::backup::{publish_catalog, upload_pass, BackupOptions, CatalogOptions};
-use bzengine::catalog;
+use bzengine::backup::{upload_pass, BackupOptions, CatalogOptions};
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
-use bzengine::recovery::{self, EnvelopeKeys, RecoveryKey};
+use bzengine::profile::{
+    self, Profile, ProfileMeta, RecoverOutcome, RecoveryOutcome, RecoveryState, Store,
+};
+use bzengine::recovery::RecoveryKey;
 use bzengine::scan::{self, ScanReport};
 use bzengine::upload::{self, UploadOptions};
 use bzkit::crypto;
-use bzkit::live_client::{LiveClient, LiveEndpoints, LiveIdentity};
-use bzkit::livewire;
 use bzkit::pack::{CHUNK_PLAINTEXT_DEFAULT, DEFAULT_MAX_BATCH_BYTES};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use rsa::{RsaPrivateKey, RsaPublicKey};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -187,20 +185,6 @@ enum RecoveryCmd {
     Setup,
 }
 
-/// Per-prefix metadata (`prefix.json`). The identity/key/index live beside it.
-#[derive(Serialize, Deserialize, Default)]
-struct PrefixMeta {
-    name: String,
-    created: String,
-    #[serde(default)]
-    sources: Vec<String>,
-    #[serde(default)]
-    excludes: Vec<String>,
-    /// The destination this prefix signed in to (`production` or a server URL).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    server: Option<String>,
-}
-
 /// Which paths a scan/backup/watch covers: explicit paths (recorded in the prefix), none (replay
 /// the prefix's recorded paths), or `--all` (every prefix, each with its recorded paths).
 #[derive(Args)]
@@ -233,11 +217,8 @@ struct UploadArgs {
 }
 
 struct Ctx {
-    /// The --data root (holds `prefixes/<name>/` directories).
-    data_root: PathBuf,
-    /// The active prefix's directory (`data_root/prefixes/<prefix>`).
-    root: PathBuf,
-    prefix: String,
+    /// The active prefix: its keys, identity, index and metadata.
+    profile: Profile,
     /// One runtime shared by every prefix (`watch --all` runs a loop per prefix).
     rt: Arc<tokio::runtime::Runtime>,
     /// Serializes upload passes across prefixes: sealing already fans out over the shared
@@ -248,100 +229,15 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn identity_path(&self) -> PathBuf {
-        self.root.join("live-identity.json")
-    }
-    fn key_path(&self) -> PathBuf {
-        self.root.join("keys").join("pek_private.der")
-    }
-    fn catalog_key_path(&self) -> PathBuf {
-        self.root.join("keys").join("catalog.key")
-    }
-    fn old_keys_dir(&self) -> PathBuf {
-        self.root.join("keys").join("old")
-    }
-    /// The current data key, then keys retired by rotations (newest first): restore tries each.
-    fn data_keys(&self) -> AnyResult<Vec<RsaPrivateKey>> {
-        let mut keys = vec![crypto::load_private_key(&self.key_path())?];
-        if let Ok(rd) = std::fs::read_dir(self.old_keys_dir()) {
-            let mut old: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
-            old.sort();
-            for p in old.iter().rev() {
-                keys.push(crypto::load_private_key(p)?);
-            }
-        }
-        Ok(keys)
-    }
-    /// The catalog key, when this backup's recovery is set up.
-    fn catalog_key(&self) -> Option<Vec<u8>> {
-        std::fs::read(self.catalog_key_path())
-            .ok()
-            .filter(|k| k.len() == 32)
-    }
-    /// Write the keys an envelope holds: current data key, retired ones, catalog key.
-    fn save_keys(&self, keys: &EnvelopeKeys) -> AnyResult<()> {
-        let (current, old) = keys.data_keys.split_first().ok_or("no data key")?;
-        let old_dir = self.old_keys_dir();
-        if old_dir.exists() {
-            std::fs::remove_dir_all(&old_dir)?;
-        }
-        if !old.is_empty() {
-            std::fs::create_dir_all(&old_dir)?;
-        }
-        // Newest retired key gets the highest number (see `data_keys`).
-        for (i, k) in old.iter().rev().enumerate() {
-            crypto::save_private_key(k, &old_dir.join(format!("{i:04}.der")))?;
-        }
-        crypto::save_private_key(current, &self.key_path())?;
-        crypto::write_private_file(&self.catalog_key_path(), &keys.catalog_key)?;
-        Ok(())
-    }
-    fn index(&self) -> AnyResult<Index> {
-        Ok(Index::open(&self.root.join("index.sqlite"))?)
-    }
-    fn lock_backup(&self) -> AnyResult<std::fs::File> {
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.root.join("backup.lock"))?;
-        fs2::FileExt::lock_exclusive(&lock)?;
-        Ok(lock)
-    }
-
-    fn identity(&self) -> AnyResult<LiveIdentity> {
-        read_identity(&self.identity_path())
-    }
-    fn public_key(&self) -> AnyResult<RsaPublicKey> {
-        Ok(RsaPublicKey::from(&crypto::load_private_key(
-            &self.key_path(),
-        )?))
-    }
-    fn excludes(&self, globs: &[String]) -> AnyResult<Excludes> {
-        // Never back up the client's own state (any prefix under --data).
-        Ok(Excludes::with_defaults(globs, &[self.data_root.as_path()])?)
-    }
-    fn meta_path(&self) -> PathBuf {
-        self.root.join("prefix.json")
-    }
-    fn meta(&self) -> PrefixMeta {
-        read_meta(&self.root, &self.prefix)
-    }
-    fn targets_backblaze(&self) -> bool {
-        self.identity().map_or_else(
-            |_| self.meta().server.as_deref().is_some_and(is_production),
-            |id| id.endpoints.cluster_hosts,
-        )
-    }
     /// Resolve what to cover: explicit paths are made absolute and recorded (with their
     /// excludes) in `prefix.json`; no paths replays what was recorded.
     fn plan(&self, paths: &[PathBuf], f: &Filters, record: bool) -> AnyResult<Plan> {
         if paths.is_empty() {
-            let meta = self.meta();
+            let meta = self.profile.meta();
             if meta.sources.is_empty() {
                 return Err(format!(
                     "no paths given and prefix {:?} has none recorded — pass the paths to back up",
-                    self.prefix
+                    self.profile.name
                 )
                 .into());
             }
@@ -355,10 +251,10 @@ impl Ctx {
         }
         let roots = absolute(paths)?;
         if record {
-            let mut meta = self.meta();
+            let mut meta = self.profile.meta();
             meta.sources = roots.iter().map(|p| p.display().to_string()).collect();
             meta.excludes.clone_from(&f.excludes);
-            std::fs::write(self.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
+            self.profile.save_meta(&meta)?;
         }
         Ok(Plan {
             roots,
@@ -437,8 +333,8 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
     if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
         return verify(&data_root, &cli.prefix, paths, *check_sha1);
     }
-    std::fs::create_dir_all(&data_root)?;
-    if migrate_flat_layout(&data_root)? {
+    let store = Store::open(&data_root)?;
+    if store.migrate_flat_layout()? {
         eprintln!("note: migrated existing backup state into prefixes/default");
     }
 
@@ -453,7 +349,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
     } = &cli.cmd
     {
         return status_all(
-            &data_root,
+            &store,
             &cli.prefix,
             StatusOptions {
                 check: *check,
@@ -478,13 +374,13 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         Cmd::Scan { sources, .. } | Cmd::Backup { sources, .. } | Cmd::Watch { sources, .. }
             if sources.all =>
         {
-            run_all(&cli.cmd, &data_root, &rt, &pass_lock)?;
+            run_all(&cli.cmd, &store, &rt, &pass_lock)?;
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}
     }
 
-    let ctx = open_ctx(&data_root, &cli.prefix, &rt, &pass_lock, false)?;
+    let ctx = open_ctx(&store, &cli.prefix, &rt, &pass_lock, false)?;
 
     match cli.cmd {
         Cmd::Signin {
@@ -526,7 +422,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             run_backup(&ctx, &plan, upload)?;
         }
         Cmd::Push { files, upload } => {
-            let ix = ctx.index()?;
+            let ix = ctx.profile.index()?;
             let none = Excludes::new(Vec::new(), &[], &[])?; // explicit files: no exclude rules
             let r = scan::scan_paths(&ix, &absolute(&files)?, &none)?;
             print_scan(&ctx, &r);
@@ -566,18 +462,14 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
 }
 
 fn open_ctx(
-    data_root: &Path,
+    store: &Store,
     prefix: &str,
     rt: &Arc<tokio::runtime::Runtime>,
     pass_lock: &Arc<Mutex<()>>,
     tagged: bool,
 ) -> AnyResult<Ctx> {
-    let root = resolve_prefix_root(data_root, prefix)?;
-    std::fs::create_dir_all(root.join("keys"))?;
     Ok(Ctx {
-        data_root: data_root.to_path_buf(),
-        root,
-        prefix: prefix.to_string(),
+        profile: store.profile(prefix)?,
         rt: Arc::clone(rt),
         pass_lock: Arc::clone(pass_lock),
         tag: if tagged {
@@ -589,15 +481,15 @@ fn open_ctx(
 }
 
 fn run_scan(ctx: &Ctx, plan: &Plan) -> AnyResult<()> {
-    let ix = ctx.index()?;
-    let r = scan::scan(&ix, &plan.roots, &ctx.excludes(&plan.excludes)?)?;
+    let ix = ctx.profile.index()?;
+    let r = scan::scan(&ix, &plan.roots, &ctx.profile.excludes(&plan.excludes)?)?;
     print_scan(ctx, &r);
     Ok(())
 }
 
 fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
-    let ix = ctx.index()?;
-    let r = scan::scan(&ix, &plan.roots, &ctx.excludes(&plan.excludes)?)?;
+    let ix = ctx.profile.index()?;
+    let r = scan::scan(&ix, &plan.roots, &ctx.profile.excludes(&plan.excludes)?)?;
     print_scan(ctx, &r);
     pass(ctx, &ix, upload)
 }
@@ -611,14 +503,14 @@ fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
 /// never backed up). One prefix failing doesn't stop the others; the exit status reports it.
 fn run_all(
     cmd: &Cmd,
-    data_root: &Path,
+    store: &Store,
     rt: &Arc<tokio::runtime::Runtime>,
     pass_lock: &Arc<Mutex<()>>,
 ) -> AnyResult<()> {
     let mut ctxs = Vec::new();
-    for name in list_prefix_names(data_root)? {
-        let ctx = open_ctx(data_root, &name, rt, pass_lock, true)?;
-        let meta = ctx.meta();
+    for name in store.names()? {
+        let ctx = open_ctx(store, &name, rt, pass_lock, true)?;
+        let meta = ctx.profile.meta();
         if meta.sources.is_empty() {
             say!(
                 ctx,
@@ -649,7 +541,7 @@ fn run_all(
                 });
                 if let Err(e) = r {
                     eprintln!("{}error: {e}", ctx.tag);
-                    failed.push(ctx.prefix);
+                    failed.push(ctx.profile.name.clone());
                 }
             }
         }
@@ -670,7 +562,7 @@ fn run_all(
                         if let Err(e) = &r {
                             eprintln!("{}watch stopped: {e}", ctx.tag);
                         }
-                        (ctx.prefix, r.is_ok())
+                        (ctx.profile.name.clone(), r.is_ok())
                     })
                 })
                 .collect();
@@ -692,93 +584,24 @@ fn run_all(
 }
 
 // ============================================================================
-// prefixes
+// verify / status --all (read prefixes without creating them)
 // ============================================================================
-
-/// A prefix name is one path segment of a conservative character set.
-fn valid_prefix_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-fn prefixes_dir(data_root: &Path) -> PathBuf {
-    data_root.join("prefixes")
-}
-
-/// Resolve the active prefix's directory, creating it on first use (so `--prefix <name>` is all
-/// you need to start a new isolated backup). `default` is created the same way, so single-backup
-/// use needs no prefix flags at all.
-fn resolve_prefix_root(data_root: &Path, name: &str) -> AnyResult<PathBuf> {
-    if !valid_prefix_name(name) {
-        return Err(format!("invalid prefix name {name:?}").into());
-    }
-    let dir = prefixes_dir(data_root).join(name);
-    if !dir.exists() {
-        std::fs::create_dir_all(dir.join("keys"))?;
-        let meta = PrefixMeta {
-            name: name.to_string(),
-            created: chrono::Utc::now().to_rfc3339(),
-            ..Default::default()
-        };
-        std::fs::write(dir.join("prefix.json"), serde_json::to_vec_pretty(&meta)?)?;
-    }
-    Ok(dir)
-}
-
-/// Read `prefix.json`, tolerating a missing or unreadable file (treated as fresh metadata).
-fn read_meta(dir: &Path, name: &str) -> PrefixMeta {
-    std::fs::read(dir.join("prefix.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| PrefixMeta {
-            name: name.to_string(),
-            ..Default::default()
-        })
-}
-
-fn list_prefix_names(data_root: &Path) -> AnyResult<Vec<String>> {
-    let dir = prefixes_dir(data_root);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            if let Some(n) = entry.file_name().to_str().filter(|n| valid_prefix_name(n)) {
-                names.push(n.to_string());
-            }
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
-fn read_identity(path: &Path) -> AnyResult<LiveIdentity> {
-    let bytes = std::fs::read(path)
-        .map_err(|_| "not registered — run `bzclient signin --email …` first")?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
 
 /// `status --all`: one line per prefix under --data (replaces a separate list command).
 /// With `--check`, evaluate health conditions for every prefix (or hold `unregistered` when
 /// no prefixes exist) and exit 1 if any prefix has holding conditions.
 fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> AnyResult<ExitCode> {
-    if !valid_prefix_name(prefix) {
+    if !profile::valid_name(prefix) {
         return Err(format!("invalid prefix name {prefix:?}").into());
     }
-    let dir = prefixes_dir(data).join(prefix);
+    let dir = Store::at(data).profile_dir(prefix);
     // Read pre-prefix installations without migrating them.
     let dir = if prefix == "default" && !dir.exists() && data.join("index.sqlite").is_file() {
         data.to_path_buf()
     } else {
         dir
     };
-    let meta = read_meta(&dir, prefix);
+    let meta = profile::read_meta(&dir, prefix);
     let paths = if paths.is_empty() {
         meta.sources.iter().map(PathBuf::from).collect()
     } else {
@@ -810,9 +633,9 @@ struct StatusOptions<'a> {
     notify_cmd: Option<&'a Path>,
 }
 
-fn status_all(data_root: &Path, active: &str, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
+fn status_all(store: &Store, active: &str, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
     let StatusOptions { check, quiet, .. } = options;
-    let names = list_prefix_names(data_root)?;
+    let names = store.names()?;
     if names.is_empty() {
         if check {
             let holds = vec![(
@@ -827,13 +650,15 @@ fn status_all(data_root: &Path, active: &str, options: StatusOptions<'_>) -> Any
     }
     let mut any_holds = false;
     for n in &names {
-        let dir = prefixes_dir(data_root).join(n);
+        let dir = store.profile_dir(n);
         let identity_path = dir.join("live-identity.json");
-        let identity = read_identity(&identity_path);
-        let registered = identity.is_ok();
-        let meta = read_meta(&dir, n);
+        let identity = std::fs::read(&identity_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<bzkit::live_client::LiveIdentity>(&b).ok());
+        let registered = identity.is_some();
+        let meta = profile::read_meta(&dir, n);
         let backblaze = identity.as_ref().map_or_else(
-            |_| meta.server.as_deref().is_some_and(is_production),
+            || meta.server.as_deref().is_some_and(profile::is_production),
             |id| id.endpoints.cluster_hosts,
         );
         let completed = upload_completion_label(backblaze);
@@ -888,39 +713,6 @@ fn status_all(data_root: &Path, active: &str, options: StatusOptions<'_>) -> Any
     })
 }
 
-/// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
-/// `prefixes/default/`, once. Returns whether anything was moved.
-fn migrate_flat_layout(data_root: &Path) -> std::io::Result<bool> {
-    let prefixes = prefixes_dir(data_root);
-    if prefixes.exists() {
-        return Ok(false); // already on the prefix layout (or nothing to do)
-    }
-    let keys = data_root.join("keys");
-    let flat_files = [
-        "live-identity.json",
-        "index.sqlite",
-        "index.sqlite-wal",
-        "index.sqlite-shm",
-        "prefix.json",
-    ];
-    let has_flat = keys.exists() || flat_files.iter().any(|f| data_root.join(f).exists());
-    if !has_flat {
-        return Ok(false);
-    }
-    let dst = prefixes.join("default");
-    std::fs::create_dir_all(&dst)?;
-    for f in flat_files {
-        let src = data_root.join(f);
-        if src.exists() {
-            std::fs::rename(&src, dst.join(f))?;
-        }
-    }
-    if keys.exists() {
-        std::fs::rename(&keys, dst.join("keys"))?;
-    }
-    Ok(true)
-}
-
 fn absolute(paths: &[PathBuf]) -> AnyResult<Vec<PathBuf>> {
     paths
         .iter()
@@ -962,49 +754,24 @@ fn signin(
     password: Option<String>,
     code: Option<String>,
 ) -> AnyResult<()> {
-    let _prefix_lock = ctx.lock_backup()?;
+    let _prefix_lock = ctx.profile.lock()?;
     // Resolve the destination first: fail fast, before generating keys.
     let server = server
         .filter(|s| !s.is_empty()) // an empty BZCLIENT_SERVER means "not set"
-        .or_else(|| ctx.meta().server)
+        .or_else(|| ctx.profile.meta().server)
         .ok_or(
             "no destination — pass --server <url> (your server) or --server production (Backblaze)",
         )?;
-    let endpoints = LiveEndpoints::from_destination(&server)?;
-    let host = host.unwrap_or_else(|| {
-        std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "bzclient".into())
-    });
-    // Client-generated identity: 24-hex hguid and 12-hex machine id.
-    let hguid = livewire::generate_hguid();
-    let machine_id12 = hex::encode(crypto::random_bytes(6));
-    // The protocol escrows an RSA private key with the server at registration. On your own server
-    // that escrow key E unlocks nothing: file keys are sealed to a separate data key D, which the
-    // server only ever sees wrapped by the recovery key (docs/approach/recovery.md). The native
-    // default-account envelope uses the RSA key registered with Backblaze.
-    let production = is_production(&server);
-    let escrow = crypto::generate_rsa_keypair(2048)?.private_key;
-    let pem = crypto::export_private_key_pkcs1_pem(&escrow)?;
-    let data_key = if production {
-        escrow
-    } else {
-        crypto::generate_rsa_keypair(2048)?.private_key
-    };
-
-    let mut live = LiveClient::new(endpoints, None)?;
+    let host = host.unwrap_or_else(profile::default_host_name);
     let answers = Answers { password, code };
-    let id = ctx.rt.block_on(async {
-        let session = live.sign_in(email, &host, |c| answers.answer(c)).await?;
-        live.register_host(&session, &pem, &hguid, &machine_id12)
-            .await
-    })?;
-
-    crypto::save_private_key(&data_key, &ctx.key_path())?;
-    crypto::write_private_file(&ctx.identity_path(), &serde_json::to_vec_pretty(&id)?)?;
-    let mut meta = ctx.meta();
-    meta.server = Some(server.clone());
-    std::fs::write(ctx.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
+    let reg = ctx.rt.block_on(profile::register(
+        &ctx.profile,
+        &server,
+        email,
+        &host,
+        |c| answers.answer(c),
+    ))?;
+    let id = &reg.identity;
     println!(
         "registered with {server}: account={} cluster={} hguid={} license={}",
         id.account_id,
@@ -1012,20 +779,17 @@ fn signin(
         id.hguid,
         id.license.as_deref().unwrap_or("-")
     );
-    println!("prefix {:?}: state in {}", ctx.prefix, ctx.root.display());
-    if production {
-        println!(
+    println!(
+        "prefix {:?}: state in {}",
+        ctx.profile.name,
+        ctx.profile.root.display()
+    );
+    match reg.recovery {
+        RecoveryOutcome::Unsupported => println!(
             "{BACKBLAZE_UPLOAD_SCOPE} `bzclient restore` requires a self-hosted glaze server."
-        );
-        return Ok(());
-    }
-    let keys = EnvelopeKeys {
-        data_keys: vec![data_key],
-        catalog_key: crypto::random_bytes(32),
-    };
-    match setup_envelope(ctx, &live, &keys) {
-        Ok(rk) => print_recovery_key(&rk),
-        Err(e) => println!(
+        ),
+        RecoveryOutcome::Ready(rk) => print_recovery_key(&rk),
+        RecoveryOutcome::Failed(e) => println!(
             "warning: recovery not set up ({e}); run `bzclient recovery setup` once the server\n  \
              supports it. Until then this backup can be restored only from this machine."
         ),
@@ -1054,27 +818,9 @@ impl Answers {
     }
 }
 
-fn is_production(server: &str) -> bool {
-    server == "production" || server.starts_with("production:")
-}
-
 // ============================================================================
 // recovery
 // ============================================================================
-
-/// Generate a recovery key, upload the envelope for `keys`, then save the keys locally (only once
-/// the server holds the envelope, so local state never claims a recovery the server lacks).
-fn setup_envelope(ctx: &Ctx, live: &LiveClient, keys: &EnvelopeKeys) -> AnyResult<RecoveryKey> {
-    let id = live.identity.as_ref().ok_or("not registered")?;
-    let rk = RecoveryKey::generate();
-    let envelope = recovery::seal_envelope(&rk, &id.hguid, keys)?;
-    ctx.rt.block_on(async {
-        let hs = live.sync_host_info("1234", "none", false).await?;
-        live.put_blob(&hs, "envelope", envelope).await
-    })?;
-    ctx.save_keys(keys)?;
-    Ok(rk)
-}
 
 fn print_recovery_key(rk: &RecoveryKey) {
     println!(
@@ -1086,44 +832,14 @@ fn print_recovery_key(rk: &RecoveryKey) {
     );
 }
 
-/// `recovery setup`: new recovery key and new data key; retired data keys stay in the envelope so
-/// earlier versions remain restorable. A backup signed in before recovery existed escrowed its
-/// data key with the server; after this, new versions are sealed to a key the server never sees.
+/// `recovery setup`: new recovery key and new data key (see `profile::setup_recovery`).
 fn recovery_setup(ctx: &Ctx) -> AnyResult<()> {
-    let _prefix_lock = ctx.lock_backup()?;
-    let id = ctx.identity()?;
-    if id.endpoints.cluster_hosts {
-        return Err("recovery setup requires a self-hosted glaze server".into());
-    }
-    let mut data_keys = vec![crypto::generate_rsa_keypair(2048)?.private_key];
-    data_keys.extend(ctx.data_keys()?);
-    let keys = EnvelopeKeys {
-        data_keys,
-        catalog_key: ctx
-            .catalog_key()
-            .unwrap_or_else(|| crypto::random_bytes(32)),
-    };
-    let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
-    let ix = ctx.index()?;
-    ix.request_catalog_publication()?;
-    let rk = setup_envelope(ctx, &live, &keys)?;
-    print_recovery_key(&rk);
-    ctx.rt.block_on(async {
-        let hs = live.sync_host_info("1234", "none", false).await?;
-        publish_catalog(
-            &ix,
-            &live,
-            &hs,
-            CatalogOptions {
-                key: &keys.catalog_key,
-                name: &ctx.prefix,
-            },
-        )
-        .await
-    })?;
+    let _prefix_lock = ctx.profile.lock()?;
+    let r = ctx.rt.block_on(profile::setup_recovery(&ctx.profile))?;
+    print_recovery_key(&r.recovery_key);
     println!(
         "data key rotated: new versions use the new key; {} earlier key(s) kept for older versions",
-        keys.data_keys.len() - 1
+        r.retired_keys
     );
     Ok(())
 }
@@ -1137,137 +853,69 @@ fn recover(
     answers: &Answers,
     recovery_key: Option<String>,
 ) -> AnyResult<()> {
-    if ctx.identity_path().exists() {
-        return Err(format!(
-            "prefix {:?} already holds a backup — recover into a new one with --prefix <name>",
-            ctx.prefix
-        )
-        .into());
-    }
-    if is_production(server) {
-        return Err("recovery requires a self-hosted glaze server".into());
-    }
-    let endpoints = LiveEndpoints::from_destination(server)?;
-    let host = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "bzclient".into());
-    let mut live = LiveClient::new(endpoints.clone(), None)?;
-    let (session, hosts) = ctx.rt.block_on(async {
-        let s = live.sign_in(email, &host, |c| answers.answer(c)).await?;
-        let hosts = live.list_hosts(&s).await?;
-        bzkit::Result::Ok((s, hosts))
-    })?;
-    let name_of = |h: &serde_json::Value| h["meta"]["name"].as_str().unwrap_or("").to_string();
-    let recoverable: Vec<&serde_json::Value> = hosts
-        .iter()
-        .filter(|h| h["hasEnvelope"].as_bool() == Some(true))
-        .collect();
-    let chosen: Vec<&serde_json::Value> = match backup {
-        Some(b) => recoverable
-            .iter()
-            .copied()
-            .filter(|h| h["hguid"].as_str() == Some(b) || name_of(h) == b)
-            .collect(),
-        None => recoverable.clone(),
-    };
-    let host_rec = match chosen.as_slice() {
-        [one] => *one,
-        _ => {
+    let host = profile::default_host_name();
+    let outcome = ctx.rt.block_on(profile::recover(
+        &ctx.profile,
+        server,
+        email,
+        &host,
+        backup,
+        |c| answers.answer(c),
+        || match recovery_key {
+            Some(k) => Ok(k),
+            None => rpassword::prompt_password("recovery key: "),
+        },
+    ))?;
+    match outcome {
+        RecoverOutcome::Recovered {
+            hguid,
+            files,
+            drives,
+        } => {
+            for d in &drives {
+                say!(
+                    ctx,
+                    "drive {} ({}): {} file(s)",
+                    d.drive.label,
+                    d.drive.root,
+                    d.files
+                );
+            }
+            say!(
+                ctx,
+                "recovered backup {hguid} into prefix {:?}: {files} file(s) across {} drive(s).\n  \
+                 `bzclient restore <path> --to <dest>` restores files; `bzclient backup <paths>` continues\n  \
+                 this backup from this machine.",
+                ctx.profile.name,
+                drives.len()
+            );
+            Ok(())
+        }
+        RecoverOutcome::Choose {
+            backups,
+            several_match,
+        } => {
             println!("backups on this account:");
-            for h in &hosts {
+            for b in &backups {
                 println!(
                     "  {}  name={:?} last backup={} {}",
-                    h["hguid"].as_str().unwrap_or("?"),
-                    name_of(h),
-                    h["lastSync"].as_str().unwrap_or("never"),
-                    if h["hasEnvelope"].as_bool() == Some(true) {
+                    if b.hguid.is_empty() { "?" } else { &b.hguid },
+                    b.name,
+                    b.last_sync.as_deref().unwrap_or("never"),
+                    if b.recoverable {
                         "recoverable"
                     } else {
                         "(no recovery key set up)"
                     }
                 );
             }
-            return Err(if chosen.is_empty() {
-                "no matching recoverable backup".into()
-            } else {
+            Err(if several_match {
                 "several backups match — pick one with --backup <name|hguid>".into()
-            });
+            } else {
+                "no matching recoverable backup".into()
+            })
         }
-    };
-    let profile = session
-        .account_profile
-        .clone()
-        .ok_or("no account profile")?;
-    let id = LiveIdentity {
-        account_id: profile.account_id,
-        cluster_num: profile.cluster_num,
-        hguid: host_rec["hguid"]
-            .as_str()
-            .ok_or("host without hguid")?
-            .into(),
-        nqhost: host_rec["nqhost"].as_str().unwrap_or_default().into(),
-        auth_token: session.auth_token.clone(),
-        client_token: session.client_token.clone(),
-        license: None,
-        endpoints,
-    };
-    live.identity = Some(id.clone());
-    let hguid = id.hguid.clone();
-
-    let (envelope, hs) = ctx.rt.block_on(async {
-        let hs = live.sync_host_info("1234", "none", false).await?;
-        let env = live.get_blob(&hs, "envelope").await?;
-        bzkit::Result::Ok((env, hs))
-    })?;
-    let envelope = envelope.ok_or("this backup has no recovery envelope")?;
-    let rk = match recovery_key {
-        Some(k) => k,
-        None => rpassword::prompt_password("recovery key: ")?,
-    };
-    let keys = recovery::open_envelope(&RecoveryKey::parse(&rk)?, &hguid, &envelope)?;
-
-    // Rebuild the index from every drive's catalog segment.
-    let segments = ctx.rt.block_on(async {
-        let mut out = Vec::new();
-        for name in live.list_blobs(&hs).await? {
-            if let Some(drive_id) = name.strip_prefix("catalog/") {
-                let blob = live
-                    .get_blob(&hs, &name)
-                    .await?
-                    .ok_or_else(|| bzkit::BzError::Api(format!("{name} vanished")))?;
-                out.push((drive_id.to_string(), blob));
-            }
-        }
-        bzkit::Result::Ok(out)
-    })?;
-    let ix = ctx.index()?;
-    let mut files = 0;
-    for (drive_id, blob) in &segments {
-        let seg = catalog::open(&keys.catalog_key, &hguid, drive_id, blob)?;
-        files += catalog::import(&ix, &seg)?;
-        say!(
-            ctx,
-            "drive {} ({}): {} file(s)",
-            seg.drive.label,
-            seg.drive.root,
-            seg.files.len()
-        );
     }
-
-    ctx.save_keys(&keys)?;
-    crypto::write_private_file(&ctx.identity_path(), &serde_json::to_vec_pretty(&id)?)?;
-    let mut meta = ctx.meta();
-    meta.server = Some(server.to_string());
-    std::fs::write(ctx.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
-    say!(
-        ctx,
-        "recovered backup {hguid} into prefix {:?}: {files} file(s) across {} drive(s).\n  \
-         `bzclient restore <path> --to <dest>` restores files; `bzclient backup <paths>` continues\n  \
-         this backup from this machine.",
-        ctx.prefix,
-        segments.len()
-    );
-    Ok(())
 }
 
 fn prompt(q: &str) -> std::io::Result<String> {
@@ -1310,7 +958,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if args.dry_run {
-        let backblaze = ctx.targets_backblaze();
+        let backblaze = ctx.profile.targets_backblaze();
         let (p, bound) = if backblaze {
             say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
             (upload::preview_backblaze(ix, &opts)?, "at most ")
@@ -1324,14 +972,14 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         );
         return Ok(());
     }
-    let _prefix_lock = ctx.lock_backup()?;
-    let id = ctx.identity()?;
+    let _prefix_lock = ctx.profile.lock()?;
+    let id = ctx.profile.identity()?;
     let backblaze = id.endpoints.cluster_hosts;
     if backblaze {
         say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
     }
-    let public_key = ctx.public_key()?;
-    let catalog_key = ctx.catalog_key();
+    let public_key = ctx.profile.public_key()?;
+    let catalog_key = ctx.profile.catalog_key();
     let r = ctx.rt.block_on(upload_pass(
         ix,
         id,
@@ -1341,7 +989,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
             public_key: &public_key,
             catalog: catalog_key.as_deref().map(|key| CatalogOptions {
                 key,
-                name: &ctx.prefix,
+                name: &ctx.profile.name,
             }),
         },
         |_| {},
@@ -1404,8 +1052,8 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
 // ============================================================================
 
 fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResult<()> {
-    let ix = ctx.index()?;
-    let excludes = ctx.excludes(&plan.excludes)?;
+    let ix = ctx.profile.index()?;
+    let excludes = ctx.profile.excludes(&plan.excludes)?;
     let roots = &plan.roots;
     print_scan(ctx, &scan::scan(&ix, roots, &excludes)?);
     pass(ctx, &ix, args)?;
@@ -1423,7 +1071,9 @@ fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResul
         if r.queued > 0 {
             say!(ctx, "{} change(s) queued", r.queued);
         }
-        if r.queued > 0 || (!args.dry_run && ix.catalog_pending()? && ctx.catalog_key().is_some()) {
+        if r.queued > 0
+            || (!args.dry_run && ix.catalog_pending()? && ctx.profile.catalog_key().is_some())
+        {
             if let Err(e) = pass(ctx, &ix, args) {
                 // Keep watching through transient failures (network down, token refresh, …).
                 eprintln!(
@@ -1441,60 +1091,17 @@ fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResul
 // restore
 // ============================================================================
 
-/// Restore `path`'s last uploaded version from a self-hosted server. Needs this prefix's local
-/// index (it holds the sealed per-file keys) and private key. Every chunk's SHA-1 and JAMCRC and
-/// the whole file's SHA-1 are verified before the output is moved into place.
+/// Restore `path`'s last uploaded version from a self-hosted server (see `profile::restore`).
 fn restore(ctx: &Ctx, path: &Path, to: &Path) -> AnyResult<()> {
-    if ctx.targets_backblaze() {
-        return Err("restore is unsupported for Backblaze destinations. Use a self-hosted glaze server with this command.".into());
-    }
-    if to.exists() {
-        return Err(format!("{}: already exists", to.display()).into());
-    }
+    let n = profile::restore(&ctx.profile, ctx.rt.handle(), path, to)?;
     let key = std::path::absolute(path)?;
-    let key = key.to_str().ok_or("non-UTF-8 path")?;
-    let ix = ctx.index()?;
-    let keys = ctx.data_keys()?;
-    let live = LiveClient::new(LiveEndpoints::default(), Some(ctx.identity()?))?;
-    let hs = ctx
-        .rt
-        .block_on(live.sync_host_info("1234", "none", false))?;
-
-    let tmp = to.with_extension("bzclient-partial");
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-    let r = upload::restore_file(
-        &ix,
-        key,
-        &keys,
-        |c| {
-            ctx.rt
-                .block_on(live.fetch_chunk(&hs, c.file_id))
-                .map_err(|e| bzengine::Error::Other(e.to_string()))
-        },
-        &mut out,
-    )
-    .map_err(|e| e.to_string())
-    .and_then(|n| {
-        use std::io::Write;
-        out.flush().map_err(|e| e.to_string())?;
-        Ok(n)
-    });
-    drop(out);
-    match r {
-        Ok(n) => {
-            std::fs::rename(&tmp, to)?;
-            say!(
-                ctx,
-                "restored {key} → {} ({n} bytes, verified)",
-                to.display()
-            );
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e.into())
-        }
-    }
+    say!(
+        ctx,
+        "restored {} → {} ({n} bytes, verified)",
+        key.display(),
+        to.display()
+    );
+    Ok(())
 }
 
 /// Print holding conditions to stderr in the `status --check` format, with an optional
@@ -1514,7 +1121,7 @@ fn print_holds(tag: &str, holds: &[(&'static str, String)]) {
 fn health_report(
     ix: &Index,
     dir: &Path,
-    meta: &PrefixMeta,
+    meta: &ProfileMeta,
     backblaze: bool,
     identity_exists: bool,
     registered: bool,
@@ -1588,40 +1195,39 @@ fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
             println!("{line}");
         }
     };
-    let backblaze = ctx.targets_backblaze();
-    let registered = ctx.identity().is_ok();
-    let ix = ctx.index()?;
-    let meta = ctx.meta();
+    let backblaze = ctx.profile.targets_backblaze();
+    let registered = ctx.profile.identity().is_ok();
+    let ix = ctx.profile.index()?;
+    let meta = ctx.profile.meta();
     let report = health_report(
         &ix,
-        &ctx.root,
+        &ctx.profile.root,
         &meta,
         backblaze,
-        ctx.identity_path().exists(),
+        ctx.profile.identity_path().exists(),
         registered,
         options,
     )?;
     let holds = report.conditions;
-    match ctx.identity() {
+    match ctx.profile.identity() {
         Ok(id) => out(&format!(
             "host: account={} cluster={} hguid={} server={}",
             id.account_id,
             id.cluster_num,
             id.hguid,
-            ctx.meta().server.unwrap_or_else(|| "?".into())
+            ctx.profile.meta().server.unwrap_or_else(|| "?".into())
         )),
         Err(_) => {
             out("host: not registered (run `bzclient signin`)");
         }
     }
-    if ctx.identity_path().exists() {
-        let state = if backblaze {
-            "unsupported (Backblaze destination)"
-        } else if ctx.catalog_key().is_some() {
-            "ready"
-        } else {
-            "not set up — run `bzclient recovery setup` (this backup's data key is escrowed with the server)"
-        };
+    let recovery = match ctx.profile.recovery_state() {
+        RecoveryState::Unregistered => None,
+        RecoveryState::Unsupported => Some("unsupported (Backblaze destination)"),
+        RecoveryState::Ready => Some("ready"),
+        RecoveryState::NotSetUp => Some("not set up — run `bzclient recovery setup` (this backup's data key is escrowed with the server)"),
+    };
+    if let Some(state) = recovery {
         out(&format!("recovery: {state}"));
     }
     match report.last_backup_at {
@@ -1662,8 +1268,8 @@ fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
     }
     out(&format!(
         "prefix: {} (state: {})",
-        ctx.prefix,
-        ctx.root.display()
+        ctx.profile.name,
+        ctx.profile.root.display()
     ));
     if !meta.sources.is_empty() {
         out(&format!("sources: {}", meta.sources.join(", ")));
@@ -1685,7 +1291,12 @@ fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
         out(&format!("excludes: {}", meta.excludes.join(", ")));
     }
     if check {
-        notify_transitions(options.notify_cmd, &ctx.root, &ctx.prefix, &holds)?;
+        notify_transitions(
+            options.notify_cmd,
+            &ctx.profile.root,
+            &ctx.profile.name,
+            &holds,
+        )?;
     }
     if check && !holds.is_empty() {
         print_holds("", &holds);
