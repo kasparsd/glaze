@@ -98,6 +98,8 @@ export type IssueAction =
 
 export interface Issue {
   id: string;
+  /** Set when the issue belongs to one destination and goes away with it. */
+  destination?: DestinationKind;
   severity: 'warning' | 'error' | 'info';
   title: string;
   detail: string;
@@ -185,4 +187,46 @@ export interface PhoneBackup {
   running: boolean;
   /** 0–100 while running. */
   progress: number;
+}
+
+export type DestinationKind = 'glaze' | 'backblaze';
+export type SecondFactor = 'totp' | 'sms';
+
+/**
+ * Where backups go. Screens read these capabilities and never test "is this
+ * Backblaze?" (docs/apps/destinations.md). Fields after `readsPaths` are
+ * presentation details, not capabilities.
+ */
+export interface Destination {
+  kind: DestinationKind;
+  /** "Home server", "Backblaze". */
+  name: string;
+  /** Glaze servers only. */
+  url?: string;
+  factors: SecondFactor[];
+  /** Create account / forgot password live on the provider's website. */
+  accountLinks: boolean;
+  restore: 'direct' | 'web-request' | 'unavailable';
+  licencePerBackup: boolean;
+  /** Continue an old computer's backup. */
+  adoptBackup: boolean;
+  /** Does the server see file names. */
+  readsPaths: boolean;
+  /** Where "Create account" and "Forgot password" go, when accountLinks. */
+  accountUrl?: string;
+  /** Glaze servers: owner = exactly one account; replica = admin-provisioned. */
+  mode?: 'owner' | 'replica';
+  version?: string;
+  /** SHA-256 of a self-signed certificate the person chose to trust. */
+  fingerprint?: string;
+}
+
+/** What `GET /glaze/v1/info` answered, shown before anything secret is asked. */
+export interface ServerInfo {
+  url: string;
+  name: string;
+  version: string;
+  fingerprint?: string;
+  /** Plain http on localhost or a private network. */
+  insecure?: boolean;
 }

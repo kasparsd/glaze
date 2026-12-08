@@ -9,7 +9,7 @@
 
 <div class="app-content">
   {#if page === 'overview'}<OverviewPage {onopen} />
-  {:else if page === 'restore'}<RestorePane />
+  {:else if page === 'restore'}<RestorePane {onopen} />
   {:else if page === 'activity'}<ActivityPane />
   {/if}
 </div>

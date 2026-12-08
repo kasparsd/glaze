@@ -59,8 +59,8 @@ export const notes: Record<Platform, Record<Surface, string[]>> = {
     setup: ['Sign-in on the phone uses the same flow as desktop.'],
     settings: [
       'By default the phone is the safety net, not a backup source: it shows every computer, warns when one goes quiet, and gets files back from anywhere.',
-      'The whole iPhone is captured through the Mac: Finder makes encrypted backups over Wi-Fi, and Glaze uploads them. iCloud Photos and iCloud Drive are also backed up from the Mac. Neither needs an extra licence.',
-      '“Back up this iPhone” is experimental. It covers photos and folders picked in Files only, runs overnight while charging, and uses a computer licence. See docs/notes/2026-12-08-ios-backup-options.md.',
+      'The whole iPhone is captured through the Mac: Finder makes encrypted backups over Wi-Fi, and Glaze uploads them. iCloud Photos and iCloud Drive are also backed up from the Mac. Neither is a separate backup, so neither needs an extra licence where licences are per computer.',
+      '“Back up this iPhone” is experimental. It covers photos and folders picked in Files only, runs overnight while charging, and counts as a computer where backups are licensed per computer. See docs/notes/2026-12-08-ios-backup-options.md.',
       'Sign-in uses the same flow as desktop. Decrypting files asks for the private key and is behind Face ID.',
     ],
   },

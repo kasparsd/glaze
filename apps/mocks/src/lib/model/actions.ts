@@ -50,7 +50,7 @@ export function glanceActions(p: Platform): Action[] {
   if (store.signedIn && e.phase !== 'paused' && e.phase !== 'offline') {
     items.push({ id: 'pause', label: label(p, 'Pause backups'), icon: 'pause', submenu: pauseOptions(p) });
   }
-  const ready = store.restores.filter((r) => r.state === 'ready').length;
+  const ready = store.readyRestores;
   items.push(
     { id: 'open', label: label(p, 'Open Glaze'), icon: 'shield-check', open: 'overview', separatorBefore: true },
     { id: 'restore', label: label(p, ready ? `Restore files (${ready} ready)…` : 'Restore files…'), icon: 'history', open: 'restore' },

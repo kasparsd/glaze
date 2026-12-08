@@ -21,7 +21,7 @@
   const issues = $derived(store.issuesOn(p));
   const run = $derived(store.engine.run);
   const cpu = $derived(store.engine.cpu.at(-1) ?? 0);
-  const ready = $derived(store.restores.filter((r) => r.state === 'ready').length);
+  const ready = $derived(store.readyRestores);
 </script>
 
 <div class="menu">
@@ -53,6 +53,10 @@
       {/each}
       {#if issues.length > 2}<li class="more">and {issues.length - 2} more</li>{/if}
     </ul>
+  {/if}
+
+  {#if store.signedIn && store.destination.restore === 'unavailable'}
+    <p class="note"><Icon name="info" size={14} /><span>Restores from {store.destination.name} aren’t available yet.</span></p>
   {/if}
 
   {#if ready}
@@ -113,6 +117,8 @@
   .issues li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-small); }
   .issues li :global(.g-icon) { color: var(--tone); margin-top: 1px; }
   .issues .more { color: var(--text-2); padding-left: 22px; }
+  .note { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-small); color: var(--text-2); }
+  .note :global(.g-icon) { margin-top: 1px; color: var(--warn); }
   .actions { display: flex; gap: 8px; }
   .ready { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-small); font-weight: 600; text-align: left; cursor: default; }
   .ready span { flex: 1; }

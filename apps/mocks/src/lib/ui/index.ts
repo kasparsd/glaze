@@ -7,6 +7,7 @@ export { default as Group } from './Group.svelte';
 export { default as Icon } from './Icon.svelte';
 export { default as Menu } from './Menu.svelte';
 export { default as Logo } from './Logo.svelte';
+export { default as OptionCard } from './OptionCard.svelte';
 export { default as ProgressBar } from './ProgressBar.svelte';
 export { default as Row } from './Row.svelte';
 export { default as Segmented } from './Segmented.svelte';

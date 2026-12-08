@@ -4,6 +4,7 @@
   import { notes } from './notes';
   import { scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
   import { platformNames } from '../lib/model/platform';
+  import type { DestinationKind } from '../lib/model/types';
   import { status } from '../lib/model/status';
   import type { PageId, PaneId } from '../lib/screens/settings/panes';
   import type { Platform } from '../lib/model/types';
@@ -22,6 +23,7 @@
     return {
       focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
       scenario: (params.get('scenario') ?? 'protected') as ScenarioId,
+      dest: (params.get('dest') === 'glaze' ? 'glaze' : 'backblaze') as DestinationKind,
       dark: params.get('theme') === 'dark',
       page: pageIds.find((x) => x === params.get('page')),
       pane: paneIds.find((x) => x === params.get('pane')),
@@ -30,7 +32,9 @@
   const initial = parse();
   let focus = $state(initial.focus);
   let dark = $state(initial.dark);
-  store.load(initial.scenario in scenarios ? initial.scenario : 'protected');
+  // Destination first: some scenarios (unreachable server, changed certificate) only exist for a Glaze server.
+store.setDestination(initial.dest);
+store.load(initial.scenario in scenarios ? initial.scenario : 'protected');
 
   // Which page / settings pane each platform shows. Shared by every surface so
   // the glance menu lands on the right view.
@@ -45,7 +49,7 @@
   }
 
   $effect(() => {
-    let q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}`;
+    let q = `?scenario=${store.scenario}${store.destination.kind === 'glaze' ? '&dest=glaze' : ''}${dark ? '&theme=dark' : ''}`;
     if (focus?.surface === 'app') q += `&page=${pages[focus.platform]}`;
     if (focus?.surface === 'settings') q += `&pane=${panes[focus.platform]}`;
     const path = focus ? `${focus.platform}/${focus.surface}` : 'matrix';
@@ -58,6 +62,7 @@
       const next = parse();
       focus = next.focus;
       dark = next.dark;
+      if (next.dest !== store.destination.kind) store.setDestination(next.dest);
       if (next.focus && next.page) pages[next.focus.platform] = next.page;
       if (next.scenario !== store.scenario && next.scenario in scenarios) loadScenario(next.scenario as ScenarioId, next.pane);
       else if (next.focus && next.pane) panes[next.focus.platform] = next.pane;
@@ -110,6 +115,13 @@
         <span>Scenario</span>
         <select value={store.scenario} onchange={(e) => loadScenario(e.currentTarget.value as ScenarioId)}>
           {#each Object.entries(scenarios) as [id, s] (id)}<option value={id}>{s.label}</option>{/each}
+        </select>
+      </label>
+      <label>
+        <span>Destination</span>
+        <select value={store.destination.kind} onchange={(e) => store.setDestination(e.currentTarget.value as DestinationKind)}>
+          <option value="backblaze">Backblaze</option>
+          <option value="glaze">Home server</option>
         </select>
       </label>
       <button class="theme" onclick={() => (dark = !dark)}>{dark ? '☾ Dark' : '☀︎ Light'}</button>

@@ -1,5 +1,5 @@
 import type {
-  Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, PhoneBackup,
+  Destination, DestinationKind, Account, ActivityEvent, BackupSource, Computer, ExcludeRule, FileNode, FileVersion, Issue, PhoneBackup,
   PreparedRestore, Settings,
 } from './types';
 
@@ -195,3 +195,46 @@ export const activity = (): ActivityEvent[] => [
   { id: 'a4', at: ago(26 * HOUR), kind: 'drive', title: 'Photos SSD connected', detail: '1,204 new photos queued' },
   { id: 'a5', at: ago(3 * DAY), kind: 'settings', title: 'Excluded “Disk images”', detail: 'Saves 22 GB' },
 ];
+
+const backblaze: Destination = {
+  kind: 'backblaze', name: 'Backblaze', factors: ['sms', 'totp'], accountLinks: true,
+  // Glaze uploads can't be restored from Backblaze until the engine uses its key scheme.
+  restore: 'unavailable', licencePerBackup: true, adoptBackup: true, readsPaths: true,
+  accountUrl: 'https://www.backblaze.com/',
+};
+
+const homeServer: Destination = {
+  kind: 'glaze', name: 'Home server', url: 'https://backup.example.com', factors: ['totp'], accountLinks: false,
+  restore: 'direct', licencePerBackup: false, adoptBackup: false, readsPaths: false,
+  mode: 'owner', version: '0.9.2',
+};
+
+/** A fresh copy of a destination, with optional overrides (a connected server's own name and address). */
+export const destination = (kind: DestinationKind, overrides: Partial<Destination> = {}): Destination => ({
+  ...(kind === 'backblaze' ? backblaze : homeServer),
+  ...overrides,
+});
+
+/** Backups the account already has, so naming this computer can offer to continue one. */
+export const existingBackups = (kind: DestinationKind): string[] =>
+  kind === 'backblaze'
+    ? ['Alex’s MacBook Pro', 'ALEX-LAPTOP', 'thinkpad', 'Studio iMac', 'Living Room PC', 'homelab']
+    : ['Studio iMac', 'homelab'];
+
+/** Issues that only exist for one destination. */
+export const destinationIssues = (name: string): Record<string, Issue> => ({
+  'server-unreachable': {
+    id: 'server-unreachable', severity: 'warning', destination: 'glaze',
+    title: `Can’t reach ${name}`,
+    detail: 'Your internet connection is fine, but the server isn’t answering. Backups resume when it’s back.',
+    action: { label: 'Try again', kind: 'retry' },
+  },
+  'cert-changed': {
+    id: 'cert-changed', severity: 'error', destination: 'glaze',
+    title: `${name}’s identity changed`,
+    detail: 'Its certificate no longer matches the one you trusted, so uploads are stopped. This can be a renewed certificate, or someone intercepting the connection.',
+    action: { label: 'Review certificate…', kind: 'open-settings' },
+  },
+});
+
+export const SELF_SIGNED_FINGERPRINT = '3A:9F:C2:71:0B:5E:D8:44:A6:19:E3:7C:52:B0:8D:F1:26:C4:9A:37:6E:01:BB:58:D2:4F:93:AC:15:E7:60:2D';

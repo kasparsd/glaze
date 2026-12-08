@@ -42,8 +42,8 @@
 
 {#if apple.length}
   <Group title={p === 'windows' ? 'Cloud folders and iPhone' : 'iCloud and iPhone'} footer={p === 'macos'
-    ? 'Most people’s photos only exist in iCloud. These count toward this computer’s backup, so they need no extra licence. iPhone backups need Full Disk Access.'
-    : 'OneDrive is built in. iCloud needs iCloud for Windows and the Apple Devices app. All count toward this computer’s backup, so they need no extra licence.'}>
+    ? `Most people’s photos only exist in iCloud. These count toward this computer’s backup${store.destination.licencePerBackup ? ', so they need no extra licence' : ''}. iPhone backups need Full Disk Access.`
+    : `OneDrive is built in. iCloud needs iCloud for Windows and the Apple Devices app. All count toward this computer’s backup${store.destination.licencePerBackup ? ', so they need no extra licence' : ''}.`}>
     {#each apple as s (s.id)}
       <Row title={sourceLabel(p, s)} subtitle="{where(s)} · {f.bytes(s.bytes)}" icon={icon(s)} iconTone={s.included ? 'busy' : undefined}>
         {#if s.note}<span class="note">{s.note}</span>{/if}

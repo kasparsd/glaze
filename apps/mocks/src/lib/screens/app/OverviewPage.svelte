@@ -10,7 +10,7 @@
   import { homePath, label, usePlatform } from '../../model/platform';
   import * as f from '../../model/format';
   import type { Target } from '../settings/panes';
-  import SignIn from '../settings/SignIn.svelte';
+  import SetupDestination from '../destination/SetupDestination.svelte';
 
   let { onopen }: { onopen?: (t: Target) => void } = $props();
 
@@ -20,7 +20,7 @@
   const run = $derived(store.engine.run);
   // On Overview the issues are already listed, so a button that opens Overview is dropped.
   const primary = $derived.by(() => { const a = primaryAction(p); return a?.open === 'overview' ? null : a; });
-  const ready = $derived(store.restores.filter((r) => r.state === 'ready').length);
+  const ready = $derived(store.readyRestores);
   const canPause = $derived(store.signedIn && store.engine.phase !== 'paused' && store.engine.phase !== 'offline');
   let pauseOpen = $state(false);
 
@@ -31,7 +31,7 @@
 </script>
 
 {#if store.health(p) === 'signed-out'}
-  <SignIn />
+  <SetupDestination />
 {:else}
   <div class="overview">
     <section class="hero tone-{s.tone}">
@@ -73,10 +73,26 @@
           <Callout tone={i.severity === 'error' ? 'error' : i.severity === 'info' ? 'info' : 'warn'} title={i.title} ondismiss={i.severity === 'info' && !i.action ? () => store.resolve(i.id) : undefined}>
             {i.detail}
             {#snippet actions()}
-              {#if i.action}<Button small onclick={() => store.resolve(i.id)}>{label(p, i.action!.label)}</Button>{/if}
+              {#if i.action}<Button small onclick={() => (i.id === 'cert-changed' ? onopen?.('account') : store.resolve(i.id))}>{label(p, i.action!.label)}</Button>{/if}
             {/snippet}
           </Callout>
         {/each}
+      </section>
+    {/if}
+
+    {#if store.destination.restore === 'unavailable' || !store.keyNoticeDismissed}
+      <section class="issues">
+        {#if store.destination.restore === 'unavailable'}
+          <Callout tone="warn" title="Restores from {store.destination.name} aren’t available yet">
+            Your files are being uploaded, but Glaze can’t bring them back from {store.destination.name} yet. Until it can, this backup isn’t fully protected.
+            {#snippet actions()}<Button small onclick={() => onopen?.('restore')}>{label(p, 'Learn more')}</Button>{/snippet}
+          </Callout>
+        {/if}
+        {#if !store.keyNoticeDismissed}
+          <Callout tone="info" title="Your encryption key is only on this computer" ondismiss={() => (store.keyNoticeDismissed = true)}>
+            If you lose this computer, you won’t be able to restore this backup. A recovery key you can save elsewhere is coming.
+          </Callout>
+        {/if}
       </section>
     {/if}
 

@@ -36,7 +36,17 @@ export function status(p: Platform): Status {
     case 'seeding':
       return { health: h, tone: 'busy', icon: 'upload', headline: 'First backup in progress', detail: `${f.bytes(r!.bytesDone)} of ${f.bytes(r!.bytesTotal)} · about ${eta} left`, progress };
     case 'attention': {
-      const n = store.issuesOn(p).length;
+      const list = store.issuesOn(p);
+      const dest = list.length === 1 ? list[0] : null;
+      // A lone destination problem says what it is; an unreachable server is not "offline".
+      if (dest?.destination) {
+        return {
+          health: h, tone: dest.severity === 'error' ? 'error' : 'warn',
+          icon: dest.id === 'server-unreachable' ? 'cloud-off' : 'alert-triangle',
+          headline: dest.title, detail: `Last backup ${f.ago(e.lastCompleted, now)}`, progress: null,
+        };
+      }
+      const n = list.length;
       return { health: h, tone: 'warn', icon: 'alert-triangle', headline: `${n} ${n === 1 ? 'thing needs' : 'things need'} attention`, detail: `Last backup ${f.ago(e.lastCompleted, now)}`, progress: null };
     }
     case 'paused': {

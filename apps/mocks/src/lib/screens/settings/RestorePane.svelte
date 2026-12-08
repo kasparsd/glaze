@@ -3,19 +3,29 @@
    * Restore is the moment of truth. Optimise for: find it fast (search or
    * browse), pick the right version, get it back without overwriting anything.
    *
-   * API reality (docs/protocol/spec.md §6): *creating* a restore is a website
-   * action today; listing prepared restores (restoreinfo) and downloading them
-   * is all client API, with download links re-minted on every poll. So the app
-   * hands the request to backblaze.com, then picks the result up by itself.
+   * What Restore does depends on the destination's `restore` capability:
+   *  - 'direct': the client fetches, verifies and decrypts chunks itself, so
+   *    "Restore…" finishes in the app (a Glaze server today);
+   *  - 'unavailable': the destination can't produce Glaze's files, so the page
+   *    says so plainly and offers no request flow (Backblaze, until the engine
+   *    uploads in a scheme it can restore);
+   *  - 'web-request': created on the provider's website, picked up by the app
+   *    (kept, currently unused).
    */
-  import { Badge, Button, Callout, Group, Icon, ProgressBar, Row, Segmented, TextField } from '../../ui';
+  import { Badge, Button, Callout, Group, Icon, ProgressBar, Row, Segmented, Select, TextField } from '../../ui';
   import { store } from '../../model/store.svelte';
-  import { homePath, terms, usePlatform } from '../../model/platform';
+  import { homePath, label, terms, usePlatform } from '../../model/platform';
+  import type { Target } from './panes';
   import type { FileNode } from '../../model/types';
   import * as f from '../../model/format';
   import PaneHeader from './PaneHeader.svelte';
 
+  let { onopen }: { onopen?: (t: Target) => void } = $props();
   const p = usePlatform();
+  const dest = $derived(store.destination);
+  const dr = $derived(store.directRestore);
+  let where = $state<'downloads' | 'desktop'>('downloads');
+  const wherePath = { downloads: 'Downloads › Glaze Restores', desktop: 'Desktop › Glaze Restores' } as const;
   let trail = $state<string[]>(['Documents', 'Writing']);
   let selected = $state<string | null>('novel — chapter 12.docx');
   let version = $state('v0');
@@ -53,10 +63,19 @@
   const icon = (n: FileNode) => n.kind === 'folder' ? 'folder' : /\.(heic|png|jpg)$/i.test(n.name) ? 'image' : /\.(mov|mp4)$/i.test(n.name) ? 'film' : /\.(wav|mp3)$/i.test(n.name) ? 'music' : 'file';
 </script>
 
-<PaneHeader title="Restore" subtitle="Get back any file from the last {store.account.retention}, including ones you deleted." />
+<PaneHeader title="Restore" subtitle={store.destination.licencePerBackup ? `Get back any file from the last ${store.account.retention}, including ones you deleted.` : 'Get back any file or earlier version, including ones you deleted.'} />
 
-{#if store.restores.length}
-  <Group title="Your restores" footer="Glaze checks for restores you request on backblaze.com and downloads them for you. Files go to Downloads › Glaze Restores and never overwrite anything.">
+{#if dest.restore === 'unavailable'}
+  <Callout tone="warn" title="Files can’t be restored from {dest.name} yet">
+    Glaze locks each file with a key that stays on this computer, and {dest.name} can’t unlock or rebuild files it didn’t encrypt itself. Until Glaze can upload in a form {dest.name} can restore, your backup is stored but can’t be brought back.
+    {#snippet actions()}
+      <Button small onclick={() => onopen?.('account')}>{label(p, 'Move to another destination…')}</Button>
+    {/snippet}
+  </Callout>
+  <p class="empty">Nothing here to restore from.</p>
+{:else}
+{#if dest.restore === 'web-request' && store.restores.length}
+  <Group title="Your restores" footer="Glaze checks for restores you request on {dest.name}’s website and downloads them for you. Files go to Downloads › Glaze Restores and never overwrite anything.">
     {#each store.restores as r (r.id)}
       <Row title={r.name} subtitle="{f.count(r.files)} {r.files === 1 ? "file" : "files"} · {f.bytes(r.bytes)} · requested {f.ago(r.requested, store.now)}{r.encrypted ? ' · unlocked with your private key on this computer' : ''}" icon={r.state === 'done' ? 'check-circle' : 'archive'} iconTone={r.state === 'done' ? 'ok' : 'busy'}>
         {#if r.state === 'downloading'}<div class="dl"><ProgressBar value={r.progress} /></div>{/if}
@@ -115,17 +134,40 @@
           <Row title={i === 0 ? `Latest · ${f.dateTime(v.at)}` : f.dateTime(v.at)} subtitle={f.bytes(v.bytes)} selected={version === v.id} onclick={() => { version = v.id; requested = null; }} />
         {/each}
       </Group>
-      {#if requested === file.name}
-        <Callout tone="info" title="Finish on backblaze.com">Confirm the restore in your browser. It shows up under Your restores when it’s ready, usually within minutes.</Callout>
+      {#if dest.restore === 'direct'}
+        {#if dr && dr.name === file.name}
+          {#if dr.state === 'restoring'}
+            <ProgressBar value={dr.progress} />
+            <p class="fine">Fetching, checking and unlocking “{dr.name}”… {Math.round(dr.progress)}%</p>
+          {:else}
+            <Callout tone="ok" title="Restored and verified" ondismiss={() => store.dismissDirectRestore()}>
+              “{dr.name}” was checked against your backup and saved to {dr.to}. Nothing was overwritten.
+              {#snippet actions()}<Button small>{terms[p].revealIn}</Button>{/snippet}
+            </Callout>
+          {/if}
+        {:else}
+          <Group>
+            <Row title="Restore to" icon="folder">
+              {#snippet trailing()}
+                <Select value={where} onchange={(v) => (where = v)} options={[{ value: 'downloads', label: 'Downloads › Glaze Restores' }, { value: 'desktop', label: 'Desktop › Glaze Restores' }]} />
+              {/snippet}
+            </Row>
+          </Group>
+          <Button variant="primary" icon="download" full disabled={dr?.state === 'restoring'} onclick={() => store.restoreDirect(file!.name, file!.bytes ?? 0, 1, wherePath[where])}>{label(p, 'Restore…')}</Button>
+          <p class="fine">Restores in Glaze, never over the original. No website needed.</p>
+        {/if}
+      {:else if requested === file.name}
+        <Callout tone="info" title="Finish on {dest.name}’s website">Confirm the restore in your browser. It shows up under Your restores when it’s ready, usually within minutes.</Callout>
       {:else}
-        <Button variant="primary" icon="external" full onclick={() => { requested = file!.name; store.requestRestore(file!.name, file!.bytes ?? 0, 1); }}>Restore this version…</Button>
-        <p class="fine">Opens backblaze.com to confirm. Glaze downloads it when it’s ready.</p>
+        <Button variant="primary" icon="external" full onclick={() => { requested = file!.name; store.requestRestore(file!.name, file!.bytes ?? 0, 1); }}>{label(p, 'Restore this version…')}</Button>
+        <p class="fine">Opens {dest.name}’s website to confirm. Glaze downloads it when it’s ready.</p>
       {/if}
     {:else}
       <p class="empty">Select a file to see its versions.</p>
     {/if}
   </aside>
 </div>
+{/if}
 
 <style>
   .toolbar { display: flex; gap: 10px; align-items: end; }
