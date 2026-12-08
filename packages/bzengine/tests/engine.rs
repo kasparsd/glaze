@@ -274,26 +274,27 @@ fn native_watcher_reports_changes() {
     let target = t.root.join("sub/watched.txt");
     std::thread::spawn(move || {
         let _ = bzengine::watch::watch(&[root], Duration::from_millis(200), |paths| {
-            let _ = tx.send(paths);
-            Ok(false)
+            Ok(tx.send(paths).is_ok()) // keep watching until the test stops listening
         });
     });
-    // Give the OS watcher a moment to arm, then write until an event arrives.
+    // Give the OS watcher a moment to arm, then write until a batch naming the target arrives.
+    // FSEvents (macOS) may first replay the fixture's own creation events, so earlier batches
+    // without the target are expected and skipped.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(&target, b"x").unwrap();
         if let Ok(paths) = rx.recv_timeout(Duration::from_secs(2)) {
-            let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            assert!(
-                paths.iter().any(|p| canon(p) == canon(&target)),
-                "{paths:?}"
-            );
-            break;
+            if paths.iter().any(|p| canon(p) == canon(&target)) {
+                break;
+            }
+            seen.extend(paths);
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "no watch event within 20s"
+            "no watch event for the target within 20s; saw {seen:?}"
         );
     }
 }
