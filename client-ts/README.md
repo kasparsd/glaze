@@ -76,10 +76,17 @@ BZ_LIVE=1 BZ_EMAIL=… BZ_PASSWORD=… npm run prod-flow   # live: sign in + reg
 
 The `bz_many_files_2` batch + `bzff32x` chunk format is now **fully reverse-engineered and
 byte-exact** (`src/bzmany2.ts`): `npm run bzmany2:verify` decodes a captured 563829-byte
-batch and re-encodes it to byte-identical output (index SHA-1 validated). The only field
-not yet pinned is the 4-byte per-chunk trailer checksum; a real upload additionally needs
-the correct chunk-payload encryption (per-file FEK), so `prod-flow` stops after opening the
-session rather than POSTing.
+batch and re-encodes it to byte-identical output (index SHA-1 validated).
+
+Large-file chunking is also characterised from the capture (see `../../LIVE-CAPTURE.md` §4):
+each bzff payload is `1 flag byte + AES-128-CBC ciphertext (whole blocks)` with no per-chunk
+sealed FEK (Backblaze-escrowed key); the standard large-file chunk is 3882 AES blocks
+(62112 B ciphertext, ≈62 KB plaintext); the bzff header carries no offset, so chunks are
+reassembled by fileId order. `planChunks` / `framePayload` model this.
+
+Not yet pinned: the 4-byte per-chunk trailer checksum, and a real upload additionally needs
+the correct chunk-payload encryption, so `prod-flow` stops after opening the session rather
+than POSTing.
 
 ## Design (same as Swift client, see ../client-swift/README.md)
 Event-driven (fs.watch, no periodic full scans), dirty-gated

@@ -168,9 +168,30 @@ chunk[count] (chunkLen bytes each):
 
 fguid layout: `<ver>_h<24hex hguid>_f<16hex fileId>_d<YYYYMMDD>_m<HHMMSS>_c<cluster3>_v<vault7>_t<target4>`
 
-The captured batch carried one small-file group (ids `e`,`f`) plus a large file split into
+The captured batch carried two small files (ids `e`,`f`) plus a large file split into
 62202-byte chunks (ids `7`–`c`,`10`–`12`). The only field not yet pinned is the 4-byte
 per-chunk trailer (a plaintext checksum, not a CRC32); everything else is reproduced exactly.
+
+### Large-file chunking (from the same capture)
+
+Measured over all 11 chunks:
+
+- **Each bzff payload = 1 header byte + AES-128-CBC ciphertext** — every payload length is
+  `≡ 1 (mod 16)` and `(payload-1)` is an exact multiple of 16 (block counts 37, 163,
+  3882 ×8, 3883 ×1). There is **no per-chunk sealed FEK** in the blob (consistent with the
+  escrowed/Backblaze-managed key: the 256-byte RSA-sealed key is not shipped per chunk).
+- **Fixed large-file chunk size**: the standard chunk is `3882` AES blocks = **62112 bytes of
+  ciphertext** (62202 total − 80 header − 9 trailer/bzend − 1 flag). Plaintext per chunk is
+  therefore ≈ 62 KB (62112 − PKCS7 pad). One chunk (`c`) is `3883` blocks (+16 bytes), i.e. a
+  chunk whose plaintext needed one extra block.
+- **The bzff header carries no offset/index/total** — `000000-------_n___` is byte-identical
+  across every chunk. So a large file is reassembled server-side by **fileId order** (the
+  monotonic `bzlastassignedfileid` counter), not by any in-chunk position field. The large
+  file's chunks here take consecutive fileIds `7`,`8`,`9`,`a`,`b`,`c`,`10`,`11`,`12`.
+- **type digit** (`bzff32`**`0`**`_` vs `bzff32`**`1`**`_`): only the batch's first entry (`e`)
+  is `0`; every other entry — including the 2698-byte *whole* small file `f` — is `1`. So the
+  digit is not "small file vs chunk"; it appears to mark the batch's lead entry. Exact
+  semantics need a second capture to confirm.
 
 Response `200` (98 bytes):
 ```xml

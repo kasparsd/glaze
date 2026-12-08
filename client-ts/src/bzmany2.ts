@@ -28,6 +28,36 @@
 
 import { createHash } from 'node:crypto';
 
+// --- Large-file chunking (measured from the capture; LIVE-CAPTURE.md §4) ---------------
+export const AES_BLOCK = 16;
+/** Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext. */
+export const STD_CHUNK_CIPHERTEXT = 3882 * AES_BLOCK;        // 62112 bytes
+/** Per-chunk bzff overhead: 80-byte header + 1 flag byte + "bzend"(5) + trailer(4). */
+export const CHUNK_OVERHEAD = 80 + 1 + 5 + 4;               // 90 bytes
+
+/**
+ * A bzff payload is `1 flag byte + AES-128-CBC ciphertext (whole 16-byte blocks)` — no
+ * per-chunk sealed FEK (the key is Backblaze-escrowed). This frames that structure.
+ */
+export function framePayload(flag: number, ciphertext: Buffer): Buffer {
+  if (ciphertext.length % AES_BLOCK !== 0) throw new Error('ciphertext must be a multiple of 16');
+  return Buffer.concat([Buffer.from([flag & 0xff]), ciphertext]);
+}
+
+/**
+ * Model the chunk boundaries for a large file of `plaintextSize` bytes, given the plaintext
+ * chunk size (default ≈ the observed 62112-ct chunk, i.e. 62112 − 16 pad = 62096). Returns
+ * the plaintext length of each chunk; the last is the remainder. Reassembly is by order.
+ */
+export function planChunks(plaintextSize: number, chunkPlaintext = STD_CHUNK_CIPHERTEXT - AES_BLOCK): number[] {
+  if (plaintextSize <= chunkPlaintext) return [plaintextSize];
+  const out: number[] = [];
+  for (let off = 0; off < plaintextSize; off += chunkPlaintext) {
+    out.push(Math.min(chunkPlaintext, plaintextSize - off));
+  }
+  return out;
+}
+
 export const BZMANY2_MAGIC = Buffer.from('bz_many_files_2', 'ascii');
 export const BZMANY2_LEAD = Buffer.from('0', 'ascii');
 const FGUID_LEN = 83;

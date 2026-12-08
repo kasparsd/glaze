@@ -10,7 +10,10 @@
 
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { encodeBzffChunk, encodeBzmany2, decodeBzmany2, type Bzmany2Entry } from './bzmany2.ts';
+import {
+  encodeBzffChunk, encodeBzmany2, decodeBzmany2, decodeBzffChunk, planChunks,
+  AES_BLOCK, STD_CHUNK_CIPHERTEXT, type Bzmany2Entry,
+} from './bzmany2.ts';
 import { makeProdFguid } from './bzformat.ts';
 
 function assert(c: unknown, m: string): void { if (!c) throw new Error('FAIL: ' + m); }
@@ -47,6 +50,20 @@ function realSample(path: string): void {
   console.log(`real sample ${path}: OK`);
   console.log(`  ${orig.length} bytes · fguid=${dec.fguid}`);
   console.log(`  ${dec.entries.length} chunks, ids: ${dec.entries.map((e) => e.fileId.toString(16)).join(',')}`);
+
+  // chunking model: every bzff payload is 1 flag byte + whole AES blocks; large-file
+  // chunks share the standard ciphertext length.
+  let std = 0;
+  for (const e of dec.entries) {
+    const c = decodeBzffChunk(e.chunk);
+    assert((c.payload.length - 1) % AES_BLOCK === 0, `chunk ${c.fileId} payload is 1 + n*16`);
+    if (c.payload.length - 1 === STD_CHUNK_CIPHERTEXT) std++;
+  }
+  assert(std >= 1, 'at least one standard-size large-file chunk present');
+  const n = dec.entries.length;
+  const cp = STD_CHUNK_CIPHERTEXT - AES_BLOCK;
+  assert(planChunks(cp * 3, cp).length === 3 && planChunks(cp * 3 + 10, cp).length === 4, 'planChunks splits by fixed size');
+  console.log(`  chunking: ${std}/${n} chunks at the standard ${STD_CHUNK_CIPHERTEXT}-byte ciphertext; all payloads = 1 + n·16`);
 }
 
 try {
