@@ -58,19 +58,53 @@ trailer  4  raw    JAMCRC (little-endian) over header..qbzend
 
 ### Backblaze default-account payload
 
-The re-extracted official-client chunks use a 256-byte envelope immediately
-after the 80-byte header. The AES ciphertext starts at byte 336.
+The payload the pod stores is opaque to the pod — it validates framing only (see
+below) — so two layouts coexist:
 
-```text
-RSA-2048 PKCS#1 v1.5(AES-128 key[16] || IV[16]) + AES-128-CBC ciphertext
+**Real Backblaze client (recovered & verified, see capture-log §7):**
+
+```
+sealed_FEK(256) + AES-128-CBC ciphertext
 ```
 
-The envelope is sealed to the public half of the RSA key escrowed at
-registration. AES-CBC uses PKCS#7 padding. Several decrypted samples
-zlib-decompressed into nested bz records. The full set of inner records and
-the selection of compressed records remain open. The observed envelope is
-specific to the tested default account. The passphrase-enabled format remains
-unverified. [Capture evidence](capture-log.md#backblaze-chunk-encryption)
+- **sealed_FEK(256)** — exactly one RSA-2048 block, the per-file key sealed with
+  **PKCS#1 v1.5 (type 2)** to the account's **escrowed** public key
+  (`at_install_time_add_host`; on a passphrase account, to the `set_pek` key
+  instead). It unseals to 32 bytes = **AES-128 key(16) ‖ IV(16)**.
+- **ciphertext** = `AES-128-CBC( zlib( inner data ) )`, PKCS#7-padded (the
+  plaintext begins with the zlib header `78 9c`).
+- There is **no leading flag byte and no plaintext IV** in real chunks; the IV
+  rides inside the sealed block, and the chunk's leading byte is just byte 0 of the
+  random RSA block (hence the varied `0x77`/`0x86`/… leading bytes earlier mistaken
+  for a "flag").
+- **Privacy consequence:** on a no-passphrase account the key is sealed to the
+  escrowed key that Backblaze holds, so **Backblaze can decrypt every non-PEK
+  backup** (proven by decrypting real captured chunks with the escrow key alone).
+
+**glaze client (today):**
+
+```
+flag(1=0x7d) + IV(16) + AES-128-CBC ciphertext
+```
+
+glaze keeps its own AES key/IV locally and ships no sealed FEK, so glaze uploads
+are restorable only by glaze — **not** by Backblaze's own tools. To make glaze
+uploads BB-restorable, glaze must write the real layout above (seal its key+IV as a
+256-byte PKCS#1-v1.5 block to the account's escrow/PEK pubkey at the start of each
+chunk payload).
+
+Both layouts are immediately followed by the chunk's `qbzend` end marker (§3).
+
+- **end marker** — the real client writes `qbzend`, not `bzend`; the `q` (`0x71`)
+  is the marker's first byte. The pod requires it: a chunk whose encrypted region
+  is **not** terminated by `q` before `bzend` is rejected with `interrupted`
+  (CONFIRMED). This is what earlier notes called "the last payload byte must be
+  `0x71`" — it is the marker's `q`, not a ciphertext byte.
+- The payload body and length are otherwise opaque to the pod: it validates the
+  framing, `indexSha1`, each chunk's `contentSha1`, the header, and the `qbzend`
+  marker + JAMCRC trailer — nothing else. It does not decrypt or verify the payload.
+
+[Capture evidence](capture-log.md#encryption-key-backblazes-own-format--recovered-a-per-chunk-rsa-sealed-fek-solved)
 
 ### Official-client sizing, `bz_done` v5, and `bz_comb` catalog
 

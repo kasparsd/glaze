@@ -189,14 +189,39 @@ batch framing while treating payload bytes as opaque (`npm run bzmany2:verify`).
 
 ### Chunk sizing and ordering
 
-The 11-chunk Glaze sample previously led to claims about an official-client `0x7d`
-flag, a plaintext IV, and a fixed 62,112-byte ciphertext size. Those measurements
-describe the Glaze payload. The 2020 architecture notes describe 999 files or
-about 30 MB per batch, 15 MB and 100 MB file-size cutoffs, and 10 MB large-file
-parts. These are historical client sizing rules. The capture did not test
-production enforcement. The outer `bzff32x` header has no explicit offset,
-index, or total field. The Glaze sample uses type digit `0` for the first entry
-and `1` for the others.
+> **Correction.** The block counts and the "`0x7d` flag + IV + ciphertext, no sealed FEK" claim
+> below were measured over **glaze's own** `bz_many_files` upload (flag `0x7d`), *not* the real
+> client's chunks. The real client's per-chunk layout is different and **does** carry a sealed FEK —
+> see §7 "Encryption key … RECOVERED". The glaze-chunk measurements are kept here because they still
+> describe what glaze emits today.
+>
+> The 2020 architecture notes describe 999 files or about 30 MB per batch, 15 MB and 100 MB
+> file-size cutoffs, and 10 MB large-file parts — historical client sizing rules; the capture did
+> not test production enforcement.
+
+Measured over all 11 **glaze** chunks (flag `0x7d`, glaze keeps its AES key locally):
+
+- **Each bzff payload = `0x7d` flag byte + AES-128-CBC blob** — every payload length is
+  `≡ 1 (mod 16)` and `(payload-1)` is an exact multiple of 16 (block counts 37, 163,
+  3882 ×8, 3883 ×1). The leading 16 bytes of the blob are the CBC IV; the rest is ciphertext.
+  These glaze chunks have **no per-chunk sealed FEK** — glaze holds its own restore key out of band.
+  (The earlier "RSA-OAEP scan found zero hits" was looking for the wrong thing in the wrong chunks:
+  real BB chunks seal the FEK with **PKCS#1 v1.5**, not OAEP, and OpenSSL's implicit-rejection means
+  a v1.5 decrypt never raises — so that scan could not have found it even in a real chunk. The real
+  finding, from raw-modexp + strict-unpad + AES/zlib validation on the real client's chunks, is in
+  §7.)
+- **Fixed large-file chunk size**: the standard chunk is `3882` AES blocks = **62112 bytes of
+  encrypted payload** (62202 total − 80 header − 6 `qbzend` − 4 trailer). Plaintext per chunk is
+  therefore ≈ 62 KB (62112 − PKCS7 pad). One chunk (`c`) is `3883` blocks (+16 bytes), i.e. a
+  chunk whose plaintext needed one extra block.
+- **The bzff header carries no offset/index/total** — `000000-------_n___` is byte-identical
+  across every chunk. So a large file is reassembled server-side by **fileId order** (the
+  monotonic `bzlastassignedfileid` counter), not by any in-chunk position field. The large
+  file's chunks here take consecutive fileIds `7`,`8`,`9`,`a`,`b`,`c`,`10`,`11`,`12`.
+- **type digit** (`bzff32`**`0`**`_` vs `bzff32`**`1`**`_`): only the batch's first entry (`e`)
+  is `0`; every other entry — including the 2698-byte *whole* small file `f` — is `1`. So the
+  digit is not "small file vs chunk"; it appears to mark the batch's lead entry. Exact
+  semantics need a second capture to confirm.
 
 Response `200` (98 bytes):
 ```xml
@@ -347,11 +372,58 @@ and all six are included in JAMCRC.
 The round-trip compared bytes decrypted locally from the client's input. The
 experiment did not retrieve the upload from Backblaze.
 
-### Backblaze chunk encryption
+### Encryption key (Backblaze's own format) — RECOVERED: a per-chunk RSA-sealed FEK (SOLVED)
 
-The later capture analysis re-extracted official-client upload bodies and
-decrypted them offline using the RSA private key escrowed at registration. Its
-public modulus matched `userPub.pem`. The tested account used default encryption.
+**Correction of an earlier conclusion.** Earlier notes said "no per-chunk sealed FEK; the per-file
+key is managed out-of-band." That was **wrong**, and it was wrong for two avoidable reasons:
+(1) the measured "11 chunks" were *glaze's own* `bz_many_files` upload (flag `0x7d`, no seal — glaze
+keeps its key locally), not the real client's chunks; (2) the brute-force scan used **RSA-OAEP** and
+treated the **PKCS#1 v1.5** results as "padding-oracle false positives" — but modern
+`cryptography`/OpenSSL applies **implicit rejection**, so a v1.5 decrypt *never raises*; it returns
+pseudo-random bytes on failure. So the scan couldn't tell a real seal from garbage, and the real
+seal is v1.5, not OAEP.
+
+**What the real client actually does (recovered and verified).** Re-extracting the real
+`upload_batch_of_files` bodies from the capture (`flows.mitm` → `/api/upload_batch_of_files`) and
+scanning with **raw modular exponentiation + strict manual padding checks + an AES/PKCS#7/zlib
+validation step**, every real chunk carries its key. The real per-chunk payload is:
+
+```
+[80B bzff header] [256B RSA-2048 sealed FEK] [AES-128-CBC ciphertext] [qbzend 6B] [4B JAMCRC]
+```
+
+- **Sealed FEK** = the first 256 bytes of the payload (exactly one RSA-2048 block), **RSA-2048 /
+  PKCS#1 v1.5 (type 2)**, sealed to the account's **escrowed public key**. It unseals to a 32-byte
+  value = **AES-128 key(16) ‖ IV(16)**. (This is the slot the decoder's
+  `TestPrivKeyWithFirst400BytesOfBzffFile` looks in — it is in the first 400 bytes, right after the
+  80-byte header.)
+- **Ciphertext** = `AES-128-CBC( zlib( inner data ) )`, PKCS#7-padded. So the client pipeline is
+  **compress → AES-encrypt → RSA-seal the AES key into the chunk**.
+- There is **no separate `0x7d` flag byte and no plaintext IV** in real chunks (the IV rides inside
+  the sealed FEK). The `0x7d`/`0x77` leading-byte puzzle was an artefact: `0x7d` is glaze's own
+  marker, and in real chunks the leading byte is just byte 0 of the random RSA block.
+
+**Verified on real captured chunks, with the escrowed key alone:** unsealing payload[0:256] with
+`escrow_priv.pem` (modulus = `userPub.pem`) yields a key/IV that AES-CBC-decrypts the rest to valid
+PKCS#7, and the plaintext zlib-decompresses to real nested bz file records
+(`00000103_…_h<hguid>_f<fileid>_d20261208_m…`). Two chunks of one file recover the *same* key; three
+different files recover three different keys. Not a coincidence (strict v1.5 unpad ≈ 2⁻¹⁶ × exact
+32-byte length × valid PKCS#7 × valid zlib).
+
+**The privacy consequence (now proven, not inferred).** On a default (no-passphrase) account the FEK
+is sealed to the **escrowed** key, which Backblaze holds — so **Backblaze can decrypt every non-PEK
+backup**. This is demonstrated here by decrypting real production chunks with the escrowed key and
+nothing else, and it matches the server-side-decryption we already saw on restore (§8b). On a **PEK**
+account the FEK is instead sealed to the private-encryption-passphrase key (the `set_pek` pair), so
+Backblaze cannot read it without the passphrase; the test account has no PEK, so that leg stays
+inferred.
+
+**Consequence for our client.** For glaze uploads to be restorable by **Backblaze's own** tools
+(web Zip / official client), glaze must write this exact slot: seal its AES key+IV as a 256-byte
+RSA-2048/PKCS#1-v1.5 block to the account's escrow (or PEK) public key and place it at the start of
+each chunk payload — not the simplified `flag + IV + ct` glaze uses today (which only glaze can
+restore). No private or symmetric key is stored on the client's disk; only `userPub.pem`, whose pair
+is escrowed.
 
 ```text
 80-byte bzff32x header

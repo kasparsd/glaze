@@ -79,9 +79,10 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 
 | Item | Status |
 |---|---|
-| Official-client file key and IV | **CAPTURED** in a 256-byte RSA-2048 PKCS#1 v1.5 envelope. Recovered with the escrowed key |
-| Official-client compression | Verified zlib on several decrypted samples. Compression across record types remains open |
-| Passphrase-enabled accounts | Backblaze documents passphrase protection of its stored backup key. Envelope/key selection and the role of `enc_pass_key` remain unverified |
+| Chunk encryption = AES-128-CBC | **LIVE** — glaze round-trips its own key; real client uses the same cipher under a sealed FEK (below) |
+| Backblaze's **own** per-file key (sealed FEK) | **RECOVERED & PROVEN** — real chunk payload = `sealed_FEK(256) + AES-128-CBC ct`. The 256-byte block is the AES key+IV sealed with **RSA-2048 / PKCS#1 v1.5** to the account's **escrowed** pubkey (modulus = `userPub.pem`); ct = `AES-128-CBC(zlib(data))`. Verified by decrypting real captured chunks with the escrow key alone → zlib → nested bz records. Earlier "not recovered (OAEP scans negative)" was wrong: the seal is v1.5 not OAEP, and OpenSSL implicit-rejection means a v1.5 decrypt never raises. **Implies Backblaze can decrypt every non-PEK backup.** See capture-log §7. |
+| Official-client compression | Verified **zlib** on several decrypted samples. Compression across all record types remains open. |
+| Passphrase-enabled (PEK) accounts / `enc_pass_key` | Backblaze documents passphrase protection of the stored backup key; on a PEK account the FEK is sealed to the `set_pek` key instead of the escrow key. Envelope/key selection and the role of `enc_pass_key` remain unverified (test account has no passphrase). |
 
 ## Create Restore — session-gated, with two front doors
 
