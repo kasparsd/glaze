@@ -171,3 +171,204 @@ fn migrates_flat_layout_into_default() {
         .join("prefixes/default/keys/pek_private.der")
         .exists());
 }
+
+#[test]
+fn backup_records_paths_and_bare_backup_replays_them() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
+    std::fs::write(tree.path().join("skip.iso"), b"iso").unwrap();
+
+    // A bare backup on a fresh prefix has nothing to replay.
+    let mut c = bz(state.path());
+    c.args(["backup", "--dry-run"]);
+    let s = out(&mut c);
+    assert!(s.contains("none recorded"), "{s}");
+    c.assert().failure();
+
+    // Explicit paths + excludes are recorded in prefix.json …
+    let s = out(bz(state.path())
+        .args(["backup", "--dry-run", "--exclude", "**/*.iso"])
+        .arg(tree.path()));
+    assert!(s.contains("scan: 1 files"), "{s}");
+    let meta: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta["name"], "default");
+    assert_eq!(meta["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(meta["excludes"][0], "**/*.iso");
+
+    // … and a bare backup (or scan) replays them, excludes included.
+    std::fs::write(tree.path().join("b.txt"), b"beta").unwrap();
+    let s = out(bz(state.path()).args(["backup", "--dry-run"]));
+    assert!(s.contains("scan: 2 files"), "{s}");
+    assert!(s.contains("1 excluded"), "recorded excludes replayed:\n{s}");
+    let s = out(bz(state.path()).arg("status"));
+    assert!(
+        s.contains("sources: ") && s.contains("excludes: **/*.iso"),
+        "{s}"
+    );
+}
+
+#[test]
+fn scan_does_not_record_paths() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
+    out(bz(state.path()).arg("scan").arg(tree.path()));
+    let s = out(bz(state.path()).args(["status", "--all"]));
+    assert!(s.contains("no recorded paths"), "{s}");
+}
+
+#[test]
+fn backup_all_and_scan_all_cover_every_recorded_prefix() {
+    let state = tempfile::tempdir().unwrap();
+    let tree_a = tempfile::tempdir().unwrap();
+    let tree_b = tempfile::tempdir().unwrap();
+    std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
+    for n in ["b1.txt", "b2.txt"] {
+        std::fs::write(tree_b.path().join(n), b"beta").unwrap();
+    }
+    out(bz(state.path())
+        .args(["--prefix", "alpha", "backup", "--dry-run"])
+        .arg(tree_a.path()));
+    out(bz(state.path())
+        .args(["--prefix", "beta", "backup", "--dry-run"])
+        .arg(tree_b.path()));
+    // A prefix that was only scanned has no recorded paths and is skipped.
+    out(bz(state.path())
+        .args(["--prefix", "gamma", "scan"])
+        .arg(tree_a.path()));
+
+    let s = out(bz(state.path()).args(["status", "--all"]));
+    assert!(s.contains("alpha") && s.contains("1 path"), "{s}");
+
+    std::fs::write(tree_b.path().join("b3.txt"), b"beta").unwrap();
+    let mut c = bz(state.path());
+    c.args(["backup", "--all", "--dry-run"]);
+    let s = out(&mut c);
+    c.assert().success();
+    assert!(s.contains("[alpha] scan: 1 files"), "{s}");
+    assert!(s.contains("[alpha] dry run: would upload 1 file(s)"), "{s}");
+    assert!(s.contains("[beta] scan: 3 files"), "{s}");
+    assert!(s.contains("[beta] dry run: would upload 3 file(s)"), "{s}");
+    assert!(s.contains("[gamma] skipped: no recorded paths"), "{s}");
+
+    let s = out(bz(state.path()).args(["scan", "--all"]));
+    assert!(
+        s.contains("[alpha] scan: 1 files") && s.contains("[beta] scan: 3 files"),
+        "{s}"
+    );
+
+    // --all takes no paths or excludes: those come from each prefix.
+    let mut c = bz(state.path());
+    c.args(["backup", "--all"]).arg(tree_a.path());
+    c.assert().failure();
+}
+
+#[test]
+fn backup_all_continues_past_a_failing_prefix() {
+    let state = tempfile::tempdir().unwrap();
+    let tree_a = tempfile::tempdir().unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
+    out(bz(state.path())
+        .args(["--prefix", "alpha", "backup", "--dry-run"])
+        .arg(tree_a.path()));
+    out(bz(state.path())
+        .args(["--prefix", "beta", "backup", "--dry-run"])
+        .arg(gone.path()));
+    let gone_path = gone.path().to_path_buf();
+    drop(gone); // beta's recorded path no longer exists
+
+    let mut c = bz(state.path());
+    c.args(["backup", "--all", "--dry-run"]);
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("[alpha] dry run: would upload 1 file(s)"), "{s}");
+    assert!(s.contains("[beta] error:"), "{s}");
+    assert!(s.contains("failed for prefix(es): beta"), "{s}");
+    assert!(!gone_path.exists());
+}
+
+#[test]
+fn watch_all_with_nothing_recorded_is_a_clear_error() {
+    let state = tempfile::tempdir().unwrap();
+    let mut c = bz(state.path());
+    c.args(["watch", "--all", "--dry-run"]);
+    let s = out(&mut c);
+    c.assert().failure();
+    assert!(s.contains("no prefix has recorded paths"), "{s}");
+}
+
+#[test]
+fn watch_all_runs_one_loop_per_prefix() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command as Std, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let state = tempfile::tempdir().unwrap();
+    let tree_a = tempfile::tempdir().unwrap();
+    let tree_b = tempfile::tempdir().unwrap();
+    std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
+    std::fs::write(tree_b.path().join("b.txt"), b"beta").unwrap();
+    for (p, t) in [("alpha", &tree_a), ("beta", &tree_b)] {
+        out(bz(state.path())
+            .args(["--prefix", p, "backup", "--dry-run"])
+            .arg(t.path()));
+    }
+
+    let mut child = Std::new(assert_cmd::cargo::cargo_bin("bzclient"))
+        .arg("--data")
+        .arg(state.path())
+        .args(["watch", "--all", "--dry-run", "--debounce-ms", "200"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut seen = Vec::new();
+    let wait_for = |needle: &str, seen: &mut Vec<String>| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !seen.iter().any(|l| l.contains(needle)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(l) => seen.push(l),
+                Err(_) => return false,
+            }
+        }
+        true
+    };
+    let ok = wait_for("[alpha] watching", &mut seen) && wait_for("[beta] watching", &mut seen);
+    let changed = ok && {
+        std::thread::sleep(Duration::from_millis(500)); // let the watchers arm
+        std::fs::write(tree_b.path().join("new.txt"), b"new").unwrap();
+        wait_for("[beta] 1 change(s) queued", &mut seen)
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(ok, "both watch loops should start:\n{}", seen.join("\n"));
+    assert!(
+        changed,
+        "beta's loop should see the change:\n{}",
+        seen.join("\n")
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|l| l.starts_with("[alpha]") && l.contains("change(s) queued")),
+        "alpha's loop must not see beta's change:\n{}",
+        seen.join("\n")
+    );
+}

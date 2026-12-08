@@ -70,24 +70,26 @@ enum Cmd {
     },
     /// Reconcile the index with the filesystem (stat-only; no upload).
     Scan {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        sources: Sources,
         #[command(flatten)]
         filters: Filters,
     },
-    /// Scan, then upload everything new or changed.
+    /// Scan, then upload everything new or changed. Records the paths and excludes in the
+    /// prefix, so a later bare `backup` (or `backup --all`) replays them.
     Backup {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        sources: Sources,
         #[command(flatten)]
         filters: Filters,
         #[command(flatten)]
         upload: UploadArgs,
     },
     /// Back up, then keep backing up as files change (event-driven; idle ≈ 0 CPU).
+    /// With --all, one watch loop per prefix shares the --threads budget.
     Watch {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        sources: Sources,
         #[command(flatten)]
         filters: Filters,
         #[command(flatten)]
@@ -122,6 +124,17 @@ struct PrefixMeta {
     excludes: Vec<String>,
 }
 
+/// Which paths a scan/backup/watch covers: explicit paths (recorded in the prefix), none (replay
+/// the prefix's recorded paths), or `--all` (every prefix, each with its recorded paths).
+#[derive(Args)]
+struct Sources {
+    /// Paths to cover (omit to reuse the paths recorded for this prefix).
+    paths: Vec<PathBuf>,
+    /// Run for every prefix under --data, each with its recorded paths and excludes.
+    #[arg(long, conflicts_with_all = ["paths", "excludes"])]
+    all: bool,
+}
+
 #[derive(Args)]
 struct Filters {
     /// Extra exclude glob (repeatable), e.g. --exclude '**/*.iso'.
@@ -148,7 +161,13 @@ struct Ctx {
     /// The active prefix's directory (`data_root/prefixes/<prefix>`).
     root: PathBuf,
     prefix: String,
-    rt: tokio::runtime::Runtime,
+    /// One runtime shared by every prefix (`watch --all` runs a loop per prefix).
+    rt: Arc<tokio::runtime::Runtime>,
+    /// Serializes upload passes across prefixes: sealing already fans out over the shared
+    /// --threads pool, so concurrent passes would only add memory and network contention.
+    pass_lock: Arc<Mutex<()>>,
+    /// Output prefix (`[name] `) when several prefixes report to one terminal.
+    tag: String,
 }
 
 impl Ctx {
@@ -171,13 +190,61 @@ impl Ctx {
             &self.key_path(),
         )?))
     }
-    fn excludes(&self, f: &Filters) -> AnyResult<Excludes> {
+    fn excludes(&self, globs: &[String]) -> AnyResult<Excludes> {
         // Never back up the client's own state (any prefix under --data).
-        Ok(Excludes::with_defaults(
-            &f.excludes,
-            &[self.data_root.as_path()],
-        )?)
+        Ok(Excludes::with_defaults(globs, &[self.data_root.as_path()])?)
     }
+    fn meta_path(&self) -> PathBuf {
+        self.root.join("prefix.json")
+    }
+    fn meta(&self) -> PrefixMeta {
+        read_meta(&self.root, &self.prefix)
+    }
+    /// Resolve what to cover: explicit paths are made absolute and recorded (with their
+    /// excludes) in `prefix.json`; no paths replays what was recorded.
+    fn plan(&self, paths: &[PathBuf], f: &Filters, record: bool) -> AnyResult<Plan> {
+        if paths.is_empty() {
+            let meta = self.meta();
+            if meta.sources.is_empty() {
+                return Err(format!(
+                    "no paths given and prefix {:?} has none recorded — pass the paths to back up",
+                    self.prefix
+                )
+                .into());
+            }
+            let excludes = if f.excludes.is_empty() {
+                meta.excludes
+            } else {
+                f.excludes.clone()
+            };
+            let roots = absolute(&meta.sources.iter().map(PathBuf::from).collect::<Vec<_>>())?;
+            return Ok(Plan { roots, excludes });
+        }
+        let roots = absolute(paths)?;
+        if record {
+            let mut meta = self.meta();
+            meta.sources = roots.iter().map(|p| p.display().to_string()).collect();
+            meta.excludes.clone_from(&f.excludes);
+            std::fs::write(self.meta_path(), serde_json::to_vec_pretty(&meta)?)?;
+        }
+        Ok(Plan {
+            roots,
+            excludes: f.excludes.clone(),
+        })
+    }
+}
+
+/// The resolved roots and exclude globs of one prefix's scan/backup/watch.
+struct Plan {
+    roots: Vec<PathBuf>,
+    excludes: Vec<String>,
+}
+
+/// Print a line, tagged with the prefix name when several prefixes share the terminal.
+macro_rules! say {
+    ($ctx:expr, $($arg:tt)*) => {
+        println!("{}{}", $ctx.tag, format_args!($($arg)*))
+    };
 }
 
 fn main() -> ExitCode {
@@ -215,18 +282,25 @@ fn run(cli: Cli) -> AnyResult<()> {
         return status_all(&data_root, &cli.prefix);
     }
 
-    let root = resolve_prefix_root(&data_root, &cli.prefix)?;
-    std::fs::create_dir_all(root.join("keys"))?;
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let ctx = Ctx {
-        data_root,
-        root,
-        prefix: cli.prefix.clone(),
-        rt,
-    };
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?,
+    );
+    let pass_lock: Arc<Mutex<()>> = Arc::default();
+
+    // `scan|backup|watch --all` fan out over every prefix with recorded paths.
+    match &cli.cmd {
+        Cmd::Scan { sources, .. } | Cmd::Backup { sources, .. } | Cmd::Watch { sources, .. }
+            if sources.all =>
+        {
+            return run_all(&cli.cmd, &data_root, &rt, &pass_lock);
+        }
+        _ => {}
+    }
+
+    let ctx = open_ctx(&data_root, &cli.prefix, &rt, &pass_lock, false)?;
 
     match cli.cmd {
         Cmd::Signin {
@@ -235,36 +309,161 @@ fn run(cli: Cli) -> AnyResult<()> {
             password,
             code,
         } => signin(&ctx, &email, host, password, code),
-        Cmd::Scan { paths, filters } => {
-            let ix = ctx.index()?;
-            let r = scan::scan(&ix, &absolute(&paths)?, &ctx.excludes(&filters)?)?;
-            print_scan(&r);
-            Ok(())
+        Cmd::Scan { sources, filters } => {
+            let plan = ctx.plan(&sources.paths, &filters, false)?;
+            run_scan(&ctx, &plan)
         }
         Cmd::Backup {
-            paths,
+            sources,
             filters,
             upload,
         } => {
-            let ix = ctx.index()?;
-            let r = scan::scan(&ix, &absolute(&paths)?, &ctx.excludes(&filters)?)?;
-            print_scan(&r);
-            pass(&ctx, &ix, upload)
+            let plan = ctx.plan(&sources.paths, &filters, true)?;
+            run_backup(&ctx, &plan, upload)
         }
         Cmd::Push { files, upload } => {
             let ix = ctx.index()?;
             let none = Excludes::new(Vec::new(), &[], &[])?; // explicit files: no exclude rules
             let r = scan::scan_paths(&ix, &absolute(&files)?, &none)?;
-            print_scan(&r);
+            print_scan(&ctx, &r);
             pass(&ctx, &ix, upload)
         }
         Cmd::Watch {
-            paths,
+            sources,
             filters,
             upload,
             debounce_ms,
-        } => watch(&ctx, &absolute(&paths)?, &filters, upload, debounce_ms),
+        } => {
+            let plan = ctx.plan(&sources.paths, &filters, true)?;
+            watch(&ctx, &plan, upload, debounce_ms)
+        }
         Cmd::Status { all: _ } => status(&ctx),
+    }
+}
+
+fn open_ctx(
+    data_root: &Path,
+    prefix: &str,
+    rt: &Arc<tokio::runtime::Runtime>,
+    pass_lock: &Arc<Mutex<()>>,
+    tagged: bool,
+) -> AnyResult<Ctx> {
+    let root = resolve_prefix_root(data_root, prefix)?;
+    std::fs::create_dir_all(root.join("keys"))?;
+    Ok(Ctx {
+        data_root: data_root.to_path_buf(),
+        root,
+        prefix: prefix.to_string(),
+        rt: Arc::clone(rt),
+        pass_lock: Arc::clone(pass_lock),
+        tag: if tagged {
+            format!("[{prefix}] ")
+        } else {
+            String::new()
+        },
+    })
+}
+
+fn run_scan(ctx: &Ctx, plan: &Plan) -> AnyResult<()> {
+    let ix = ctx.index()?;
+    let r = scan::scan(&ix, &plan.roots, &ctx.excludes(&plan.excludes)?)?;
+    print_scan(ctx, &r);
+    Ok(())
+}
+
+fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
+    let ix = ctx.index()?;
+    let r = scan::scan(&ix, &plan.roots, &ctx.excludes(&plan.excludes)?)?;
+    print_scan(ctx, &r);
+    pass(ctx, &ix, upload)
+}
+
+// ============================================================================
+// --all: every prefix with recorded paths
+// ============================================================================
+
+/// `scan|backup --all` run the prefixes one after another; `watch --all` supervises one watch
+/// loop per prefix on its own thread. Prefixes without recorded paths are skipped (they were
+/// never backed up). One prefix failing doesn't stop the others; the exit status reports it.
+fn run_all(
+    cmd: &Cmd,
+    data_root: &Path,
+    rt: &Arc<tokio::runtime::Runtime>,
+    pass_lock: &Arc<Mutex<()>>,
+) -> AnyResult<()> {
+    let mut ctxs = Vec::new();
+    for name in list_prefix_names(data_root)? {
+        let ctx = open_ctx(data_root, &name, rt, pass_lock, true)?;
+        let meta = ctx.meta();
+        if meta.sources.is_empty() {
+            say!(
+                ctx,
+                "skipped: no recorded paths (run `backup <paths>` with this prefix)"
+            );
+            continue;
+        }
+        let plan = Plan {
+            roots: meta.sources.iter().map(PathBuf::from).collect(),
+            excludes: meta.excludes,
+        };
+        ctxs.push((ctx, plan));
+    }
+    if ctxs.is_empty() {
+        return Err("no prefix has recorded paths yet — run `backup <paths>` first".into());
+    }
+
+    let mut failed = Vec::new();
+    match cmd {
+        Cmd::Scan { .. } | Cmd::Backup { .. } => {
+            for (ctx, mut plan) in ctxs {
+                let r = absolute(&plan.roots).and_then(|roots| {
+                    plan.roots = roots;
+                    match cmd {
+                        Cmd::Backup { upload, .. } => run_backup(&ctx, &plan, *upload),
+                        _ => run_scan(&ctx, &plan),
+                    }
+                });
+                if let Err(e) = r {
+                    eprintln!("{}error: {e}", ctx.tag);
+                    failed.push(ctx.prefix);
+                }
+            }
+        }
+        Cmd::Watch {
+            upload,
+            debounce_ms,
+            ..
+        } => {
+            let (upload, debounce_ms) = (*upload, *debounce_ms);
+            let handles: Vec<_> = ctxs
+                .into_iter()
+                .map(|(ctx, mut plan)| {
+                    std::thread::spawn(move || {
+                        let r = absolute(&plan.roots).and_then(|roots| {
+                            plan.roots = roots;
+                            watch(&ctx, &plan, upload, debounce_ms)
+                        });
+                        if let Err(e) = &r {
+                            eprintln!("{}watch stopped: {e}", ctx.tag);
+                        }
+                        (ctx.prefix, r.is_ok())
+                    })
+                })
+                .collect();
+            for h in handles {
+                match h.join() {
+                    Ok((_, true)) => {}
+                    Ok((name, false)) => failed.push(name),
+                    Err(_) => failed.push("<panicked>".into()),
+                }
+            }
+        }
+        _ => unreachable!("run_all handles scan/backup/watch only"),
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("failed for prefix(es): {}", failed.join(", ")).into())
     }
 }
 
@@ -306,6 +505,17 @@ fn resolve_prefix_root(data_root: &Path, name: &str) -> AnyResult<PathBuf> {
     Ok(dir)
 }
 
+/// Read `prefix.json`, tolerating a missing or unreadable file (treated as fresh metadata).
+fn read_meta(dir: &Path, name: &str) -> PrefixMeta {
+    std::fs::read(dir.join("prefix.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| PrefixMeta {
+            name: name.to_string(),
+            ..Default::default()
+        })
+}
+
 fn list_prefix_names(data_root: &Path) -> AnyResult<Vec<String>> {
     let dir = prefixes_dir(data_root);
     if !dir.exists() {
@@ -315,7 +525,7 @@ fn list_prefix_names(data_root: &Path) -> AnyResult<Vec<String>> {
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            if let Some(n) = entry.file_name().to_str() {
+            if let Some(n) = entry.file_name().to_str().filter(|n| valid_prefix_name(n)) {
                 names.push(n.to_string());
             }
         }
@@ -344,8 +554,13 @@ fn status_all(data_root: &Path, active: &str) -> AnyResult<()> {
                 )
             })
             .unwrap_or_else(|_| "no index".into());
+        let paths = match read_meta(&dir, n).sources.len() {
+            0 => "no recorded paths".to_string(),
+            1 => "1 path".to_string(),
+            k => format!("{k} paths"),
+        };
         println!(
-            "{mark} {n}  ({}; {counts})",
+            "{mark} {n}  ({}; {counts}; {paths})",
             if registered {
                 "registered"
             } else {
@@ -401,19 +616,20 @@ fn absolute(paths: &[PathBuf]) -> AnyResult<Vec<PathBuf>> {
         .collect()
 }
 
-fn print_scan(r: &ScanReport) {
-    println!(
+fn print_scan(ctx: &Ctx, r: &ScanReport) {
+    say!(
+        ctx,
         "scan: {} files — {} unchanged, {} new/changed, {} awaiting upload, {} touched (content same), {} excluded",
         r.seen, r.clean, r.queued, r.still_pending, r.touched, r.excluded
     );
     if r.non_utf8 > 0 {
-        println!("  skipped {} non-UTF-8 path(s)", r.non_utf8);
+        say!(ctx, "  skipped {} non-UTF-8 path(s)", r.non_utf8);
     }
     for e in r.errors.iter().take(5) {
-        println!("  warning: {e}");
+        say!(ctx, "  warning: {e}");
     }
     if r.errors.len() > 5 {
-        println!("  … and {} more warnings", r.errors.len() - 5);
+        say!(ctx, "  … and {} more warnings", r.errors.len() - 5);
     }
 }
 
@@ -503,9 +719,15 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         chunk_plaintext: CHUNK_PLAINTEXT_DEFAULT,
         max_batch_bytes: args.max_batch_bytes,
     };
+    // One pass at a time across prefixes (see `Ctx::pass_lock`); a poisoned lock is harmless.
+    let _guard = ctx
+        .pass_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if args.dry_run {
         let p = upload::preview(ix, &opts)?;
-        println!(
+        say!(
+            ctx,
             "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), {} bytes on the wire",
             p.files, p.plaintext_bytes, p.chunks, p.batches, p.wire_bytes
         );
@@ -516,23 +738,30 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         .block_on(upload_pass(ctx, ix, opts, args.max_failures))?;
     let c = ix.counts()?;
     if r.batches_ok + r.batches_refused == 0 && r.changed == 0 {
-        println!("upload: nothing to do ({} files backed up)", c.uploaded);
+        say!(
+            ctx,
+            "upload: nothing to do ({} files backed up)",
+            c.uploaded
+        );
         return Ok(());
     }
-    println!(
+    say!(
+        ctx,
         "upload: {} batch(es) accepted ({} bytes), {} refused; index: {} uploaded, {} pending, {} rejected",
         r.batches_ok, r.bytes, r.batches_refused, c.uploaded, c.pending, c.rejected
     );
     if r.changed > 0 {
-        println!(
+        say!(
+            ctx,
             "  {} file(s) changed during upload; queued for the next pass",
             r.changed
         );
     }
     if let Some(e) = &r.last_error {
-        println!("  last refusal: {e}");
+        say!(ctx, "  last refusal: {e}");
         if e.contains("interrupted") {
-            println!(
+            say!(
+                ctx,
                 "  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  \
                  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  \
                  files stay queued and are retried on the next pass."
@@ -540,7 +769,8 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs) -> AnyResult<()> {
         }
     }
     if r.stopped_early {
-        println!(
+        say!(
+            ctx,
             "  stopped after {} consecutive refusals (--max-failures)",
             args.max_failures
         );
@@ -636,18 +866,14 @@ async fn upload_pass(
 // watch / status
 // ============================================================================
 
-fn watch(
-    ctx: &Ctx,
-    roots: &[PathBuf],
-    filters: &Filters,
-    args: UploadArgs,
-    debounce_ms: u64,
-) -> AnyResult<()> {
+fn watch(ctx: &Ctx, plan: &Plan, args: UploadArgs, debounce_ms: u64) -> AnyResult<()> {
     let ix = ctx.index()?;
-    let excludes = ctx.excludes(filters)?;
-    print_scan(&scan::scan(&ix, roots, &excludes)?);
+    let excludes = ctx.excludes(&plan.excludes)?;
+    let roots = &plan.roots;
+    print_scan(ctx, &scan::scan(&ix, roots, &excludes)?);
     pass(ctx, &ix, args)?;
-    println!(
+    say!(
+        ctx,
         "watching {} — Ctrl-C to stop",
         roots
             .iter()
@@ -658,10 +884,13 @@ fn watch(
     bzengine::watch::watch(roots, Duration::from_millis(debounce_ms), |paths| {
         let r = scan::scan_paths(&ix, &paths, &excludes)?;
         if r.queued > 0 {
-            println!("{} change(s) queued", r.queued);
+            say!(ctx, "{} change(s) queued", r.queued);
             if let Err(e) = pass(ctx, &ix, args) {
                 // Keep watching through transient failures (network down, token refresh, …).
-                eprintln!("upload pass failed: {e}; will retry on the next change");
+                eprintln!(
+                    "{}upload pass failed: {e}; will retry on the next change",
+                    ctx.tag
+                );
             }
         }
         Ok(true)
@@ -687,5 +916,12 @@ fn status(ctx: &Ctx) -> AnyResult<()> {
         println!("  rejected: {p} — {why}");
     }
     println!("prefix: {} (state: {})", ctx.prefix, ctx.root.display());
+    let meta = ctx.meta();
+    if !meta.sources.is_empty() {
+        println!("sources: {}", meta.sources.join(", "));
+    }
+    if !meta.excludes.is_empty() {
+        println!("excludes: {}", meta.excludes.join(", "));
+    }
     Ok(())
 }
