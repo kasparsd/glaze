@@ -1,0 +1,53 @@
+/* GNOME / libadwaita: Adwaita Sans (Cantarell fallback), boxed lists, headerbars. */
+.p-linux {
+  --font: "Adwaita Sans", "Cantarell", "Inter", "Noto Sans", system-ui, sans-serif;
+  --fs: 14.5px;
+  --fs-small: 12.5px;
+  --fs-title: 24px;
+  --fs-head: 14.5px;
+  --text: rgba(0,0,6,.8);
+  --text-2: rgba(0,0,6,.55);
+  --text-3: rgba(0,0,6,.32);
+  --accent: #3584e4;
+  --accent-text: #fff;
+  --accent-soft: rgba(53,132,228,.14);
+  --ok: #26a269; --warn: #c88800; --error: #e01b24;
+  --bg-window: #fafafb;
+  --bg-sidebar: #ebebed;
+  --bg-content: #fafafb;
+  --bg-group: #ffffff;
+  --bg-hover: rgba(0,0,6,.04);
+  --bg-selected: rgba(0,0,6,.08);
+  --sel-text: var(--text);
+  --separator: rgba(0,0,6,.07);
+  --border: rgba(0,0,6,.1);
+  --control-bg: rgba(0,0,6,.06);
+  --control-border: transparent;
+  --control-h: 34px;
+  --r-sm: 6px; --r-md: 12px; --r-lg: 15px; --r-pop: 12px;
+  --row-pad: 12px 14px;
+  --switch-w: 48px; --switch-h: 26px;
+  --shadow-window: 0 0 0 1px rgba(0,0,6,.1), 0 2px 8px 2px rgba(0,0,6,.1), 0 20px 50px rgba(0,0,6,.2);
+  --shadow-pop: 0 0 0 1px rgba(0,0,6,.1), 0 4px 16px rgba(0,0,6,.16);
+  --popover-bg: #ffffff;
+  --blur: none;
+}
+.p-linux.dark {
+  --text: #fff;
+  --text-2: rgba(255,255,255,.62);
+  --text-3: rgba(255,255,255,.35);
+  --accent: #78aeed;
+  --accent-text: #fff;
+  --accent-soft: rgba(120,174,237,.16);
+  --ok: #8ff0a4; --warn: #f8e45c; --error: #ff7b63;
+  --bg-window: #222226;
+  --bg-sidebar: #2e2e32;
+  --bg-content: #222226;
+  --bg-group: rgba(255,255,255,.08);
+  --bg-hover: rgba(255,255,255,.06);
+  --bg-selected: rgba(255,255,255,.1);
+  --separator: rgba(0,0,6,.36);
+  --border: rgba(255,255,255,.1);
+  --control-bg: rgba(255,255,255,.1);
+  --popover-bg: #36363a;
+}

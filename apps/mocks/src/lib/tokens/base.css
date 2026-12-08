@@ -1,0 +1,25 @@
+/*
+ * Semantic tokens. Every shared component reads only these variables;
+ * each platform file maps them to that OS's design language (light + dark).
+ * A platform root is any element with class .p-<platform> (and .dark).
+ */
+.p-root {
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: var(--lh, 1.35);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  --ok: #1f9d55;
+  --warn: #d48806;
+  --error: #d63c3c;
+  --busy: var(--accent);
+  --muted: var(--text-3);
+}
+.p-root *, .p-root *::before, .p-root *::after { box-sizing: border-box; }
+.p-root button { font: inherit; color: inherit; }
+.p-root input, .p-root select { font: inherit; color: inherit; }
+.tone-ok { --tone: var(--ok); }
+.tone-busy { --tone: var(--busy); }
+.tone-warn { --tone: var(--warn); }
+.tone-error { --tone: var(--error); }
+.tone-muted { --tone: var(--muted); }

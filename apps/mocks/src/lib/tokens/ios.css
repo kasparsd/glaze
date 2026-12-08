@@ -1,0 +1,51 @@
+/* iOS 26: SF Pro, inset grouped lists, large titles, tab bar. */
+.p-ios {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --fs: 17px;
+  --fs-small: 13px;
+  --fs-title: 34px;
+  --fs-head: 13px;
+  --lh: 1.29;
+  --text: #000;
+  --text-2: rgba(60,60,67,.6);
+  --text-3: rgba(60,60,67,.3);
+  --accent: #007aff;
+  --accent-text: #fff;
+  --accent-soft: rgba(0,122,255,.12);
+  --ok: #34c759; --warn: #ff9500; --error: #ff3b30;
+  --bg-window: #f2f2f7;
+  --bg-sidebar: #f2f2f7;
+  --bg-content: #f2f2f7;
+  --bg-group: #ffffff;
+  --bg-hover: rgba(0,0,0,.04);
+  --bg-selected: #d1d1d6;
+  --sel-text: var(--text);
+  --separator: rgba(60,60,67,.18);
+  --border: rgba(60,60,67,.18);
+  --control-bg: rgba(118,118,128,.12);
+  --control-border: transparent;
+  --control-h: 44px;
+  --r-sm: 10px; --r-md: 26px; --r-lg: 50px; --r-pop: 14px;
+  --row-pad: 11px 16px;
+  --switch-w: 51px; --switch-h: 31px;
+  --shadow-pop: 0 8px 40px rgba(0,0,0,.2);
+  --popover-bg: rgba(255,255,255,.75);
+  --blur: saturate(180%) blur(30px);
+}
+.p-ios.dark {
+  --text: #fff;
+  --text-2: rgba(235,235,245,.6);
+  --text-3: rgba(235,235,245,.3);
+  --accent: #0a84ff;
+  --ok: #30d158; --warn: #ff9f0a; --error: #ff453a;
+  --bg-window: #000;
+  --bg-sidebar: #000;
+  --bg-content: #000;
+  --bg-group: #1c1c1e;
+  --bg-hover: rgba(255,255,255,.06);
+  --bg-selected: #3a3a3c;
+  --separator: rgba(84,84,88,.6);
+  --border: rgba(84,84,88,.6);
+  --control-bg: rgba(118,118,128,.24);
+  --popover-bg: rgba(30,30,30,.75);
+}

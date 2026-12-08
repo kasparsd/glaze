@@ -1,0 +1,55 @@
+/* Windows 11: Segoe UI Variable, Fluent cards, Mica, accent pill selection. */
+.p-windows {
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Selawik", system-ui, sans-serif;
+  --fs: 14px;
+  --fs-small: 12px;
+  --fs-title: 28px;
+  --fs-head: 14px;
+  --text: rgba(0,0,0,.9);
+  --text-2: rgba(0,0,0,.62);
+  --text-3: rgba(0,0,0,.4);
+  --accent: #005fb8;
+  --accent-text: #fff;
+  --accent-soft: rgba(0,95,184,.1);
+  --ok: #0f7b0f; --warn: #9d5d00; --error: #c42b1c;
+  --bg-window: #f3f3f3;
+  --bg-sidebar: transparent;
+  --bg-content: #f9f9f9;
+  --bg-group: rgba(255,255,255,.7);
+  --bg-hover: rgba(0,0,0,.037);
+  --bg-selected: rgba(0,0,0,.06);
+  --sel-text: var(--text);
+  --separator: rgba(0,0,0,.06);
+  --border: rgba(0,0,0,.08);
+  --control-bg: rgba(255,255,255,.7);
+  --control-border: rgba(0,0,0,.1);
+  --control-h: 32px;
+  --r-sm: 4px; --r-md: 7px; --r-lg: 8px; --r-pop: 8px;
+  --row-pad: 14px 16px;
+  --switch-w: 40px; --switch-h: 20px;
+  --shadow-window: 0 0 0 1px rgba(0,0,0,.1), 0 32px 64px rgba(0,0,0,.24), 0 2px 21px rgba(0,0,0,.2);
+  --shadow-pop: 0 0 0 1px rgba(0,0,0,.08), 0 8px 16px rgba(0,0,0,.14);
+  --popover-bg: rgba(238,238,238,.92);
+  --blur: saturate(150%) blur(40px);
+}
+.p-windows.dark {
+  --text: #fff;
+  --text-2: rgba(255,255,255,.79);
+  --text-3: rgba(255,255,255,.45);
+  --accent: #60cdff;
+  --accent-text: #000;
+  --accent-soft: rgba(96,205,255,.14);
+  --ok: #6ccb5f; --warn: #fce100; --error: #ff99a4;
+  --bg-window: #202020;
+  --bg-content: #272727;
+  --bg-group: rgba(255,255,255,.05);
+  --bg-hover: rgba(255,255,255,.06);
+  --bg-selected: rgba(255,255,255,.08);
+  --separator: rgba(0,0,0,.25);
+  --border: rgba(255,255,255,.07);
+  --control-bg: rgba(255,255,255,.06);
+  --control-border: rgba(255,255,255,.09);
+  --shadow-window: 0 0 0 1px rgba(255,255,255,.08), 0 32px 64px rgba(0,0,0,.56);
+  --shadow-pop: 0 0 0 1px rgba(255,255,255,.08), 0 8px 16px rgba(0,0,0,.4);
+  --popover-bg: rgba(44,44,44,.94);
+}
