@@ -1,5 +1,6 @@
 // glaze-check.ts — HTTP-level test of the glaze server extension (docs/approach/recovery.md §3):
-// per-host blobs and the account's host list. Spawns the emulator (BZ_TIER=all, free port, temp
+// per-host blobs, the account's host list, and exact chunk retrieval after live uploads.
+// Spawns the emulator (BZ_TIER=all, free port, temp
 // BZ_DATA_DIR) and signs in through the real protocol.
 // Usage: node scripts/glaze-check.ts   (exit code 1 on any failure)
 
@@ -10,6 +11,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  buildBzffChunk, buildNativeBzffChunk, BZFF_FLAG, BZFF_PAYLOAD_TERMINATOR,
+  encodeBzmany2, framePayload, type Bzmany2Entry,
+} from '@glaze/protocol-ts/src/bzmany2.ts';
+import { makeProdFguid } from '@glaze/protocol-ts/src/bzformat.ts';
+import { aesEncrypt } from '@glaze/protocol-ts/src/crypto.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -68,8 +75,7 @@ async function signIn(url: string): Promise<{ session: string; accountId: string
 }
 
 /** Register a host on the account and return its write token (bz_auth_token). */
-async function addHost(url: string, s: { session: string; accountId: string }, hguid: string): Promise<string> {
-  const privateKey = '-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n';
+async function addHost(url: string, s: { session: string; accountId: string }, hguid: string, privateKey: string): Promise<string> {
   const a = await fetch(`${url}/api2/at_install_time_add_host`, {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: s.session },
     body: JSON.stringify({ accountId: s.accountId, hguid, nqhostHex: Buffer.from('host-' + hguid.slice(0, 4)).toString('hex'), privateKey, version: '10.0.4.1082' }),
@@ -89,8 +95,9 @@ try {
   let url = srv.url;
   const sess = await signIn(url);
   const hA = 'a'.repeat(24), hB = 'b'.repeat(24);
-  const tA = await addHost(url, sess, hA);
-  const tB = await addHost(url, sess, hB);
+  const registrationKeys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const tA = await addHost(url, sess, hA, registrationKeys.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString());
+  const tB = await addHost(url, sess, hB, '-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n');
 
   const B = (name: string): string => `${url}/glaze/v1/blobs/${name}`;
   const put = (name: string, tok: string | undefined, body: Uint8Array, ct = 'application/octet-stream') =>
@@ -100,6 +107,40 @@ try {
   const del = (name: string, tok: string | undefined) => fetch(B(name), { method: 'DELETE', headers: tok ? { authorization: tok } : {} });
   const bytesOf = async (r: Response): Promise<Buffer> => Buffer.from(await r.arrayBuffer());
   const hosts = (h: string | undefined) => fetch(`${url}/glaze/v1/hosts`, { headers: h ? { authorization: h } : {} });
+
+  // Both chunk modes travel through the same authenticated pod upload and retrieval routes.
+  const targets = await post(url, '/api2/get_b1_upload_urls', { hguid: hA, authToken: tA });
+  const cvt = /^c(\d+)_v(\d+)_t(\d+)$/.exec(targets.uploadTargets?.[0]?.cvt ?? '');
+  if (!cvt) throw new Error('upload target did not supply a cvt');
+  const fguid = makeProdFguid({ hguid: hA, fileId: 0, cluster: cvt[1]!, vault: cvt[2]!, target: cvt[3]! });
+  const upload = (entries: Bzmany2Entry[]) => fetch(`${url}/api/upload_batch_of_files`, {
+    method: 'POST', headers: { authorization: tA, 'content-type': 'text/xml' }, body: encodeBzmany2(fguid, entries),
+  });
+  const getChunk = (entry: Bzmany2Entry) => fetch(`${url}/glaze/v1/get_chunk`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hguid: hA, fileId: entry.fileId.toString(16).padStart(16, '0'), authToken: tA }),
+  });
+  const timestamp = '20261207225836';
+  const inner = Buffer.from('emulator chunk fixture\0qbzend');
+  const native = buildNativeBzffChunk({ typeDigit: 0, hguid: hA, fileId: 1n, timestamp }, inner, registrationKeys.publicKey);
+  const iv = crypto.randomBytes(16);
+  const opaque = framePayload(BZFF_FLAG, Buffer.concat([iv, aesEncrypt(inner, crypto.randomBytes(16), iv)]));
+  const glaze = buildBzffChunk({
+    typeDigit: 1, hguid: hA, fileId: 2n, timestamp,
+    payload: Buffer.concat([opaque, Buffer.from([BZFF_PAYLOAD_TERMINATOR])]),
+  });
+  const uploadResult = await upload([native, glaze]);
+  check(uploadResult.status === 200 && /result="true"/.test(await uploadResult.text()), 'pod accepts native and Glaze chunks in the same batch');
+  for (const [label, entry] of [['native', native], ['Glaze', glaze]] as const) {
+    const restored = await getChunk(entry);
+    check(restored.status === 200 && (await bytesOf(restored)).equals(entry.chunk), `${label} get_chunk returns the exact uploaded bytes`);
+  }
+  const missingTerminator = buildBzffChunk({
+    typeDigit: 0, hguid: hA, fileId: 3n, timestamp, payload: Buffer.from('unterminated test payload'),
+  });
+  const refused = await upload([missingTerminator]);
+  check(refused.status === 400 && /payload missing the 0x71 terminator/.test(await refused.text()), 'pod rejects a correctly hashed chunk without the shared terminator');
+  check((await getChunk(missingTerminator)).status === 404, 'rejected chunk is absent');
 
   // round trip
   const data = crypto.randomBytes(5000);
@@ -199,6 +240,10 @@ try {
   await srv.stop();
   srv = await start(dir);
   url = srv.url;
+  for (const [label, entry] of [['native', native], ['Glaze', glaze]] as const) {
+    const restored = await getChunk(entry);
+    check(restored.status === 200 && (await bytesOf(restored)).equals(entry.chunk), `${label} chunk survives a server restart byte-exact`);
+  }
   r = await get('catalog/big', tA);
   check(r.status === 200 && (await bytesOf(r)).equals(big), 'blob survives a server restart (same token)');
   j = (await (await list(tA)).json()) as J;

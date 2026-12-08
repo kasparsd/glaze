@@ -205,11 +205,11 @@ export async function getB1UploadUrls(clusterNum: string, hguid: string, bzAuthT
 // 4. Upload — POST a bz_many_files_2 batch to a pod
 // ---------------------------------------------------------------------------
 
-// The bz_many_files_2 batch + bzff32x chunk format is fully reverse-engineered and
-// byte-exact (docs/protocol/capture-log.md §4); the codec lives in bzmany2.ts.
+// The batch, outer chunk framing, and native default-account envelope codecs live in bzmany2.ts.
 export {
   BZMANY2_MAGIC, encodeBzmany2, decodeBzmany2, encodeBzffChunk, decodeBzffChunk,
-  type Bzmany2Entry, type BzffChunk,
+  buildNativeBzffChunk, encodeNativeBzffPayload, decodeNativeBzffPayload,
+  type Bzmany2Entry, type BzffChunk, type NativeBzffPayload,
 } from './bzmany2.ts';
 
 export interface UploadResult { ok: boolean; status: number; xml: string; }

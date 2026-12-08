@@ -18,7 +18,7 @@ import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import {
-  decodeBzmany2, decodeBzffChunk, verifyBzffTrailer, BZFF_PAYLOAD_TERMINATOR,
+  decodeBzmany2, decodeBzffChunk, verifyBzffTrailer, hasBzffPayloadTerminator,
 } from '@glaze/protocol-ts/src/bzmany2.ts';
 import * as live from '../lib/livestore.ts';
 import authRouter from '../auth/router.ts';
@@ -143,7 +143,8 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
     if (c.typeDigit !== (pos === 0 ? 0 : 1)) return { reason: `chunk ${fileId}: wrong type digit` };
     if (!verifyBzffTrailer(e.chunk)) return { reason: `chunk ${fileId}: JAMCRC trailer mismatch` };
     if (!sha1(e.chunk).equals(e.contentSha1)) return { reason: `chunk ${fileId}: content SHA-1 mismatch` };
-    if (c.payload.length === 0 || c.payload[c.payload.length - 1] !== BZFF_PAYLOAD_TERMINATOR) {
+    // Both native and Glaze uploads use this terminator. The pod stores the body as supplied.
+    if (!hasBzffPayloadTerminator(c.payload)) {
       return { reason: `chunk ${fileId}: payload missing the 0x71 terminator` };
     }
     chunks.push({ fileId, bytes: Buffer.from(e.chunk), sha1: e.contentSha1.toString('hex') });

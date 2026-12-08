@@ -1,7 +1,6 @@
-// bzmany2.ts — byte-exact codec for the real `bz_many_files_2` upload batch and its
-// `bzff32x` chunk container, fully reverse-engineered from the production capture
-// (see ../../docs/protocol/capture-log.md §4). Verified: decode→encode of the captured 563829-byte
-// batch reproduces the original bytes exactly (npm run bzmany2:verify).
+// bzmany2.ts — byte-exact codec for the `bz_many_files_2` upload batch and its
+// `bzff32x` chunk container. Decode→encode reproduced the captured 563829-byte Glaze batch
+// exactly (see docs/protocol/capture-log.md §4 and npm run bzmany2:verify).
 //
 // Layout
 //   "bz_many_files_2"                     15  ASCII magic
@@ -13,7 +12,7 @@
 //       <fileId>                          16  ASCII hex
 //       <chunkLen>                         8  ASCII hex — full bzff chunk length
 //       <contentSha1>                     20  raw — SHA-1 of the WHOLE bzff chunk bytes
-//                                              (header..trailer inclusive); the dedup/integrity key
+//                                              (header..trailer inclusive)
 //   <indexSha1>                           20  raw — SHA-1( bytes[0 .. end of index] )
 //   chunk[count] (chunkLen bytes each):
 //       "bzff32" <typeDigit:'0'|'1'> "_"   8  ASCII — only the batch's lead entry is '0' in the
@@ -24,21 +23,23 @@
 //       "000000"                           6  ASCII
 //       "-------"                          7  ASCII
 //       "_n___"                            5  ASCII flags            (header = 80 bytes)
-//       <payload>                   chunkLen-80-9  raw: 1 flag byte (0x7d) + IV(16) + AES-CBC ct
+//       <payload>                   chunkLen-80-9  raw: encrypted body followed by 'q'
 //       "bzend"                            5  ASCII
 //       <trailer>                          4  raw — JAMCRC (~crc32) of header..bzend, little-endian
 //
-// Server-side contract (verified against prod, result="true"): the server validates the
-// framing + both SHA-1s and stores <payload> as an opaque blob. It does not decrypt or
-// re-derive the per-file key, so an independent client may use its own encryption as long as
-// the flag byte, the JAMCRC trailer, and both SHA-1s are correct.
+// Production probes observed pod acceptance of Glaze bodies with valid upload framing.
+// Native default-account bodies use the envelope below. Glaze's own-key uploads
+// use a separate body containing a flag, IV, and AES-CBC ciphertext.
 
-import { createHash } from 'node:crypto';
+import { constants, createHash, publicEncrypt, randomBytes } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
+import { aesEncrypt } from './crypto.ts';
 
 /**
  * JAMCRC = bitwise-NOT of the standard CRC-32 (same poly/refin/refout, xorout 0x00000000).
  * The 4-byte bzff trailer is jamcrc32(header..bzend) stored little-endian. Verified byte-exact
- * across all 11 chunks of the production capture (docs/protocol/capture-log.md §4).
+ * across all 11 chunks of the captured Glaze batch (docs/protocol/capture-log.md §4).
  */
 export function jamcrc32(data: Buffer): number {
   // crc32() is available as node:zlib.crc32 on Node 22.2+, but compute inline to avoid the import
@@ -52,32 +53,65 @@ export function jamcrc32(data: Buffer): number {
   return crc >>> 0;
 }
 
-/**
- * The bzff payload's first byte. The real client varies it per file (0x7d, 0x77, 0x86 observed);
- * the pod does NOT validate it (verified: any value is accepted). Kept as a sensible default.
- */
+/** The flag byte Glaze uses in its own-key payloads. */
 export const BZFF_FLAG = 0x7d;
 
 /**
- * The bzff payload's REQUIRED last byte — a constant frame terminator (0x71 = 'q') present on
- * every captured chunk. This is the ONLY byte of the payload the pod validates: a payload whose
- * last byte is not 0x71 is rejected ("interrupted"); every other byte (flag, length, body) is
- * opaque to the pod. So an independent client may put any (self-encrypted) bytes in the body as
- * long as the payload ends in 0x71. Verified end-to-end against production. (docs/protocol/capture-log.md §7)
+ * The last byte of the upload payload, 0x71 ('q'), joins the following `bzend` marker.
+ * Production probes observed acceptance with a Glaze own-key body and rejection when the
+ * terminator was missing (docs/protocol/capture-log.md §7).
  */
 export const BZFF_PAYLOAD_TERMINATOR = 0x71;
-
-// --- Large-file chunking (measured from the capture; docs/protocol/capture-log.md §4) ---------------
 export const AES_BLOCK = 16;
-/** Standard large-file chunk: 3882 AES-128-CBC blocks of ciphertext. */
+const NATIVE_WRAPPED_KEY_SIZE = 256;
+
+export function hasBzffPayloadTerminator(payload: Buffer): boolean {
+  return payload.at(-1) === BZFF_PAYLOAD_TERMINATOR;
+}
+
+/**
+ * Zlib-compress inner bytes and encrypt them with AES-128-CBC and PKCS#7 padding.
+ * RSA-2048 PKCS#1 v1.5 wraps the fresh key followed by the IV. The caller supplies
+ * the inner bytes, whose native file and catalog structure remains unverified.
+ */
+export function encodeNativeBzffPayload(inner: Buffer, registrationPublicKey: KeyObject): Buffer {
+  if (registrationPublicKey.type !== 'public' || registrationPublicKey.asymmetricKeyType !== 'rsa'
+    || registrationPublicKey.asymmetricKeyDetails?.modulusLength !== NATIVE_WRAPPED_KEY_SIZE * 8) {
+    throw new Error('native bzff requires an RSA-2048 registration public key');
+  }
+  const keyAndIv = randomBytes(2 * AES_BLOCK);
+  const wrappedKey = publicEncrypt({ key: registrationPublicKey, padding: constants.RSA_PKCS1_PADDING }, keyAndIv);
+  const key = keyAndIv.subarray(0, AES_BLOCK);
+  const iv = keyAndIv.subarray(AES_BLOCK);
+  const ciphertext = aesEncrypt(deflateSync(inner), key, iv);
+  return Buffer.concat([wrappedKey, ciphertext, Buffer.from([BZFF_PAYLOAD_TERMINATOR])]);
+}
+
+export interface NativeBzffPayload {
+  wrappedKey: Buffer;
+  ciphertext: Buffer;
+}
+
+/** Parse RSA-2048 wrapped key/IV and AES-CBC blocks for a known native payload. This checks shape only. */
+export function decodeNativeBzffPayload(payload: Buffer): NativeBzffPayload {
+  if (!hasBzffPayloadTerminator(payload)) throw new Error('bzff payload missing the 0x71 terminator');
+  const ciphertextSize = payload.length - NATIVE_WRAPPED_KEY_SIZE - 1;
+  if (ciphertextSize < AES_BLOCK || ciphertextSize % AES_BLOCK !== 0) {
+    throw new Error('native bzff payload requires a 256-byte wrapped key and whole AES ciphertext blocks');
+  }
+  return {
+    wrappedKey: payload.subarray(0, NATIVE_WRAPPED_KEY_SIZE),
+    ciphertext: payload.subarray(NATIVE_WRAPPED_KEY_SIZE, -1),
+  };
+}
+
+// --- Glaze own-key planning (docs/protocol/capture-log.md §4) ----------------
+/** Glaze's nominal large-file ciphertext size. */
 export const STD_CHUNK_CIPHERTEXT = 3882 * AES_BLOCK;        // 62112 bytes
 /** Per-chunk bzff overhead: 80-byte header + 1 flag byte + "bzend"(5) + trailer(4). */
 export const CHUNK_OVERHEAD = 80 + 1 + 5 + 4;               // 90 bytes
 
-/**
- * A bzff payload is `1 flag byte + AES-128-CBC ciphertext (whole 16-byte blocks)` — no
- * per-chunk sealed FEK (the key is Backblaze-escrowed). This frames that structure.
- */
+/** Frame a Glaze own-key body before appending the shared upload terminator. */
 export function framePayload(flag: number, ciphertext: Buffer): Buffer {
   if (ciphertext.length % AES_BLOCK !== 0) throw new Error('ciphertext must be a multiple of 16');
   return Buffer.concat([Buffer.from([flag & 0xff]), ciphertext]);
@@ -112,13 +146,13 @@ export interface BzffChunk {
   fileId: bigint;          // 16 hex
   timestamp: string;       // 14 chars YYYYMMDDHHMMSS
   flags?: string;          // default "000000-------_n___"
-  payload: Buffer;         // encrypted bytes
+  payload: Buffer;         // encrypted body + 'q' for an upload
   trailer: Buffer;         // 4 bytes
 }
 
 export interface Bzmany2Entry {
   fileId: bigint;
-  contentSha1: Buffer;     // 20 bytes (plaintext hash; dedup key)
+  contentSha1: Buffer;     // 20-byte SHA-1 of the whole chunk
   chunk: Buffer;           // the full bzff32x chunk bytes
 }
 
@@ -133,10 +167,8 @@ export function encodeBzffChunk(c: BzffChunk): Buffer {
 }
 
 /**
- * High-level builder: given the chunk metadata and the already-encrypted payload
- * (which must be `BZFF_FLAG + IV + AES-CBC ciphertext`, length ≡ 1 mod 16), produce the
- * full bzff chunk with its JAMCRC trailer computed, plus the index entry whose contentSha1
- * is SHA-1 of the whole chunk. This is the only builder a real uploader needs.
+ * Build a chunk from metadata and the payload as supplied, compute the JAMCRC trailer,
+ * and return the index entry whose contentSha1 covers the whole chunk.
  */
 export function buildBzffChunk(meta: Omit<BzffChunk, 'trailer'>): Bzmany2Entry {
   const flags = meta.flags ?? '000000-------_n___';
@@ -149,6 +181,15 @@ export function buildBzffChunk(meta: Omit<BzffChunk, 'trailer'>): Bzmany2Entry {
   return { fileId: meta.fileId, contentSha1: createHash('sha1').update(chunk).digest(), chunk };
 }
 
+/** Build the full native chunk and its batch index entry from caller-provided inner bytes. */
+export function buildNativeBzffChunk(
+  meta: Omit<BzffChunk, 'payload' | 'trailer'>,
+  inner: Buffer,
+  registrationPublicKey: KeyObject,
+): Bzmany2Entry {
+  return buildBzffChunk({ ...meta, payload: encodeNativeBzffPayload(inner, registrationPublicKey) });
+}
+
 /** Verify a chunk's trailer is a valid JAMCRC over its header..bzend. */
 export function verifyBzffTrailer(buf: Buffer): boolean {
   const want = buf.readUInt32LE(buf.length - 4);
@@ -159,8 +200,10 @@ export function decodeBzffChunk(buf: Buffer): BzffChunk {
   const header = buf.subarray(0, BZFF_HDR).toString('ascii');
   const m = header.match(/^bzff32([01])_([0-9a-f]{24})([0-9a-f]{16})(\d{14})(.{18})$/);
   if (!m) throw new Error('bad bzff32x header');
-  const be = buf.lastIndexOf(BZEND);
-  if (be < 0 || buf.length - be !== 9) throw new Error('bzff chunk missing bzend/trailer');
+  const be = buf.length - BZEND.length - 4;
+  if (be < BZFF_HDR || !buf.subarray(be, be + BZEND.length).equals(BZEND)) {
+    throw new Error('bzff chunk missing bzend/trailer');
+  }
   return {
     typeDigit: Number(m[1]) as 0 | 1, hguid: m[2]!, fileId: BigInt('0x' + m[3]!),
     timestamp: m[4]!, flags: m[5]!, payload: buf.subarray(BZFF_HDR, be), trailer: buf.subarray(be + 5),

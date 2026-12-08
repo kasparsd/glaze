@@ -81,9 +81,8 @@ async function live(): Promise<void> {
     for (const t of targets) console.log(`  target cvt=${t.cvt} url=${t.url}`);
 
     if (process.env.BZ_UPLOAD === '1') {
-      console.log('# NOTE: the bz_many_files_2 batch framing is byte-exact (encodeBzmany2),');
-      console.log('  but a real upload also needs the correct chunk-payload encryption and the');
-      console.log('  4-byte per-chunk trailer checksum (algorithm not yet pinned); skipping POST.');
+      console.log('# Use prod-upload with a captured chunk or caller-supplied native inner bytes.');
+      console.log('  The native inner file/catalog format and server commit/restore remain unverified.');
     }
     console.log('\nDone. Host registered and backup session established against production.');
   } finally {
