@@ -96,7 +96,7 @@ impl Default for LiveEndpoints {
 }
 
 /// Persisted after a successful install-time registration.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LiveIdentity {
     pub account_id: String,
     pub cluster_num: String,
@@ -110,14 +110,44 @@ pub struct LiveIdentity {
     pub endpoints: LiveEndpoints,
 }
 
+impl std::fmt::Debug for LiveIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveIdentity")
+            .field("account_id", &self.account_id)
+            .field("cluster_num", &self.cluster_num)
+            .field("hguid", &self.hguid)
+            .field("nqhost", &self.nqhost)
+            .field("auth_token", &"<redacted>")
+            .field(
+                "client_token",
+                &self.client_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("license", &self.license.as_ref().map(|_| "<redacted>"))
+            .field("endpoints", &self.endpoints)
+            .finish()
+    }
+}
+
 /// Per-backup-pass session minted by sync_host_info.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HostSession {
     pub bz_auth_token: String,
     pub bz_upload_url: String,
     pub bz_cvt: String,
     pub license_status: String,
     pub attributes: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for HostSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSession")
+            .field("bz_auth_token", &"<redacted>")
+            .field("bz_upload_url", &self.bz_upload_url)
+            .field("bz_cvt", &"<redacted>")
+            .field("license_status", &self.license_status)
+            .field("attributes", &self.attributes)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +162,7 @@ pub struct AccountProfile {
     pub cluster_num: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct B2Session {
     pub auth_token: String,
     pub api_url: String,
@@ -140,6 +170,22 @@ pub struct B2Session {
     pub is_authenticated: bool,
     pub client_token: Option<String>,
     pub account_profile: Option<AccountProfile>,
+}
+
+impl std::fmt::Debug for B2Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("B2Session")
+            .field("auth_token", &"<redacted>")
+            .field("api_url", &self.api_url)
+            .field("challenge", &self.challenge)
+            .field("is_authenticated", &self.is_authenticated)
+            .field(
+                "client_token",
+                &self.client_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("account_profile", &self.account_profile)
+            .finish()
+    }
 }
 
 // ============================================================================
@@ -151,6 +197,19 @@ pub struct LiveClient {
     pub identity: Option<LiveIdentity>,
     pub version: String,
     http: reqwest::Client,
+}
+
+/// Base allowance per request: connection setup, server processing and a small body.
+const REQUEST_BASE_TIMEOUT_SECS: u64 = 300;
+/// Slowest transfer rate still treated as progress: 16 KiB/s (about 128 kbit/s).
+const MIN_TRANSFER_BYTES_PER_SEC: u64 = 16 * 1024;
+/// Largest response a request may carry: one medium-file chunk (official sizing, 100 MiB).
+const MAX_RESPONSE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Whole-request ceiling for moving `bytes`: the base allowance plus the time `bytes` take at
+/// the slowest rate we still call progress. A 100 MiB batch gets about 1 h 52 min.
+pub fn transfer_timeout(bytes: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(REQUEST_BASE_TIMEOUT_SECS + bytes / MIN_TRANSFER_BYTES_PER_SEC)
 }
 
 fn join(base: &str, path: &str) -> String {
@@ -186,8 +245,12 @@ impl LiveClient {
             .unwrap_or(endpoints);
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
-            // Whole-request ceiling: a ~576 KiB batch on a slow uplink still fits comfortably.
-            .timeout(std::time::Duration::from_secs(300))
+            // No client-wide ceiling: official sizing sends a file of 2.5-100 MiB as one POST, which
+            // on a slow uplink takes longer than any fixed total. Each request gets a ceiling
+            // scaled to its size instead (`transfer_timeout`). reqwest's `read_timeout` is not
+            // used: in 0.12 it runs from send until the response headers, upload included.
+            // Keepalive probes notice a peer that vanished mid-transfer.
+            .tcp_keepalive(std::time::Duration::from_secs(30))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .map_err(|e| BzError::Api(format!("http client build failed: {e}")))?;
@@ -207,7 +270,8 @@ impl LiveClient {
         body: Vec<u8>,
         headers: &[(&str, String)],
     ) -> Result<(u16, Vec<u8>)> {
-        let mut req = self.http.post(url).body(body);
+        let timeout = transfer_timeout(body.len() as u64);
+        let mut req = self.http.post(url).timeout(timeout).body(body);
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -661,9 +725,12 @@ impl LiveClient {
         token: &str,
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>)> {
+        // A body is an upload; without one the response may be a whole chunk (restore).
+        let bytes = body.as_ref().map_or(MAX_RESPONSE_BYTES, |b| b.len() as u64);
         let mut req = self
             .http
             .request(method.clone(), url)
+            .timeout(transfer_timeout(bytes))
             .header("Authorization", token)
             .header("User-Agent", livewire::user_agent_agent());
         if let Some(b) = body {
@@ -865,6 +932,14 @@ impl LiveClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_timeout_scales_with_size() {
+        // A small control call keeps the old five-minute ceiling.
+        assert_eq!(transfer_timeout(1024).as_secs(), 300);
+        // A 100 MiB medium file at 128 kbit/s still fits: 6,400 s of transfer on top.
+        assert_eq!(transfer_timeout(100 * 1024 * 1024).as_secs(), 300 + 6400);
+    }
 
     #[test]
     fn retarget_rewrites_cluster_label() {
