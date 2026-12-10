@@ -25,19 +25,27 @@ Glaze-only wire format, payload, catalog or endpoint for Backblaze. Where the of
 is unknown, say so and propose a capture or check; don't guess. Gaps that remain today, and the
 order to close them, are in [docs/approach/protocol-parity.md](docs/approach/protocol-parity.md).
 
-## Self-hosted destinations: modern crypto, not the legacy envelope
+## Self-hosted destinations: both protocols, chosen per destination
 
 The official envelope (AES-128-CBC without a MAC, RSA PKCS#1 v1.5 key sealing, SHA-1 integrity)
-is used **only for Backblaze connections**. A self-hosted Glaze destination must not be locked
-into it: it may use a modern, authenticated envelope (for example an AEAD cipher with a modern
-key-wrapping scheme) and its own catalog, chosen per destination in one place in the engine.
+is what Backblaze connections must use. A self-hosted Glaze destination supports **both**,
+chosen by one per-destination setting (proposed: `protocol = backblaze | glaze`, set with a flag
+such as `--protocol backblaze` when the destination is added):
 
-- The engine picks the envelope from the destination, never from a per-chunk guess.
-- The emulator keeps accepting and checking the official envelope, so the Backblaze path stays
-  testable locally without touching production.
-- Data already written to a self-hosted server in the official envelope stays readable.
-- Document any self-hosted format in `docs/protocol/` as Glaze's own, clearly separated from
-  the reverse-engineered Backblaze spec.
+- **`glaze` (the default for self-hosted):** a modern, authenticated envelope (for example an
+  AEAD cipher with a modern key-wrapping scheme) and its own catalog, for people who use the
+  self-hosted server as their real destination.
+- **`backblaze`:** the official envelope, sizing, ids and catalog, byte for byte what Backblaze
+  gets. The e2e tests use it, so the Backblaze path is tested locally without touching
+  production. The server keeps accepting and checking this mode.
+
+Rules:
+
+- The engine picks the protocol from the destination's setting, in one place, never from a
+  per-chunk guess. A Backblaze destination is always `backblaze` and can't be switched.
+- Data already written to a self-hosted server in either protocol stays readable.
+- Document any `glaze`-only format in `docs/protocol/` as Glaze's own, clearly separated from the
+  reverse-engineered Backblaze spec.
 
 ## User interfaces: platform components, not imitations
 

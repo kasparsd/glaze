@@ -5,15 +5,14 @@ on a Backblaze destination, the data Glaze uploads, and the metadata that goes w
 official client. Glaze improves only client-side logic: deciding what to upload, scheduling, the
 local index, resource use and the interface.
 
-**Changed 2026-12-10.** Parity now applies to Backblaze connections only. Glaze ships first as a
+**Changed 2026-12-10.** Parity is required on Backblaze connections. Glaze ships first as a
 Backblaze client replacement; the self-hosted server is for local testing and an alternative
-destination, and it is not to be locked into the legacy envelope
-([AGENTS.md](../../AGENTS.md#self-hosted-destinations-modern-crypto-not-the-legacy-envelope)).
-Step 1 below made self-hosted uploads use the official envelope; that is now to be reversed for
-self-hosted destinations by a modern, authenticated envelope chosen per destination, with chunks
-already stored in the official envelope kept readable. Until that lands, self-hosted still writes
-the official envelope. Gaps 1–3 below are therefore Backblaze requirements; for self-hosted they
-describe today's behaviour, not a rule.
+destination. A self-hosted destination supports both protocols, chosen per destination
+([AGENTS.md](../../AGENTS.md#self-hosted-destinations-both-protocols-chosen-per-destination)):
+`backblaze` sends exactly what Backblaze gets and is what the e2e tests use; `glaze`, the planned
+default for self-hosted, uses a modern authenticated envelope. Only `backblaze` exists today:
+step 1 below made self-hosted uploads use the official envelope. Gaps 1–3 below are Backblaze
+requirements, and also hold for a self-hosted destination in `backblaze` mode.
 
 This page lists where Glaze still differs, how sure we are of the official behaviour, and the order
 to close the gaps. Evidence labels follow [spec.md](../protocol/spec.md): CONFIRMED (seen on the
