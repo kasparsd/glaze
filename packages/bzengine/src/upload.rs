@@ -384,6 +384,11 @@ impl UploadJob {
         f.seek(SeekFrom::Start(spec.offset))?;
         let mut buf = vec![0u8; spec.len];
         f.read_exact(&mut buf)?;
+        // Re-check after the read: a write that landed while we read would give a torn chunk.
+        // Treated like a change before the read (the file is dropped and re-planned).
+        if Stat::of(&std::fs::metadata(&file.path)?) != file.stat {
+            return Err(std::io::Error::other("changed during read"));
+        }
         Ok(buf)
     }
 

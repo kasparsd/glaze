@@ -1012,6 +1012,10 @@ fn service_install_writes_the_service_file_and_uninstall_removes_it() {
             "<key>KeepAlive</key>",
             "<key>LowPriorityIO</key>",
             "<integer>10</integer>",
+            "<key>ExitTimeOut</key>",
+            "<integer>90</integer>",
+            "<key>AssociatedBundleIdentifiers</key>",
+            "<string>net.glaze.app</string>",
             "net.glaze.bzclient",
         ] {
             assert!(text.contains(needle), "{needle}:\n{text}");

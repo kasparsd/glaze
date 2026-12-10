@@ -36,6 +36,9 @@ pub struct BackupOptions<'a> {
     /// Where to write the `bz_done` daily files (see [`crate::bzdone`]); `None` keeps the log in
     /// the index only.
     pub done_log: Option<&'a std::path::Path>,
+    /// Polled after each batch commits; when it returns true the pass ends early (files not yet
+    /// uploaded stay pending). `None` never stops early.
+    pub stop: Option<&'a dyn Fn() -> bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +57,8 @@ pub struct PassReport {
     pub bytes: u64,
     pub changed: usize,
     pub stopped_early: bool,
+    /// The caller asked the pass to stop ([`BackupOptions::stop`]); pending files remain.
+    pub interrupted: bool,
     pub last_error: Option<String>,
     pub catalog_files: Option<usize>,
     pub catalog_error: Option<String>,
@@ -204,6 +209,7 @@ pub async fn upload_pass(
         public_key,
         catalog,
         done_log,
+        stop,
     } = options;
     let mut report = PassReport::default();
     // Bring the log files up to date first: this repairs a crash between a commit and its append.
@@ -302,6 +308,11 @@ pub async fn upload_pass(
                         }
                     }
                 }
+                // The batch is committed or rejected: a safe point to wind down.
+                if stop.is_some_and(|f| f()) {
+                    report.interrupted = true;
+                    break;
+                }
             }
             Ok(())
         }
@@ -312,7 +323,7 @@ pub async fn upload_pass(
             .map_err(|_| Error::Other("sealer thread panicked".into()))?;
         upload_result?;
     }
-    if let Some(catalog) = catalog.filter(|_| !backblaze) {
+    if let Some(catalog) = catalog.filter(|_| !backblaze && !report.interrupted) {
         if catalog.due(ix)? {
             match publish_catalog(ix, &live, &hs, catalog).await {
                 Ok(files) => {
@@ -337,7 +348,11 @@ pub async fn upload_pass(
 /// pending or rejected, no refused batch, no early stop. That is the mark health's `stale`
 /// is measured from, so an unchanged Mac (nothing to upload for days) stays healthy.
 fn record_if_complete(ix: &Index, backblaze: bool, report: &PassReport) -> Result<()> {
-    if report.batches_refused > 0 || report.stopped_early || report.changed > 0 {
+    if report.batches_refused > 0
+        || report.stopped_early
+        || report.interrupted
+        || report.changed > 0
+    {
         return Ok(());
     }
     let counts = if backblaze {

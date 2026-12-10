@@ -76,6 +76,14 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// How long the init system waits for the daemon to finish its batch in flight and exit after
+/// SIGTERM, before it kills it. Must exceed the daemon's own join wait.
+pub const STOP_TIMEOUT_SECS: u32 = 90;
+
+/// The Glaze app's bundle id (`apps/glaze-macos/scripts/build-app.sh`): lets macOS 13+ Login
+/// Items attribute this agent to Glaze instead of an anonymous executable.
+const APP_BUNDLE_ID: &str = "net.glaze.app";
+
 /// The LaunchAgent property list.
 #[must_use]
 pub fn plist(spec: &ServiceSpec) -> String {
@@ -92,6 +100,8 @@ pub fn plist(spec: &ServiceSpec) -> String {
          \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
          \x20 <key>LowPriorityIO</key>\n  <true/>\n\
          \x20 <key>Nice</key>\n  <integer>10</integer>\n\
+         \x20 <key>ExitTimeOut</key>\n  <integer>{STOP_TIMEOUT_SECS}</integer>\n\
+         \x20 <key>AssociatedBundleIdentifiers</key>\n  <array>\n    <string>{APP_BUNDLE_ID}</string>\n  </array>\n\
          \x20 <key>StandardOutPath</key>\n  <string>{log}</string>\n\
          \x20 <key>StandardErrorPath</key>\n  <string>{log}</string>\n\
          </dict>\n</plist>\n",
@@ -115,7 +125,7 @@ pub fn unit(spec: &ServiceSpec) -> String {
     format!(
         "[Unit]\nDescription=Glaze backup daemon\n\n\
          [Service]\nExecStart={} --data {} daemon --log-file {}\nRestart=always\nRestartSec=10\n\
-         Nice=10\nIOSchedulingClass=idle\n\
+         Nice=10\nIOSchedulingClass=idle\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\
          StandardOutput=append:{log}\nStandardError=append:{log}\n\n\
          [Install]\nWantedBy=default.target\n",
         systemd_quote(&spec.exe.display().to_string()),

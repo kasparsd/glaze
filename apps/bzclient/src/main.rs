@@ -735,7 +735,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             let none = Excludes::new(Vec::new(), &[], &[])?; // explicit files: no exclude rules
             let r = scan::scan_paths(&ix, &absolute(&files)?, &none)?;
             print_scan(&ctx, &r);
-            pass(&ctx, &ix, upload, Duration::ZERO)?;
+            pass(&ctx, &ix, upload, Duration::ZERO, None)?;
         }
         Cmd::Watch {
             sources,
@@ -821,7 +821,7 @@ fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
     plan.note_absent(ctx, &ix);
     let r = scan::scan(&ix, &plan.roots, &ctx.profile.excludes(&plan.excludes)?)?;
     print_scan(ctx, &r);
-    pass(ctx, &ix, upload, Duration::ZERO)
+    pass(ctx, &ix, upload, Duration::ZERO, None)
 }
 
 // ============================================================================
@@ -1609,7 +1609,16 @@ fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
 
 /// One upload pass. `catalog_interval` throttles catalog publication (watch and daemon pass the
 /// configured interval); one-off commands pass zero, so the backup is recoverable when they end.
-fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> AnyResult<()> {
+///
+/// `stop` (the daemon's supervisor) lets the pass end cleanly after the batch in flight commits;
+/// one-off commands pass `None` and always run to completion.
+fn pass(
+    ctx: &Ctx,
+    ix: &Index,
+    args: UploadArgs,
+    catalog_interval: Duration,
+    stop: Option<&Supervisor>,
+) -> AnyResult<()> {
     // Chunk and batch sizing is the official client's, not a setting.
     let opts = UploadOptions::default();
     // One pass at a time across prefixes (see `Ctx::pass_lock`); a poisoned lock is harmless.
@@ -1644,6 +1653,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
     let public_key = ctx.profile.public_key()?;
     let catalog_key = ctx.profile.catalog_key();
     let bz_done_dir = bzengine::bzdone::log_dir(&ctx.profile.root);
+    let stop_fn = || stop.is_some_and(Supervisor::should_stop);
     let r = ctx.rt.block_on(upload_pass(
         ix,
         id,
@@ -1657,6 +1667,7 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
                 min_interval: catalog_interval,
             }),
             done_log: Some(&bz_done_dir),
+            stop: stop.map(|_| &stop_fn as &dyn Fn() -> bool),
         },
         |_| {},
     ))?;
@@ -1708,6 +1719,12 @@ fn pass(ctx: &Ctx, ix: &Index, args: UploadArgs, catalog_interval: Duration) -> 
                  files stay queued and are retried on the next pass."
             );
         }
+    }
+    if r.interrupted {
+        say!(
+            ctx,
+            "  stopping: the rest stays pending and resumes on the next start"
+        );
     }
     if r.stopped_early {
         say!(
@@ -1795,7 +1812,7 @@ fn watch(
         owed.pass = false;
         owed.retry_at = None;
         phase(DaemonState::Uploading);
-        let r = pass(ctx, &ix, args, catalog_interval);
+        let r = pass(ctx, &ix, args, catalog_interval, sup);
         if let Some(s) = sup {
             s.finish_pass(name, r.as_ref().err().map(ToString::to_string));
         }
@@ -2058,6 +2075,10 @@ fn backups_with_sources(store: &Store) -> Vec<String> {
         .collect()
 }
 
+/// How long the daemon waits for backup threads to wind down on SIGTERM; below
+/// `service::STOP_TIMEOUT_SECS` so the init system never kills it first.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+
 /// `daemon`: supervise every backup with recorded sources until SIGTERM/SIGINT.
 fn run_daemon(
     store: &Store,
@@ -2106,8 +2127,30 @@ fn run_daemon(
         Ok(())
     };
     let mut running: Running = Vec::new();
+    // Last start error per backup, so a persistent one is logged once, not every tick.
+    let mut start_errors: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    // One backup that cannot start (a broken profile, say) must not stop the others; it is
+    // recorded and retried on a later discovery tick.
+    let mut try_start = |name: &str, running: &mut Running| -> bool {
+        match start(name, running) {
+            Ok(()) => {
+                start_errors.remove(name);
+                true
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if start_errors.get(name) != Some(&msg) {
+                    log(&format!("cannot start backup {name:?}: {msg}; will retry"));
+                }
+                sup.set_error(name, Some(msg.clone()));
+                start_errors.insert(name.to_string(), msg);
+                false
+            }
+        }
+    };
     for name in &initial {
-        start(name, &mut running)?;
+        try_start(name, &mut running);
     }
     let mut next_discovery = Instant::now() + Duration::from_secs(15);
     let mut next_poll = Instant::now();
@@ -2138,17 +2181,30 @@ fn run_daemon(
             next_discovery = now + Duration::from_secs(15);
             for name in backups_with_sources(store) {
                 if !running.iter().any(|(n, _)| *n == name) {
-                    log(&format!("new backup {name:?}"));
                     sup.add_backup(&name);
-                    start(&name, &mut running)?;
+                    if try_start(&name, &mut running) {
+                        log(&format!("new backup {name:?}"));
+                    }
                 }
             }
         }
     }
     log("stopping: finishing work in flight");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Upload passes stop after the batch in flight commits; wait for that (the service's
+    // ExitTimeOut / TimeoutStopSec is longer than this).
+    let deadline = Instant::now() + SHUTDOWN_WAIT;
     while Instant::now() < deadline && running.iter().any(|(_, h)| !h.is_finished()) {
         std::thread::sleep(Duration::from_millis(100));
+    }
+    for (name, h) in running {
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            log(&format!(
+                "backup {name:?} still busy after {}s; exiting anyway",
+                SHUTDOWN_WAIT.as_secs()
+            ));
+        }
     }
     sup.shutdown();
     log("stopped");
