@@ -78,5 +78,5 @@ are outside this roadmap. Production compatibility still needs evidence for the
 native record semantics and section boundaries, plus verification of an actual
 upload and restore.
 
-The roadmap and both copies of the community report under `docs/plan/` and
-`docs/plans/` are local planning files.
+The roadmap is tracked at [docs/roadmap.md](../roadmap.md). Both copies of the community report
+under `docs/plan/` and `docs/plans/` are local planning files.
