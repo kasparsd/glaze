@@ -107,8 +107,9 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether a process with this pid exists (unix: `kill(pid, 0)`). Elsewhere it is assumed
-/// alive, so a stale file there reads as running until the daemon rewrites it.
+/// Whether a process with this pid exists (unix: `kill(pid, 0)`; Windows: its handle opens
+/// and it has no exit code yet). Elsewhere it is assumed alive, so a stale file there reads as
+/// running until the daemon rewrites it.
 #[must_use]
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -124,7 +125,29 @@ pub fn pid_alive(pid: u32) -> bool {
         let r = unsafe { libc::kill(pid, 0) };
         r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: only asks for query access; a null handle is checked before use.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // Another user's process: it exists but can't be opened.
+            // SAFETY: reads the calling thread's last error.
+            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        // SAFETY: `handle` is open and `code` is a valid out pointer.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // SAFETY: `handle` came from OpenProcess and is closed once.
+        unsafe { CloseHandle(handle) };
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         pid != 0
     }

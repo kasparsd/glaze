@@ -77,9 +77,12 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # Paused on Windows: 13 CLI tests in apps/bzclient/tests/cli.rs fail there.
       - name: Test
-        if: matrix.os != 'windows-latest'
+        # Windows keeps its temp folder under AppData\Local\Temp, which Glaze excludes by
+        # default, so tests that back up temp files would see none. Other systems ignore these.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test --workspace
       - name: Release build
         run: cargo build --release -p bzclient

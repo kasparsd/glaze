@@ -1277,7 +1277,9 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
             if p.is_dir() {
                 stack.push(p);
             } else {
-                v.push(p.strip_prefix(dir).unwrap().display().to_string());
+                // `/`-separated on every OS, so assertions can name nested paths.
+                let rel = p.strip_prefix(dir).unwrap().display().to_string();
+                v.push(rel.replace('\\', "/"));
             }
         }
     }
@@ -1512,7 +1514,10 @@ fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() 
         .collect();
     assert_eq!(srcs.len(), 2, "{r}");
     assert!(
-        srcs.iter().any(|p| p.ends_with("/a")) && srcs.iter().any(|p| p.ends_with("/unplugged"))
+        srcs.iter().any(|p| std::path::Path::new(p).ends_with("a"))
+            && srcs
+                .iter()
+                .any(|p| std::path::Path::new(p).ends_with("unplugged"))
     );
     assert!(
         !state.path().join("prefixes/default/index.sqlite").exists()
