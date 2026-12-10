@@ -10,8 +10,12 @@ use bzengine::bzdone as writer;
 use bzengine::index::Index;
 use bzengine::inherit::{inherit_dry_run, inherit_from_text, locate, InheritError, Options};
 use bzkit::bzdone::{Action, ChunkInfo, Line};
+#[cfg(not(windows))]
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::time::UNIX_EPOCH;
 
 fn hguid() -> String {
@@ -109,6 +113,7 @@ fn run(dir: &Path) -> bzengine::inherit::InheritReport {
     .unwrap()
 }
 
+#[cfg(not(windows))]
 fn ms(p: &Path) -> u64 {
     std::fs::metadata(p)
         .unwrap()
@@ -601,8 +606,10 @@ fn a_missing_glaze_profile_is_reported_not_created() {
 // Read-only guarantee
 // ---------------------------------------------------------------------------------------------
 
+#[cfg(not(windows))]
 type Snapshot = BTreeMap<PathBuf, (bool, u64, Option<std::time::SystemTime>, Vec<u8>)>;
 
+#[cfg(not(windows))]
 fn snapshot(root: &Path) -> Snapshot {
     fn walk(dir: &Path, root: &Path, out: &mut Snapshot) {
         for e in std::fs::read_dir(dir).unwrap() {
@@ -631,6 +638,7 @@ fn snapshot(root: &Path) -> Snapshot {
 }
 
 /// Names of the entries that differ (a whole snapshot is too long to print).
+#[cfg(not(windows))]
 fn diff(a: &Snapshot, b: &Snapshot) -> Vec<PathBuf> {
     a.keys()
         .chain(b.keys())
