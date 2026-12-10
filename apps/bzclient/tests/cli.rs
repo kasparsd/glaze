@@ -996,11 +996,11 @@ fn service_install_writes_the_service_file_and_uninstall_removes_it() {
 
     let s = out(&mut svc(&["install", "--no-load"]));
     assert!(s.contains("installed"), "{s}");
-    let data = std::path::absolute(state.path()).unwrap();
-    let exe = std::fs::canonicalize(assert_cmd::cargo::cargo_bin("bzclient")).unwrap();
 
     #[cfg(target_os = "macos")]
     {
+        let data = std::path::absolute(state.path()).unwrap();
+        let exe = std::fs::canonicalize(assert_cmd::cargo::cargo_bin("bzclient")).unwrap();
         let plist = home
             .path()
             .join("Library/LaunchAgents/net.glaze.bzclient.plist");

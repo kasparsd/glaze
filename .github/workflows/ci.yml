@@ -102,13 +102,15 @@ jobs:
       - name: Build & test BackblazeKit
         working-directory: packages/BackblazeKit
         run: swift build && swift test
-      - name: Build & test the macOS menu bar app
-        working-directory: apps/glaze-macos
-        run: swift build && swift test
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      # The app's contract tests run the real client from target/debug.
+      - run: cargo build -p bzclient
+      - name: Build & test the macOS menu bar app
+        working-directory: apps/glaze-macos
+        run: swift build && swift test
       - name: Build the universal Glaze.app (arm64 + x86_64, macOS 13+)
         working-directory: apps/glaze-macos
         run: ./scripts/build-app.sh

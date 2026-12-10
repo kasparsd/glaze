@@ -88,6 +88,7 @@ fn dirs_home() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn os(code: i32) -> std::io::Result<()> {
         Err(std::io::Error::from_raw_os_error(code))
     }

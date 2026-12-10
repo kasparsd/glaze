@@ -56,6 +56,7 @@ pub fn redirect(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
