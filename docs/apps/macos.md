@@ -23,7 +23,7 @@ A menu bar app (`Glaze.app`, SwiftUI `MenuBarExtra`) that holds no engine logic:
    for Backblaze "Running alongside Backblaze (verification pending)".
 3. **Hint** (Full Disk Access only): "Add Glaze (and bzclient) in Full Disk Access, then click Back Up Now."
 4. **One primary button** for the state.
-5. **Back Up Now** (Full Disk Access only), **Pause Backups** (hidden while paused), **Restore a File…**,
+5. **Back Up Now** (Full Disk Access only), **Pause Backups** (hidden while paused), **Restore Files…**,
    **Open Logs…**, then **Quit Glaze** (⌘Q).
 
 Eight states (`OverallState`), each with its own shape so status never relies on colour:
@@ -42,8 +42,9 @@ Eight states (`OverallState`), each with its own shape so status never relies on
 The **Backblaze safety rule** (macos-app.md): a `backblaze` destination is never "backed up" and the app never
 suggests quitting the Backblaze app. Restore for Glaze uploads there is unverified.
 
-**Restore a File…** shows two system panels (the original path, then a destination) and runs
-`bzclient restore <path> --to <dest>`. **Open Logs…** opens the daemon log. Messages ("Backups paused",
+**Restore Files…** opens the Restore Files window (`GlazeUI/RestoreView.swift`,
+`GlazeCore/RestoreBrowser.swift`): browse or search what `bzclient ls` lists, pick a version, choose a
+destination, and it runs `bzclient --backup <name> restore <path> --to <dest>`. **Open Logs…** opens the daemon log. Messages ("Backups paused",
 "Backup finished", or the error text) appear under the buttons.
 
 ### Setup window
@@ -59,7 +60,7 @@ screen:
 5. **Folders:** the home folder by default; Add Folder…, remove.
 6. **Recovery key** (Glaze server only): 8 groups of 4 in two rows of four, Copy, and a required
    "I've saved my recovery key". Shown once, never written to disk.
-7. **Finishing:** records the folders (`backup --dry-run`) and installs the LaunchAgent (`service install`).
+7. **Finishing:** records the folders (`sources set`) and installs the LaunchAgent (`service install`).
 8. **Done:** "Glaze is backing up in the background."
 
 ## Platform conventions that matter

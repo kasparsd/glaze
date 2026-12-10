@@ -10,10 +10,31 @@ public enum Strings {
     public static let serviceCommand = "bzclient service install"
 
     /// Time zone for dates in the restore window; pinned in snapshots like the locale.
-    public static var displayTimeZone: TimeZone = .current
+    public static var displayTimeZone: TimeZone {
+        get { display.timeZone }
+        set { display.timeZone = newValue }
+    }
 
     /// Locale for numbers; the user's own, except in snapshots, which pin it so images are reproducible.
-    public static var displayLocale: Locale = .current
+    public static var displayLocale: Locale {
+        get { display.locale }
+        set { display.locale = newValue }
+    }
+
+    /// Lock-guarded storage for the two settings above, so they are safe to read from any thread.
+    private static let display = DisplaySettings()
+    private final class DisplaySettings: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _timeZone = TimeZone.current, _locale = Locale.current
+        var timeZone: TimeZone {
+            get { lock.lock(); defer { lock.unlock() }; return _timeZone }
+            set { lock.lock(); defer { lock.unlock() }; _timeZone = newValue }
+        }
+        var locale: Locale {
+            get { lock.lock(); defer { lock.unlock() }; return _locale }
+            set { lock.lock(); defer { lock.unlock() }; _locale = newValue }
+        }
+    }
 
     /// 30345 -> "30,345" (the locale's grouping).
     public static func count(_ n: Int, locale: Locale = Strings.displayLocale) -> String {

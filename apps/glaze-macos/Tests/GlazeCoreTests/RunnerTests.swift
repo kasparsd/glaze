@@ -112,4 +112,55 @@ final class RunnerTests: XCTestCase {
         let none = StatusStore(runner: nil)
         guard case .needsAttention = none.overall else { return XCTFail() }
     }
+
+    // MARK: Timeout and cancellation
+
+    func testTimeoutTerminatesChild() async throws {
+        let started = Date()
+        do {
+            _ = try await BZClientRunner(binary: URL(fileURLWithPath: "/bin/sleep")).run(["30"], timeout: 0.5)
+            XCTFail("expected a timeout")
+        } catch let e as RunnerError {
+            XCTAssertEqual(e, .timedOut(seconds: 0.5))
+            XCTAssertNotNil(e.errorDescription)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testCancellationTerminatesChild() async throws {
+        let runner = BZClientRunner(binary: URL(fileURLWithPath: "/bin/sleep"))
+        let started = Date()
+        let task = Task { try await runner.run(["30"], timeout: nil) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testCancelledBeforeStartNeverRuns() async throws {
+        let marker = dir.appendingPathComponent("ran")
+        let fake = try script("bzclient", "touch '\(marker.path)'")
+        let runner = BZClientRunner(binary: fake)
+        let task = Task {
+            while !Task.isCancelled { try await Task.sleep(nanoseconds: 1_000_000) }
+            return try await runner.run([], timeout: nil)
+        }
+        task.cancel()
+        _ = try? await task.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testFinishesBeforeTimeout() async throws {
+        let fake = try script("bzclient", "echo ok")
+        let r = try await BZClientRunner(binary: fake).run(["x"], timeout: 10)
+        XCTAssertEqual(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "ok")
+    }
+
+    func testSubcommandIgnoresBackupNameAndOptions() {
+        XCTAssertEqual(BZClientRunner.subcommand(["--backup", "Mac", "restore", "/p"]), "restore")
+        XCTAssertEqual(BZClientRunner.subcommand(["status", "--all"]), "status")
+    }
 }

@@ -24,8 +24,8 @@ public struct MenuActions {
         self.startService = startService; self.takeOver = takeOver; self.quit = quit
     }
 
-    public static let none = MenuActions(backUpNow: {}, togglePause: {}, restoreFile: {},
-                                         openLogs: {}, openPrivacySettings: {}, openSetup: {}, quit: {})
+    public static var none: MenuActions { MenuActions(backUpNow: {}, togglePause: {}, restoreFile: {},
+                                         openLogs: {}, openPrivacySettings: {}, openSetup: {}, quit: {}) }
 
     @MainActor
     public static func live(store: StatusStore, openSetup: @escaping () -> Void = {},
@@ -46,7 +46,7 @@ public struct MenuActions {
     @MainActor
     static func openLogs(dataDirectory d: URL) {
         let fm = FileManager.default
-        let candidates = ["daemon.log", "bzclient.log", "logs"].map { d.appendingPathComponent($0) }
+        let candidates = ["logs/daemon.log", "logs"].map { d.appendingPathComponent($0) }
         let target = candidates.first { fm.fileExists(atPath: $0.path) } ?? d
         NSWorkspace.shared.open(target)
     }
@@ -86,7 +86,7 @@ public enum BackupChooser {
 
 /// The prompt shown when the setup window is closed before the recovery key is confirmed.
 public enum RecoveryKeyPrompt {
-    public static func makeAlert() -> NSAlert {
+    @MainActor public static func makeAlert() -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = Strings.recoveryKeyNotSavedTitle

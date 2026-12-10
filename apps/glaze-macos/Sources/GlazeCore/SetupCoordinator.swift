@@ -281,7 +281,7 @@ public final class SetupCoordinator: ObservableObject {
         keyTask = Task { [self] in
             let outcome: Result<NewRecoveryKey, SetupError>
             do {
-                let r = try await runner.run(["--backup", name, "recovery", "setup", "--json"])
+                let r = try await runner.run(["--backup", name, "recovery", "setup", "--json"], timeout: CommandTimeout.medium)
                 if !r.succeeded { outcome = .failure(SetupError(r.failureMessage)) }
                 else if let key = RecoveryKeyParser.parse(r.stdout) { outcome = .success(key) }
                 else { outcome = .failure(SetupError("Glaze couldn't read the new recovery key from the engine's output. Run “bzclient --backup \(name) recovery setup” in Terminal to see it.")) }
@@ -368,11 +368,11 @@ public final class SetupCoordinator: ObservableObject {
         let name = backupInUse ?? backupName
         do {
             finishStatus = "Looking through your folders…"
-            let dry = try await runner.run(["--backup", name, "sources", "set"] + folders)
-            guard dry.succeeded else { errorMessage = dry.failureMessage; return }
+            let sources = try await runner.run(["--backup", name, "sources", "set"] + folders, timeout: CommandTimeout.medium)
+            guard sources.succeeded else { errorMessage = sources.failureMessage; return }
             if installsService {
                 finishStatus = "Starting background backups…"
-                let svc = try await runner.run(["service", "install"])
+                let svc = try await runner.run(["service", "install"], timeout: CommandTimeout.medium)
                 guard svc.succeeded else { errorMessage = svc.failureMessage; return }
             }
         } catch {

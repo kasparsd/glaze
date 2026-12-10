@@ -136,9 +136,13 @@ public final class StatusStore: ObservableObject {
                 fetchError = nil
                 overall = OverallState.derive(report: report)
             } catch {
+                Log.status.error("Can't decode status JSON: \(String(describing: error), privacy: .public)")
                 setError("Unexpected output from bzclient")
             }
+        } catch is CancellationError {
+            return
         } catch {
+            Log.status.error("Can't run bzclient status: \(error.localizedDescription, privacy: .public)")
             setError("Can't run bzclient: \(error.localizedDescription)")
         }
     }
@@ -157,15 +161,15 @@ public final class StatusStore: ObservableObject {
             message = Message(text: "Choose the folders to back up first.", isError: false)
             return
         }
-        await perform(["service", "install"], success: "Backups started")
+        await perform(["service", "install"], timeout: CommandTimeout.medium, success: "Backups started")
     }
 
     public func backUpNow() async {
-        await perform(["backup", "--all"], success: Strings.backUpNowFinished(anyBackblaze: anyBackblaze))
+        await perform(["backup", "--all"], timeout: CommandTimeout.none, success: Strings.backUpNowFinished(anyBackblaze: anyBackblaze))
     }
 
     public func togglePause() async {
-        await perform([isPaused ? "resume" : "pause"], success: isPaused ? "Backups resumed" : "Backups paused")
+        await perform([isPaused ? "resume" : "pause"], timeout: CommandTimeout.medium, success: isPaused ? "Backups resumed" : "Backups paused")
     }
 
     /// `bzclient --backup <name> restore <path> --to <dest> [--version <uploaded_at>]`. Returns the
@@ -174,7 +178,7 @@ public final class StatusStore: ObservableObject {
     public func restore(path: String, to destination: String, backup: String, version: Double? = nil) async -> Message? {
         var args = ["--backup", backup, "restore", path, "--to", destination]
         if let version { args += ["--version", String(Int(version))] }
-        return await perform(args, success: "Restored to \(destination)")
+        return await perform(args, timeout: CommandTimeout.none, success: "Restored to \(destination)")
     }
 
     /// The window's view of restoring: the same commands as `restore`, listing through `ls`.
@@ -188,7 +192,7 @@ public final class StatusStore: ObservableObject {
 
     /// `bzclient --backup <name> takeover`: make this Mac the owner of a backup another Mac registered.
     public func takeOver(backup: String) async {
-        await perform(["--backup", backup, "takeover"], success: "This Mac now owns \(backup)")
+        await perform(["--backup", backup, "takeover"], timeout: CommandTimeout.medium, success: "This Mac now owns \(backup)")
     }
 
     // MARK: Recovery key and setup requests
@@ -202,16 +206,19 @@ public final class StatusStore: ObservableObject {
     public func clearSetupRequest() { setupRequest = nil }
 
     @discardableResult
-    private func perform(_ args: [String], success: String) async -> Message? {
+    private func perform(_ args: [String], timeout: TimeInterval?, success: String) async -> Message? {
         guard let runner else { return nil }
         isWorking = true
         message = nil
         defer { isWorking = false }
         do {
-            let r = try await runner.run(args)
+            let r = try await runner.run(args, timeout: timeout)
             message = r.succeeded ? Message(text: success, isError: false)
                                   : Message(text: r.failureMessage, isError: true)
+        } catch is CancellationError {
+            return nil
         } catch {
+            Log.runner.error("Can't run bzclient: \(error.localizedDescription, privacy: .public)")
             message = Message(text: "Can't run bzclient: \(error.localizedDescription)", isError: true)
         }
         let outcome = message

@@ -20,15 +20,16 @@ binaries: the client does a bespoke **B2 "create session"** exchange
 **`bz_v5_…` bearer token** + `hexAccountId`, which it replays on every call.
 **SSO is datacenter-orchestrated**: the DC hands the client a ready-made
 `ssoUrlToUse`; the client opens it in the browser and runs a **loopback web
-server** (`AuthController.runSSOLoopback`) to catch the `?code=&state=` redirect
-at `http://localhost:<port>`. Fleet (Groups) installs use a `group_token` + `groupId`;
-**personal installs do not** (see below). `AuthController` implements the password,
-loopback and production install flows and persists identity.
+server** to catch the `?code=&state=` redirect at `http://localhost:<port>`.
+Fleet (Groups) installs use a `group_token` + `groupId`; **personal installs do not**
+(see below). BackblazeKit has no SSO or sign-in controller: `LiveClient` covers the
+password-and-code flow, and the loopback SSO step is not implemented here.
 
 ## Production flow (per `../../docs/protocol/capture-log.md`)
 
 `API/LiveClient.swift` and `Format/LiveWire.swift` implement production
-sign-in, registration, and pod upload. The shared framing follows
+sign-in, registration, and pod upload. The Rust engine and `bzclient` drive the
+real sign-in and upload today; these Swift types are the protocol library. The shared framing follows
 `packages/protocol-ts/src/bzmany2.ts`.
 
 ```
@@ -40,8 +41,9 @@ b2_create_session → b2_present_credentials (password → sms)            LiveC
   → <pod>/api/upload_batch_of_files (text/xml, bz_many_files_2)  primary → fallback
 ```
 
-`AuthController.signInProduction` runs sign-in + key generation + registration and stores
-`live-identity.json`; the CLI exposes it as `signin --env production` and `push --env production`.
+The caller runs sign-in, key generation and registration through `LiveClient` and keeps the
+result as a `LiveIdentity` (`BZIdentity` in `Config.swift` is the persisted form); the
+library has no controller and no CLI of its own.
 Real fguids (`LiveWire.fguid`) are `4_h<hguid>_f<fileid>_d<date>_m<time>_c<cluster>_v<vault>_t<target>`.
 
 `Bzff32xNative.encodePayload` creates the native default-account envelope with
@@ -63,10 +65,13 @@ Sources/BackblazeKit/
   Format/ByteBuffer.swift little-endian reader/writer, BZError
   API/DatacenterClient.swift  emulator /api/* surface
   API/LiveClient.swift    captured production flow (auth → register → session → upload)
+  Format/Bzff32xNative.swift  native default-account envelope (zlib, AES-CBC, RSA-2048 PKCS#1 v1.5)
+  Format/BzDone.swift     bz_done v5 line codec
+  Format/BzFtp.swift      bzftp decode and restore zip references
   Format/LiveWire.swift   real fguid, bz_many_files_2 + bzff32x codec, nqhost, XML attrs, multipart, SHA-1
   API/APIModels.swift     Decodable response shapes
 Tests/BackblazeKitTests/          format round-trip + tamper tests, live wire-shape tests,
-                                  shared conformance vectors (ConformanceTests)
+                                  bzff32x native, BzFtp, shared conformance vectors (ConformanceTests)
 ```
 
 ## Build & run (macOS — requires Xcode/Swift toolchain)

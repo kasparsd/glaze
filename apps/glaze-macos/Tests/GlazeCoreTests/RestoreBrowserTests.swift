@@ -2,7 +2,8 @@ import XCTest
 @testable import GlazeCore
 
 /// A catalog that answers from a table and remembers what it was asked.
-final class FakeCatalog: RestoreCatalog {
+// Test double used from one test at a time; the lock-free mutable state is deliberate.
+final class FakeCatalog: RestoreCatalog, @unchecked Sendable {
     var byBackup: [String: [RestorableFile]]
     var failure: String?
     private(set) var calls: [String] = []
