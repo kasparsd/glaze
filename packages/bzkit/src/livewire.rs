@@ -508,7 +508,7 @@ pub fn build_bzff_chunk_default(
 /// `framePayload`). For an uploadable payload use [`frame_upload_payload`], which also appends
 /// the required `0x71` terminator.
 pub fn frame_payload(flag: u8, ciphertext: &[u8]) -> Result<Vec<u8>> {
-    if ciphertext.len() % AES_BLOCK != 0 {
+    if !ciphertext.len().is_multiple_of(AES_BLOCK) {
         return Err(BzError::Format(
             "ciphertext must be a multiple of 16".into(),
         ));

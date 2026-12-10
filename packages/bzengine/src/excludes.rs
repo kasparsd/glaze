@@ -49,21 +49,22 @@ impl Rule {
                 let trimmed = norm.trim_start_matches('/');
                 // `map_or(true, …)` instead of `is_none_or` (stabilized in Rust 1.82; the
                 // workspace MSRV is 1.80).
-                starts_with.as_ref().map_or(true, |s| {
-                    norm.starts_with(s.as_str()) || trimmed.starts_with(s.as_str())
-                }) && contains_1
+                starts_with
                     .as_ref()
-                    .map_or(true, |c| norm.contains(c.as_str()))
+                    .is_none_or(|s| norm.starts_with(s.as_str()) || trimmed.starts_with(s.as_str()))
+                    && contains_1
+                        .as_ref()
+                        .is_none_or(|c| norm.contains(c.as_str()))
                     && contains_2
                         .as_ref()
-                        .map_or(true, |c| norm.contains(c.as_str()))
+                        .is_none_or(|c| norm.contains(c.as_str()))
                     && does_not_contain
                         .as_ref()
-                        .map_or(true, |d| !norm.contains(d.as_str()))
+                        .is_none_or(|d| !norm.contains(d.as_str()))
                     && ends_with
                         .as_ref()
-                        .map_or(true, |e| norm.ends_with(e.as_str()))
-                    && has_file_extension.as_ref().map_or(true, |x| {
+                        .is_none_or(|e| norm.ends_with(e.as_str()))
+                    && has_file_extension.as_ref().is_none_or(|x| {
                         norm.trim_end_matches('/')
                             .rsplit_once('.')
                             .is_some_and(|(_, ext)| ext == x)

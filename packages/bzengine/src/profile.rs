@@ -882,7 +882,7 @@ fn select_segments(names: &[String], listed: Option<&[String]>) -> (Vec<String>,
         let Some(id) = name.strip_prefix("catalog/") else {
             continue;
         };
-        if listed.map_or(true, |l| l.iter().any(|d| d == id)) {
+        if listed.is_none_or(|l| l.iter().any(|d| d == id)) {
             import.push(id.to_string());
         } else {
             ignore.push(id.to_string());

@@ -87,6 +87,27 @@ jobs:
       - name: Release build
         run: cargo build --release -p bzclient
 
+  rust-msrv:
+    name: Rust MSRV (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Keep in step with workspace.package.rust-version in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  rust-supply-chain:
+    name: Rust supply chain (cargo deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Advisories, licenses, bans and sources per deny.toml. Each advisory ignore there names
+      # its reason and the roadmap item that removes it.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   rust-windows-cross:
     name: Rust Windows cross-build (from Linux)
     runs-on: ubuntu-latest

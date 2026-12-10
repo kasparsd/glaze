@@ -120,7 +120,7 @@ pub fn open_bzff_chunk(chunk: &[u8], keys: &[RsaPrivateKey], max_inner: usize) -
         .payload
         .strip_suffix(&[BZFF_PAYLOAD_TERMINATOR])
         .ok_or_else(|| BzError::Format("payload missing the q terminator".into()))?;
-    if payload.len() <= RSA_BYTES || (payload.len() - RSA_BYTES) % AES_BLOCK != 0 {
+    if payload.len() <= RSA_BYTES || !(payload.len() - RSA_BYTES).is_multiple_of(AES_BLOCK) {
         return Err(BzError::Format(
             "payload is not sealed key + AES-CBC ciphertext".into(),
         ));
