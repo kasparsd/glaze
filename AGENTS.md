@@ -3,23 +3,41 @@
 These rules apply to every agent working in this repository: human-directed sessions,
 subagents and automated jobs.
 
-## Protocol: upload exactly what the official client uploads
+## Product direction
 
-Glaze speaks the Backblaze Personal Backup protocol, to Backblaze and to a self-hosted Glaze
-server alike. The data Glaze uploads and the metadata that goes with it must match what the
-official client sends:
+Glaze ships first as a replacement for the official Backblaze Personal Backup client. The
+self-hosted Glaze server is for local testing and an alternative destination; it is not the
+lead product. (Decided 2026-12-10.)
+
+## Protocol: on Backblaze, upload exactly what the official client uploads
+
+On a **Backblaze destination**, the data Glaze uploads and the metadata that goes with it must
+match what the official client sends:
 
 - payload envelope, compression and key sealing
 - chunk and batch sizing
 - fileIds, fguids and chunk headers
 - the `bz_done` / `bz_comb` catalog
 
-Glaze improves only client-side logic and behaviour: detecting what needs uploading, scheduling,
-the local index, resource use and the interface. Don't invent a Glaze-only wire format, payload,
-catalog or endpoint, and don't add a self-hosted shortcut the official protocol doesn't have.
-Where the official behaviour is unknown, say so and propose a capture or check; don't guess.
-Gaps that remain today, and the order to close them, are in
-[docs/approach/protocol-parity.md](docs/approach/protocol-parity.md).
+On Backblaze, Glaze improves only client-side logic and behaviour: detecting what needs
+uploading, scheduling, the local index, resource use and the interface. Don't invent a
+Glaze-only wire format, payload, catalog or endpoint for Backblaze. Where the official behaviour
+is unknown, say so and propose a capture or check; don't guess. Gaps that remain today, and the
+order to close them, are in [docs/approach/protocol-parity.md](docs/approach/protocol-parity.md).
+
+## Self-hosted destinations: modern crypto, not the legacy envelope
+
+The official envelope (AES-128-CBC without a MAC, RSA PKCS#1 v1.5 key sealing, SHA-1 integrity)
+is used **only for Backblaze connections**. A self-hosted Glaze destination must not be locked
+into it: it may use a modern, authenticated envelope (for example an AEAD cipher with a modern
+key-wrapping scheme) and its own catalog, chosen per destination in one place in the engine.
+
+- The engine picks the envelope from the destination, never from a per-chunk guess.
+- The emulator keeps accepting and checking the official envelope, so the Backblaze path stays
+  testable locally without touching production.
+- Data already written to a self-hosted server in the official envelope stays readable.
+- Document any self-hosted format in `docs/protocol/` as Glaze's own, clearly separated from
+  the reverse-engineered Backblaze spec.
 
 ## User interfaces: platform components, not imitations
 
