@@ -212,6 +212,9 @@ pub struct StoredDrive {
     pub last_seen: i64,
 }
 
+/// How long a connection waits on another connection's lock before giving up.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Index {
     /// Open (creating if needed) the index at `path`. On Unix the file is made owner-only,
     /// since it holds sealed content keys and the file inventory.
@@ -220,6 +223,7 @@ impl Index {
     /// If the database cannot be opened or migrated.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -366,7 +370,10 @@ impl Index {
         } else if !columns.iter().any(|c| c == "stamp")
             || columns.iter().any(|c| c == "shared_file_id")
         {
-            let tx = conn.unchecked_transaction()?;
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
             tx.execute_batch(&format!(
                 "DROP INDEX IF EXISTS chunks_path;
                  DROP INDEX IF EXISTS chunks_unique_file_id;
@@ -389,6 +396,7 @@ impl Index {
     /// Open an existing index without changing its schema or file permissions.
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self { conn })
     }
 
@@ -705,7 +713,7 @@ impl Index {
         plan: &CatalogPlan,
         rebuilt: &[CatalogDrive],
     ) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         if plan.all {
             tx.execute("DELETE FROM catalog_drives", [])?;
         } else {
@@ -756,7 +764,17 @@ impl Index {
     /// # Errors
     /// If a transaction is already open or SQLite fails.
     pub fn begin(&self) -> Result<rusqlite::Transaction<'_>> {
-        Ok(self.conn.unchecked_transaction()?)
+        self.write_tx()
+    }
+
+    /// Start a write transaction with `BEGIN IMMEDIATE`: the write lock is taken up front, so a
+    /// read-then-write sequence never fails midway with a stale-snapshot `SQLITE_BUSY` that the
+    /// busy timeout can't retry.
+    fn write_tx(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
     }
 
     /// # Errors
@@ -941,7 +959,7 @@ impl Index {
     /// # Errors
     /// On a database error or counter overflow.
     pub fn allocate_file_ids(&self, n: u64) -> Result<u64> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let first = reserve_file_ids(&tx, n)?;
         tx.commit()?;
         Ok(first)
@@ -979,7 +997,7 @@ impl Index {
     /// # Errors
     /// On a database error or counter overflow.
     pub fn path_file_ids(&self, files: &[(&str, u64)]) -> Result<Vec<Vec<u64>>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut known: Vec<HashMap<u64, u64>> = Vec::with_capacity(files.len());
         {
             let mut mapped =
@@ -1093,7 +1111,7 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn next_upload_stamp(&self, now: i64) -> Result<String> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let last: Option<i64> = tx
             .query_row("SELECT v FROM meta WHERE k='last_upload_stamp'", [], |r| {
                 r.get(0)
@@ -1437,7 +1455,7 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn note_absent_roots(&self, absent: &[String], present: &[String], now: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for p in absent {
             tx.execute(
                 "INSERT INTO absent_roots(path, since) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING",

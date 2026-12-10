@@ -43,15 +43,21 @@ pub fn hash_file(path: &Path) -> std::io::Result<[u8; 20]> {
     use sha1::{Digest, Sha1};
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha1::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
+    thread_local! {
+        static HASH_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    Ok(h.finalize().into())
+    HASH_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.resize(1 << 20, 0);
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        Ok(h.finalize().into())
+    })
 }
 
 struct Candidate {

@@ -161,7 +161,8 @@ fn backup_report(
         if !index_path.exists() {
             return Ok(None);
         }
-        let ix = Index::open(&index_path)?;
+        // Read-only: no schema setup, no chmod, no writer contention with the daemon.
+        let ix = Index::open_read_only(&index_path)?;
         evaluate_profile_health(
             &ix,
             &dir,
