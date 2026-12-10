@@ -83,7 +83,7 @@ jobs:
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: Release build
         run: cargo build --release -p bzclient
 

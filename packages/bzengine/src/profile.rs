@@ -1393,7 +1393,9 @@ mod tests {
             // Newest first: the stale copy is skipped (1). Stale first: it is imported, then
             // replaced by the newer one (2). Either way only the newer version remains.
             assert!((1..=2).contains(&got.files), "{}", got.files);
-            let chunks = ix.latest_version("/d/f").unwrap();
+            // The imported path as this OS spells it (`\\d\\f` on Windows).
+            let path = current.path_of(&current.files[0]);
+            let chunks = ix.latest_version(&path.to_string_lossy()).unwrap();
             assert_eq!(chunks.len(), 1);
             assert_eq!(
                 chunks[0].sealed_key, b"new-key",
@@ -1607,6 +1609,8 @@ mod tests {
             e.contains("cannot read the thing /definitely/not/here"),
             "{e}"
         );
-        assert!(e.contains("No such file"), "{e}");
+        // The OS's own wording, which differs between systems.
+        let os = std::fs::read("/definitely/not/here").unwrap_err();
+        assert!(e.contains(&os.to_string()), "{e}");
     }
 }

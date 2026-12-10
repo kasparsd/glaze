@@ -648,15 +648,24 @@ mod tests {
             } else {
                 (DRIVE_B, "/fake/b")
             };
-            let p = format!("{root}/dir {i}/file-{i}.txt");
+            // Joined natively: recovery rebuilds paths with this OS's separator.
+            let p = std::path::Path::new(root)
+                .join(format!("dir {i}"))
+                .join(format!("file-{i}.txt"))
+                .to_string_lossy()
+                .into_owned();
             fx.upload(drive, &p, format!("content {i}").as_bytes());
             paths.push(p);
         }
         fx.publish(&sink).unwrap();
         // Several incremental rounds: re-uploads of old files and new files on either drive.
         fx.upload(DRIVE_A, &paths[0], b"zero, rewritten");
-        fx.upload(DRIVE_A, "/fake/a/new.txt", b"new on a");
-        paths.push("/fake/a/new.txt".into());
+        let new = std::path::Path::new("/fake/a")
+            .join("new.txt")
+            .to_string_lossy()
+            .into_owned();
+        fx.upload(DRIVE_A, &new, b"new on a");
+        paths.push(new);
         fx.publish(&sink).unwrap();
         fx.upload(DRIVE_B, &paths[3], b"three, rewritten twice");
         fx.upload(DRIVE_B, &paths[3], b"three, rewritten twice, again");

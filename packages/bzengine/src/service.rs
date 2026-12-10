@@ -290,6 +290,8 @@ mod tests {
         }
     }
 
+    // A launchd file is only written on macOS; Windows would join its paths with `\`.
+    #[cfg(unix)]
     #[test]
     fn plist_has_args_and_keys() {
         let p = plist(&spec());
