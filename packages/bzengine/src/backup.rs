@@ -257,6 +257,10 @@ pub async fn upload_pass(
             while let Some(sealed) = rx.recv().await {
                 let sealed = sealed?;
                 report.changed += sealed.changed.len();
+                // Saved parts that no longer match their file: start that file over next pass.
+                for path in &sealed.torn {
+                    ix.abandon_partial(path, chrono::Utc::now().timestamp())?;
+                }
                 if !sealed.changed.is_empty() {
                     event(BackupEvent::FilesChanged {
                         count: sealed.changed.len(),

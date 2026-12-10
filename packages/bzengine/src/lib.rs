@@ -27,6 +27,7 @@ pub mod machine;
 pub mod privacy;
 pub mod profile;
 pub mod recovery;
+pub mod resume;
 pub mod scan;
 pub mod service;
 pub mod status;

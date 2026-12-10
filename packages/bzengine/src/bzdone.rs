@@ -658,8 +658,9 @@ impl Index {
         Ok(lines.len())
     }
 
-    /// Drop held part lines: of one path (its upload was refused), or all of them (a new upload
-    /// plan starts; nothing resumes, so an earlier attempt's parts are dead).
+    /// Drop held part lines: of one path, or all of them. An upload plan does not call this: it
+    /// keeps the lines of unfinished versions it resumes and drops the rest
+    /// ([`Index::discard_orphan_done_parts`]).
     ///
     /// # Errors
     /// On a database error.

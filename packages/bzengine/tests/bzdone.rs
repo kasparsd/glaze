@@ -212,26 +212,28 @@ fn a_large_file_gets_a_line_per_part_then_the_reassembly_record() {
 }
 
 #[test]
-fn a_refused_large_file_logs_no_parts() {
+fn a_refused_large_file_logs_no_parts_until_a_later_pass_finishes_it() {
     let e = env();
     let p = e.data.join("large.bin");
     std::fs::write(&p, vec![7u8; 3500]).unwrap();
-    // The first part is accepted, the second refused: the file is abandoned.
+    // The first part is accepted, the second refused: the file is unfinished.
     upload(&e, &[&p], WHEN, |b| b == 1);
     assert!(lines(&e).is_empty(), "no part line without the whole file");
-    // A later attempt that succeeds logs the file once, from its own parts.
+    // A later pass resumes after the accepted part and logs the file once, from all its parts.
     scan_paths(&e.ix, std::slice::from_ref(&p), &excludes()).unwrap();
     e.ix.mark_pending(p.to_str().unwrap(), &bzengine::index::Stat::default())
         .unwrap();
     upload(&e, &[&p], WHEN + 60, |_| false);
     let all = lines(&e);
     assert_eq!(all.len(), 5);
-    // Each part line's fguid locates its own upload, under the part's id. The `!` record has
-    // the `r_h` fguid of real reassembly lines, which locates nothing.
+    // Each part line's fguid locates its own upload, under the part's id: part 0 where the
+    // first attempt put it, the rest in the later pass. The `!` record has the `r_h` fguid of
+    // real reassembly lines, which locates nothing.
     for l in &all {
-        match l.chunk_file_id {
-            Some(id) => assert_eq!(l.fguid, file_fguid(id, WHEN + 60)),
-            None => assert!(l.fguid.starts_with("r_h"), "{}", l.fguid),
+        match (l.chunk_file_id, l.chunk) {
+            (Some(id), ChunkInfo::Part(0)) => assert_eq!(l.fguid, file_fguid(id, WHEN)),
+            (Some(id), _) => assert_eq!(l.fguid, file_fguid(id, WHEN + 60)),
+            (None, _) => assert!(l.fguid.starts_with("r_h"), "{}", l.fguid),
         }
     }
 }

@@ -234,6 +234,14 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 - A large file's lines are written together, in part order, when its last part is accepted. A file
   abandoned half-way leaves none. ASSUMED: the spec says chunks of an abandoned file are "never
   recorded", which Glaze reads as "have no line".
+- An upload of a large file that was interrupted continues after its last accepted part when
+  the file's stat is unchanged (Glaze's own resume; the official client is REPORTED to stage its
+  10 MB parts on disk, and whether it resumes from `bz_done` is unverified). The remaining parts
+  use the same fileIds, and the log still gets one `+` per part and one `!`. ASSUMED: the parts
+  of a resumed file carry the later pass's header timestamp, not the first attempt's, and the
+  lines are appended to the day of the last part. A changed file starts a new version from part
+  0 with the same fileIds. See
+  [engine-design.md](../approach/engine-design.md#resumable-large-file-uploads).
 - A second version of a path is a second `+` line with the same fileId.
 - Glaze never writes `=` (a deduplicated chunk: Glaze doesn't dedup across paths) or `x` (an
   expired version: no source says when the client writes one).

@@ -319,7 +319,24 @@ impl Index {
                day TEXT PRIMARY KEY, bytes INTEGER NOT NULL, sha1 TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS done_deleted(path TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS done_meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS done_meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+             -- Chunk-level resume (src/resume.rs): a large file's unfinished version, the stat it
+             -- was read at, and each accepted part's plaintext SHA-1. A row with abandoned_at set
+             -- is a version that will never finish; its chunk rows stay (the server still holds
+             -- them) for the retention work to find.
+             CREATE TABLE IF NOT EXISTS partial_uploads(
+               path TEXT NOT NULL, version_key BLOB NOT NULL,
+               size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+               inode INTEGER NOT NULL, ctime_ns INTEGER NOT NULL,
+               started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               abandoned_at INTEGER,
+               PRIMARY KEY(path, version_key)
+             );
+             CREATE TABLE IF NOT EXISTS partial_parts(
+               path TEXT NOT NULL, version_key BLOB NOT NULL, chunk_index INTEGER NOT NULL,
+               plain_sha1 BLOB NOT NULL,
+               PRIMARY KEY(path, version_key, chunk_index)
+             );",
         )?;
         Self::init_chunks(&conn)?;
         // The drive a completed file belongs to, so the catalog can be built per drive without
@@ -1813,6 +1830,7 @@ impl Index {
                     .execute("DELETE FROM files WHERE path = ?1", [path])?;
                 self.conn
                     .execute("DELETE FROM done_parts WHERE path = ?1", [path])?;
+                self.abandon_partial(path, now)?;
                 Ok(false)
             }
             Some(true) => {
@@ -1820,6 +1838,8 @@ impl Index {
                     "UPDATE files SET deleted_at = ?2, updated_at = ?2 WHERE path = ?1",
                     params![path, now],
                 )?;
+                // An unfinished newer version of a deleted file is never finished.
+                self.abandon_partial(path, now)?;
                 let stamp = chrono::DateTime::from_timestamp(now, 0)
                     .unwrap_or_default()
                     .format("%Y%m%d%H%M%S")

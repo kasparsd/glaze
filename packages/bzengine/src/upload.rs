@@ -8,7 +8,11 @@
 //!   version of a path reuses its ids. Each file version has a fresh AES-128 key and a random
 //!   opaque version tag for the index. The job stamps its chunk headers with one timestamp,
 //!   different from every earlier pass of the index; a self-hosted server keys a stored chunk
-//!   by fileId plus that timestamp.
+//!   by fileId plus that timestamp. **Resume:** a large file whose stat is unchanged since an
+//!   interrupted upload skips the parts already accepted ([`crate::resume`]) and uploads the rest
+//!   under the same version tag, with a fresh stamp. Before its first remaining part is sealed,
+//!   the skipped prefix is read again to check each part against the SHA-1 saved when it was
+//!   accepted and to hash it into the whole-file SHA-1. A mismatch drops the saved progress.
 //! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then
 //!   compress, encrypt and frame them in parallel (CPU, rayon). Both destinations get the
 //!   official envelope, `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))` (docs/protocol/spec.md §4),
@@ -44,6 +48,7 @@ use crate::bzdone;
 use crate::drives::DriveCache;
 use crate::error::{Error, Result};
 use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
+use crate::resume::Resumable;
 use bzkit::crypto;
 use bzkit::livewire::{Bzmany2Entry, AES_BLOCK};
 use bzkit::native;
@@ -96,6 +101,8 @@ pub struct PartFacts {
     /// The whole file's size and modification time (ms) when planned.
     pub size: u64,
     pub mod_ms: u64,
+    /// The file's stat when planned, which a resumed upload must find unchanged.
+    pub stat: Stat,
 }
 
 /// One sealed batch, ready to encode (`bz_many_files_2`) and upload.
@@ -115,6 +122,10 @@ pub struct SealedBatch {
     pub completed: Vec<CompletedFile>,
     /// Paths dropped because they changed on disk since planning; they remain queued.
     pub changed: Vec<String>,
+    /// Paths among `changed` whose saved progress no longer matches the file (a skipped part
+    /// reads differently from when it was accepted). The caller abandons that progress with
+    /// [`Index::abandon_partial`], so the next pass starts the file over.
+    pub torn: Vec<String>,
 }
 
 impl SealedBatch {
@@ -179,8 +190,9 @@ fn pending_files(index: &Index, backblaze: bool) -> Result<Vec<(String, Stat)>> 
 
     // Follow bztransmit's queue discipline (docs/protocol/spec.md §4): promote the smallest
     // pending file from each distinct drive so every attached volume immediately records backup
-    // activity, then keep the remaining files in (size ASC, path ASC) order. Every pass always
-    // starts files at byte 0, so there is no mid-file resumption to schedule.
+    // activity, then keep the remaining files in (size ASC, path ASC) order. The official client
+    // also runs unfinished large files first; a resuming file here keeps its size position
+    // instead (ASSUMED harmless: order is not on the wire).
     let mut drives = DriveCache::default();
     let mut seen_drives = HashSet::new();
 
@@ -230,6 +242,10 @@ pub struct UploadJob {
     hashers: HashMap<usize, Sha1>,
     changed: HashSet<usize>,
     reader: Option<(usize, std::fs::File)>,
+    /// Large files continuing an earlier upload, until their skipped prefix is verified.
+    resuming: HashMap<usize, Resumable>,
+    /// Plaintext bytes per part of a large file.
+    part_bytes: usize,
 }
 
 impl UploadJob {
@@ -318,14 +334,42 @@ impl UploadJob {
                 ids[chunk.source][usize::try_from(chunk.id_slot()).unwrap_or(usize::MAX)];
         }
         let path_ids = ids.iter().map(|slots| slots[0]).collect();
-        // No upload resumes, so part lines held for an earlier attempt are dead.
-        index.discard_done_parts(None)?;
-        let timestamp = index.next_upload_stamp(now)?;
-        let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
-        let version_keys = files
+        // Large files with an unfinished upload of this very version (same stat) continue it:
+        // skip the accepted parts and keep the version tag. Anything else starts over.
+        let mut version_keys: Vec<Vec<u8>> = files
             .iter()
             .map(|_| crypto::random_bytes(NATIVE_VERSION_TAG_SIZE))
             .collect();
+        let mut resuming = HashMap::new();
+        let large: HashSet<usize> = plan
+            .iter()
+            .flat_map(|b| &b.chunks)
+            .filter(|c| c.large)
+            .map(|c| c.source)
+            .collect();
+        for (source, file) in files.iter().enumerate() {
+            if !large.contains(&source) {
+                continue;
+            }
+            if let Some(r) = index.resumable(&file.path, &file.stat, n_chunks[source])? {
+                version_keys[source].clone_from(&r.version_key);
+                resuming.insert(source, r);
+            }
+        }
+        // Staged part lines of any other earlier attempt are dead: that file starts over.
+        index.discard_orphan_done_parts()?;
+        if !resuming.is_empty() {
+            for batch in &mut plan {
+                batch.chunks.retain(|c| {
+                    resuming
+                        .get(&c.source)
+                        .is_none_or(|r| (c.chunk_index as usize) >= r.parts.len())
+                });
+            }
+            plan.retain(|b| !b.chunks.is_empty());
+        }
+        let timestamp = index.next_upload_stamp(now)?;
+        let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
         Ok(Some(UploadJob {
             files,
             plan,
@@ -341,6 +385,8 @@ impl UploadJob {
             hashers: HashMap::new(),
             changed: HashSet::new(),
             reader: None,
+            resuming,
+            part_bytes: opts.part_bytes,
         }))
     }
 
@@ -365,24 +411,29 @@ impl UploadJob {
     }
 
     fn read_chunk(&mut self, spec: &ChunkSpec) -> std::io::Result<Vec<u8>> {
-        let file = &self.files[spec.source];
+        self.read_range(spec.source, spec.offset, spec.len)
+    }
+
+    /// Read `len` bytes at `offset` of file `source`, re-checking its stat before and after.
+    fn read_range(&mut self, source: usize, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        let file = &self.files[source];
         let meta = std::fs::metadata(&file.path)?;
         if Stat::of(&meta) != file.stat {
             return Err(std::io::Error::other("changed since planning"));
         }
-        self.created_ms.entry(spec.source).or_insert_with(|| {
+        self.created_ms.entry(source).or_insert_with(|| {
             meta.created()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| u64::try_from(d.as_millis()).ok())
         });
-        let file = &self.files[spec.source];
-        if self.reader.as_ref().map(|(s, _)| *s) != Some(spec.source) {
-            self.reader = Some((spec.source, std::fs::File::open(&file.path)?));
+        let file = &self.files[source];
+        if self.reader.as_ref().map(|(s, _)| *s) != Some(source) {
+            self.reader = Some((source, std::fs::File::open(&file.path)?));
         }
         let (_, f) = self.reader.as_mut().expect("reader just set");
-        f.seek(SeekFrom::Start(spec.offset))?;
-        let mut buf = vec![0u8; spec.len];
+        f.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0u8; len];
         f.read_exact(&mut buf)?;
         // Re-check after the read: a write that landed while we read would give a torn chunk.
         // Treated like a change before the read (the file is dropped and re-planned).
@@ -390,6 +441,27 @@ impl UploadJob {
             return Err(std::io::Error::other("changed during read"));
         }
         Ok(buf)
+    }
+
+    /// Read the parts a resumed file skips: each must still hash to what it did when it was
+    /// accepted, and all of them seed the whole-file SHA-1. `Ok(false)` means the file no
+    /// longer matches its saved progress.
+    fn verify_prefix(&mut self, source: usize, saved: &Resumable) -> std::io::Result<bool> {
+        let size = self.files[source].stat.size;
+        let mut hasher = Sha1::new();
+        for (i, expected) in saved.parts.iter().enumerate() {
+            let offset = i as u64 * self.part_bytes as u64;
+            let len = usize::try_from(size.saturating_sub(offset))
+                .unwrap_or(usize::MAX)
+                .min(self.part_bytes);
+            let buf = self.read_range(source, offset, len)?;
+            if Sha1::digest(&buf)[..] != expected[..] {
+                return Ok(false);
+            }
+            hasher.update(&buf);
+        }
+        self.hashers.insert(source, hasher);
+        Ok(true)
     }
 
     /// Seal batch `batch`, skipping chunks of `skip` sources (files that already failed upload).
@@ -401,11 +473,27 @@ impl UploadJob {
         let specs = self.plan[batch].chunks.clone();
         let mut kept: Vec<(ChunkSpec, Vec<u8>)> = Vec::with_capacity(specs.len());
         let mut changed = Vec::new();
+        let mut torn = Vec::new();
         for spec in specs {
             if self.changed.contains(&spec.source) || skip.contains(&spec.source) {
                 continue;
             }
-            match self.read_chunk(&spec) {
+            // First part of a resumed file: check the prefix that is not sent again.
+            let prefix = match self.resuming.remove(&spec.source) {
+                Some(saved) => self.verify_prefix(spec.source, &saved),
+                None => Ok(true),
+            };
+            let read = match prefix {
+                Ok(true) => self.read_chunk(&spec),
+                Ok(false) => {
+                    torn.push(self.files[spec.source].path.clone());
+                    Err(std::io::Error::other(
+                        "saved parts no longer match the file",
+                    ))
+                }
+                Err(e) => Err(e),
+            };
+            match read {
                 Ok(buf) => {
                     self.hashers.entry(spec.source).or_default().update(&buf);
                     kept.push((spec, buf));
@@ -456,6 +544,7 @@ impl UploadJob {
                 created_ms,
                 size: file.stat.size,
                 mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
+                stat: file.stat,
             });
             records.push(ChunkRecord {
                 file_id: spec.file_id,
@@ -500,6 +589,7 @@ impl UploadJob {
             parts,
             completed,
             changed,
+            torn,
         };
         if sealed.wire_len() > self.plan[batch].encoded_len {
             return Err(Error::Other(
@@ -559,6 +649,14 @@ pub fn commit_batch(
                 &part_fguid,
             );
             index.stage_done_part(&r.sealed_key, r.chunk_index, &line)?;
+            // Kept with the chunk row, so an interrupted upload resumes after this part.
+            index.record_partial_part(
+                &r.path,
+                &part.stat,
+                &r.sealed_key,
+                r.chunk_index,
+                &part.plain_sha1,
+            )?;
         }
     }
     // Drives that gained a catalogued version; `unknown` when one's drive can't be told, which
@@ -579,6 +677,7 @@ pub fn commit_batch(
         if c.large {
             // All parts are in: release them in order, then the reassembly record.
             index.release_done_parts(&day, &c.path, &c.sealed_key)?;
+            index.finish_partial(&c.path, &c.sealed_key, now)?;
             let parts = u32::try_from(c.chunks).unwrap_or(u32::MAX);
             index.log_done(&day, &[bzdone::reassembled(&facts, parts, &file_fguid)])?;
         } else {
@@ -613,9 +712,9 @@ pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<Hash
     let mut seen = HashSet::new();
     for (s, r) in b.sources.iter().zip(&b.records) {
         if seen.insert(*s) {
+            // A large file keeps the parts already accepted: the next pass resumes after them,
+            // and their staged `bz_done` lines wait for the `!` record.
             index.mark_rejected(&r.path, reason)?;
-            // Parts held for the refused file are never logged.
-            index.discard_done_parts(Some(&r.path))?;
         }
     }
     tx.commit()?;

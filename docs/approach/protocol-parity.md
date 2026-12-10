@@ -79,7 +79,9 @@ Each step lands on its own and keeps both destinations restorable.
      one 100 MiB file (a medium unit), so the worst case is about 700 MiB; the depth drops to 1
      when a batch could pass 16 MiB.
    - **Order unchanged.** The queue still leads with the smallest file per drive, then size
-     ascending, and there is no resume. Resume of the 10 MiB parts is a later step.
+     ascending. A resuming large file keeps its size position (the official client runs
+     unfinished large files first; ASSUMED harmless, order is not on the wire). Resume of the
+     10 MiB parts is built: see "Resume" below.
 3. **`bz_done` catalog (gap 4). Local log done, upload gated.**
    - **Done.** Every completed upload appends v5 lines to `bz_done_YYYYMMDD_0.dat` under
      `bzdata/bzbackup/bzdatacenter/` in the profile: `+` per whole file, `+` per large-file part
@@ -264,5 +266,6 @@ conditions, the watcher, and the app. They must not change what goes on the wire
   touches `done_log`, which is append-only. The `file_ids` table is never pruned, so a re-created
   file gets its old fileId back. Tombstoning (step 1) is done: `files.deleted_at` marks a deleted
   file and the `-` line is written with it. Retention and pruning (steps 2 to 6) are still open.
-- **Issue #2, resumable uploads.** With step 2, resume applies only to 10 MiB large-file parts, as
-  in the official client, and each part keeps its fileId. Not built yet.
+- **Issue #2, resumable uploads.** Built for the 10 MiB large-file parts, as in the official
+  client, on both destinations. See "Resume" under step 2 in
+  [engine-design.md](engine-design.md#resumable-large-file-uploads).

@@ -73,6 +73,40 @@ records, `bz_comb` publication, and restore of a Glaze upload remain unverified.
 - Pods are tried primary → fallback; after `max_failures` consecutive refusals the
   pass stops rather than hammering.
 
+### Resumable large-file uploads
+
+A crash, a stop or a refused part no longer sends a large file back to part 0 (issue #2).
+The code is `bzengine::resume` and `UploadJob::plan_format`.
+
+- **What is saved.** Each accepted part commits its chunk row, its staged `bz_done` part line
+  and a `partial_parts` row (its plaintext SHA-1) in one transaction. `partial_uploads` holds the
+  unfinished version's tag and the file's stat when it started.
+- **What resumes.** A pass resumes a file only if its stat is identical (size, mtime, inode,
+  ctime) to the one the version started at. It skips the unbroken run of accepted parts from
+  part 0, and always leaves the last part to send, so the file completes in that pass. The
+  remaining parts keep the file's fileIds and the version's tag, and get the pass's new
+  stamp. A part accepted out of order (after an earlier one was refused) is dropped from the
+  index and sent again.
+- **No key to save.** Each chunk carries its own sealed AES key (the official envelope), so
+  resumed parts use a fresh key. The version tag only names the version in the index.
+- **Hashes.** The index keeps a whole-file SHA-1 for restore. Before sealing the first remaining
+  part, the sealer re-reads the skipped prefix, checks each part against its saved SHA-1 and
+  hashes it into the whole-file SHA-1. This costs one read of the prefix, with one part in memory
+  at a time, and needs no hasher state. It does not check the stop signal, so a stop during a
+  very large prefix waits for the read.
+- **Torn files.** A different stat, or a prefix part that hashes differently, drops the saved
+  progress. The file starts a new version from part 0, with the same fileIds. Parts of two
+  versions are never mixed. The change check before each read is unchanged.
+- **Log.** Part lines stay staged until the last part is accepted, so the log gets one `+` per
+  part and one `!` per version, whatever the number of interruptions. The lines are appended to
+  the day of the last part. Each part line carries its own part's fguid and timestamp.
+- **Cleanup.** A version that can never finish (the file changed, was deleted, or failed the
+  prefix check) is marked `abandoned_at` in `partial_uploads`, and its held part lines and SHA-1
+  rows are dropped. Its `chunks` rows stay, because the server still holds those chunks.
+  Removing them is retention work ([#1](https://github.com/kasparsd/glaze/issues/1)).
+- **Refusal.** A refused part keeps the file's earlier parts. The file is retried each pass and
+  resumes after them.
+
 ## Backups and drives
 
 A **backup** (CLI: `--prefix`) is an isolated unit: its own hguid, key, index and destination,
@@ -231,9 +265,9 @@ are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-re
   Recording them is an open decision.
 - **Change detection before sending.** Glaze re-checks each file's stat before every
   read. The official client goes further and compares each chunk's SHA-1 with the
-  hash taken at planning. Adopting that is part of resumable uploads
-  ([#2](https://github.com/kasparsd/glaze/issues/2)), which needs saved chunk hashes
-  anyway.
+  hash taken at planning. Glaze now saves each accepted part's SHA-1 and checks the skipped
+  prefix of a resumed file against it (see Resumable large-file uploads). It does not yet
+  compare each part with a hash taken at planning.
 - **No Linux client.** That was a pricing decision (Linux users store more than
   the ~1.3–1.5 TB break-even). The Linux build itself works and runs in the
   datacenter ([source](https://www.reddit.com/r/backblaze/comments/jsrqoz/_/gc1peyh/)).
