@@ -849,7 +849,13 @@ fn the_json_report_has_the_documented_top_level_shape() {
 #[test]
 fn an_index_path_with_odd_characters_opens_for_a_report() {
     let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join("my backup 100%?#é");
+    // `?` isn't allowed in a Windows file name.
+    let name = if cfg!(windows) {
+        "my backup 100%#é"
+    } else {
+        "my backup 100%?#é"
+    };
+    let dir = home.path().join(name);
     std::fs::create_dir(&dir).unwrap();
     let index = dir.join("index.sqlite");
     let id = {

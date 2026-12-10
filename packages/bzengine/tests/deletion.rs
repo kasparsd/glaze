@@ -325,7 +325,7 @@ fn a_path_recorded_unreadable_is_not_deleted_by_a_watcher_event() {
 fn a_path_that_became_excluded_is_not_deleted_whether_or_not_it_still_exists() {
     let e = env();
     backed_up(&e, &[("build/out.o", "obj"), ("keep.txt", "keep")]);
-    let out = e.root.join("build/out.o");
+    let out = e.root.join("build").join("out.o");
     let now_excluded = Excludes::with_defaults(&["**/build/**".into()], &[]).unwrap();
 
     // Still on disk, but no longer walked.

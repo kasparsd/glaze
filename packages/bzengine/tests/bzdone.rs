@@ -485,6 +485,8 @@ fn a_shorter_log_is_refused_even_after_the_index_is_restored() {
     assert!(check_not_shrunk(&e.ix, &e.log).is_err());
 }
 
+// Windows doesn't allow a tab in a file name.
+#[cfg(unix)]
 #[test]
 fn a_path_with_a_tab_is_counted_not_written() {
     let e = env();

@@ -56,6 +56,13 @@ fn excludes() -> Excludes {
     Excludes::with_defaults(&[], &[]).unwrap()
 }
 
+/// `root` plus a `/`-separated relative path, spelled with this OS's separator as the scanner
+/// records it.
+fn native(root: &Path, rel: &str) -> std::path::PathBuf {
+    rel.split('/')
+        .fold(root.to_path_buf(), |p, part| p.join(part))
+}
+
 fn key(p: &Path) -> String {
     p.to_str().unwrap().to_string()
 }
@@ -254,7 +261,7 @@ fn self_hosted_upload_writes_the_official_envelope() {
     assert_eq!(pod.store.len(), 1 + 1 + 4 + 1);
 
     for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
-        let p = t.root.join(f);
+        let p = native(&t.root, f);
         let chunks = ix.latest_version(&key(&p)).unwrap();
         // The version is an opaque 16-byte tag: the key is in the chunks, not in the index.
         assert_eq!(chunks[0].sealed_key.len(), 16, "{f}");
@@ -298,11 +305,11 @@ fn old_glaze_payload_versions_still_restore_next_to_new_ones() {
     let mut pod = Pod::default();
     legacy_upload_pass(&ix, &mut pod);
     assert_eq!(ix.counts().unwrap().uploaded, 4);
-    let large = t.root.join("sub/large.bin");
+    let large = native(&t.root, "sub/large.bin");
     let old = ix.latest_version(&key(&large)).unwrap();
     assert_eq!(old[0].sealed_key.len(), 256);
     for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
-        let p = t.root.join(f);
+        let p = native(&t.root, f);
         assert_eq!(restore(&ix, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
     }
 
@@ -366,7 +373,7 @@ fn a_fresh_machine_restores_a_new_envelope_file_from_the_catalog() {
     let seg = catalog::open(&catalog_key, HGUID, &segments[0].drive.id, &blob).unwrap();
     assert_eq!(catalog::import(&fresh, &seg).unwrap(), 4);
     for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
-        let p = t.root.join(f);
+        let p = native(&t.root, f);
         assert_eq!(restore(&fresh, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
     }
     // A recovered index keeps each whole file's fileId (it seeds the path map from the chunk it
@@ -663,7 +670,7 @@ fn scan_upload_restore_rescan_touch_modify() {
 
     // Every file restores byte-for-byte from the pod's chunks + the sealed keys.
     for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
-        let p = t.root.join(f);
+        let p = native(&t.root, f);
         assert_eq!(restore(&ix, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
     }
 
@@ -673,7 +680,7 @@ fn scan_upload_restore_rescan_touch_modify() {
     assert_eq!(upload_pass(&ix, &mut pod, |_| false), (0, 0));
 
     // Touch without changing content: refreshed, not re-uploaded.
-    let large = t.root.join("sub/large.bin");
+    let large = native(&t.root, "sub/large.bin");
     let f = std::fs::File::options().write(true).open(&large).unwrap();
     f.set_modified(SystemTime::now() - Duration::from_secs(3600))
         .unwrap();
@@ -720,7 +727,7 @@ fn rejected_batches_never_mark_files_uploaded() {
     // Rejected files are retried on the next pass and succeed when the pod accepts.
     upload_pass(&ix, &mut pod, |_| false);
     assert_eq!(ix.counts().unwrap().uploaded, 4);
-    let large = t.root.join("sub/large.bin");
+    let large = native(&t.root, "sub/large.bin");
     assert_eq!(restore(&ix, &pod, &large), std::fs::read(&large).unwrap());
 }
 
@@ -733,7 +740,7 @@ fn file_changed_mid_job_is_dropped_not_torn() {
         .unwrap()
         .unwrap();
     // Change a file after planning.
-    let large = t.root.join("sub/large.bin");
+    let large = native(&t.root, "sub/large.bin");
     std::fs::write(&large, vec![1u8; 3500]).unwrap();
     let f = std::fs::File::options().write(true).open(&large).unwrap();
     f.set_modified(SystemTime::now() + Duration::from_secs(5))
