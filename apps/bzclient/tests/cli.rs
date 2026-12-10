@@ -1564,9 +1564,12 @@ fn official_bzdata(tree: &std::path::Path) -> tempfile::TempDir {
     };
     let sha = "ab".repeat(20);
     let present = tree.join("present.txt");
+    // Never written. Built from `tree` so it is a native absolute path on every OS: Windows
+    // would count `/like/this` as another system's path rather than a missing file.
+    let missing = tree.join("not-here.txt");
     let body = [
         line("+", 1, "k0_n00000", &sha, present.to_str().unwrap()),
-        line("+", 2, "k0_n00000", &sha, "/definitely/not/here.txt"),
+        line("+", 2, "k0_n00000", &sha, missing.to_str().unwrap()),
         "4\told version four line".to_string(),
         "garbage".to_string(),
     ]
