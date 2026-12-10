@@ -244,16 +244,28 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
   counted, and the count is the `bzdone` health condition. How the official client escapes such
   paths is unknown.
 
+**REPORTED values.** Real lines the client's author quotes from logs (a 2019 `+ k5` part line and
+2022–2023 `!` records, [2022](../plan/brianwski/archive/2022.md),
+[2023](../plan/brianwski/archive/2023.md)) settle three columns, and Glaze writes them so:
+- thread: `u--` on every upload line seen (`+ k5` and `!`); Glaze writes it on every line
+- a `!` record's fguid: `r_h<hguid>_f----------------_d--------_m------_c<cluster>_v-------_t----`,
+  dashes everywhere but the hguid and cluster; its timestamp is still the upload's time
+- a part line's fguid: `4_h<hguid>_f<the part's cf id>_d…_m…`, with the date and time of the
+  upload (within a second of the line's timestamp)
+
 **ASSUMED values** (no source shows them; all are in `bzkit::bzdone` and the TypeScript codec,
 nowhere else):
 - flags: `---` on every line (the spec lists `m--/d--/---/dp-/b--` without saying which is which)
-- thread: `u01` on lines an upload wrote, `u--` on a `-` line
+- thread `u--` on a whole-file `+ k0` line and on a `-` line (seen only on parts and `!`)
 - the filler of a column that doesn't apply: dashes to the column's width (83 for the fguid, 40
   for a SHA-1, 16 for a time), as `k-_n-----` and the `-` chunkFileRef suggest
 - timestamp: `YYYYMMDDHHMMSS` in UTC; chunk numbers: lowercase hex, counted from 0
 - a `-` line: no fguid, the last uploaded size and modification time, no create time
 - create time: the file's birth time, or its modification time where the platform has none
-- the fguid of a part line carries the part's own id, following the ASSUMED part header (§1)
+
+`bzclient inherit --dry-run` reads an official client's real `bz_done` files and reports, for each
+value above, whether the log matches, differs or never shows it
+([protocol-parity.md](../approach/protocol-parity.md#inheriting-a-backup-from-the-official-client)).
 
 **Source of truth, and crashes.** The index holds every line (`done_log`), appended in the same
 transaction that marks the file uploaded. The daily file is written from those rows. A crash

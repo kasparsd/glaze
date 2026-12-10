@@ -1520,3 +1520,132 @@ fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() 
         "sources set uploads nothing"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// inherit --dry-run (stage 1: read the official client's state, change nothing)
+// ---------------------------------------------------------------------------------------------
+
+/// A `bzdata` folder in the documented layout with a few lines. Flags `---` and thread `u--` are
+/// ASSUMED fixture values (docs/protocol/spec.md §4).
+fn official_bzdata(tree: &std::path::Path) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let dc = d.path().join("bzbackup").join("bzdatacenter");
+    std::fs::create_dir_all(&dc).unwrap();
+    std::fs::write(d.path().join("bzbackup").join("bzfileids.dat"), b"opaque").unwrap();
+    let hguid = "a".repeat(24);
+    let line = |action: &str, id: u64, chunk: &str, sha: &str, path: &str| {
+        let fguid = format!("4_h{hguid}_f{id:016x}_d20260101_m000000_c001_v0001234_t0021");
+        [
+            "5",
+            action,
+            "---",
+            "20260101000000",
+            &fguid,
+            "u--",
+            &format!("{id:016x}"),
+            chunk,
+            sha,
+            "0000000000000001",
+            "0000000000000002",
+            "-",
+            "5",
+            path,
+        ]
+        .join("\t")
+    };
+    let sha = "ab".repeat(20);
+    let present = tree.join("present.txt");
+    let body = [
+        line("+", 1, "k0_n00000", &sha, present.to_str().unwrap()),
+        line("+", 2, "k0_n00000", &sha, "/definitely/not/here.txt"),
+        "4\told version four line".to_string(),
+        "garbage".to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(dc.join("bz_done_20260101_0.dat"), body).unwrap();
+    d
+}
+
+#[test]
+fn inherit_without_dry_run_refuses_with_exit_2() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let official = official_bzdata(tree.path());
+    let o = bz(state.path())
+        .arg("inherit")
+        .arg("--from")
+        .arg(official.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("Inheriting isn't available yet"), "{e}");
+    assert!(e.contains("--dry-run"), "{e}");
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn inherit_dry_run_json_has_the_documented_shape_and_exits_0_with_unparsed_lines() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("present.txt"), b"hello").unwrap();
+    let official = official_bzdata(tree.path());
+    let o = bz(state.path())
+        .args(["inherit", "--dry-run", "--json", "--samples", "1"])
+        .arg("--from")
+        .arg(official.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["v"], 1);
+    assert_eq!(v["kind"], "inherit-dry-run");
+    assert_eq!(v["read_only"], true);
+    assert_eq!(v["lines"]["total"], 4);
+    assert_eq!(v["lines"]["parsed"], 2);
+    assert_eq!(v["lines"]["by_version"]["4"], 1);
+    assert_eq!(v["unparsed"]["count"], 2);
+    assert_eq!(v["unparsed"]["samples"].as_array().unwrap().len(), 1);
+    assert_eq!(v["paths"]["live"], 2);
+    assert_eq!(v["bzfileids"]["state"], "present");
+    assert_eq!(v["bzfileids"]["opened"], false);
+    assert_eq!(v["max_file_id"], "0000000000000002");
+    assert_eq!(v["disk"]["missing"]["count"], 1);
+    // Size matches (5 bytes) but the logged mtime (2 ms) does not: it would be uploaded.
+    assert_eq!(v["disk"]["differing"]["count"], 1);
+    assert_eq!(v["glaze"]["state"], "no_profile");
+    assert!(v["census"]["verdicts"].as_array().unwrap().len() > 10);
+    assert!(v["census"]["actions"]["+"]["columns"]["flags"]["---"] == 2);
+    // Nothing was created under the Glaze state directory.
+    assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn inherit_dry_run_prints_a_summary_that_says_nothing_changed() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let official = official_bzdata(tree.path());
+    let s = out(bz(state.path())
+        .args(["inherit", "--dry-run"])
+        .arg("--from")
+        .arg(official.path()));
+    assert!(s.contains("nothing was changed"), "{s}");
+    assert!(s.contains("Lines: 4 (2 parsed, 2 not parsed"), "{s}");
+    assert!(s.contains("Census against Glaze's ASSUMED values"), "{s}");
+}
+
+#[test]
+fn inherit_dry_run_fails_only_when_the_folder_cannot_be_read() {
+    let state = tempfile::tempdir().unwrap();
+    let nothing = tempfile::tempdir().unwrap();
+    for from in [nothing.path().join("missing"), nothing.path().to_path_buf()] {
+        let o = bz(state.path())
+            .args(["inherit", "--dry-run", "--from"])
+            .arg(&from)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1), "{}", from.display());
+        assert!(!String::from_utf8_lossy(&o.stderr).is_empty());
+    }
+}

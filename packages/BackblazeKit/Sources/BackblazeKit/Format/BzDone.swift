@@ -12,7 +12,13 @@ public enum BzDone {
     public static let fieldCount = 14
     /// ASSUMED values, see the TypeScript codec for the reasoning.
     public static let flagsDefault = "---"
-    public static let threadUpload = "u01"
+    /// REPORTED: real upload lines quoted by the client's author carry `u--`.
+    public static let threadUpload = "u--"
+    /// REPORTED fguid column of a `!` reassembly record: `r_h<hguid>` with dashes for fileId,
+    /// date, time, vault and tome, keeping the cluster.
+    public static func reassemblyFguid(hguid: String, cluster: String) -> String {
+        "r_h\(hguid)_f\(String(repeating: "-", count: 16))_d\(String(repeating: "-", count: 8))_m\(String(repeating: "-", count: 6))_c\(cluster)_v\(String(repeating: "-", count: 7))_t\(String(repeating: "-", count: 4))"
+    }
     public static let threadNone = "u--"
     public static let fguidNone = String(repeating: "-", count: 83)
     private static let sha1None = String(repeating: "-", count: 40)

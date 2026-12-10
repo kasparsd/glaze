@@ -182,6 +182,62 @@ Add to [capture-plan.md](../protocol/capture-plan.md) (F7 and E5 are new there):
   change, and the local files written (`bz_done_*`, `bzfileids.dat`). With the same backup,
   confirm the new Mac then dedups and continues without re-uploading.
 
+## Inheriting a backup from the official client
+
+Backblaze calls this "Inherit Backup State"; Glaze uses the same word. The aim is to carry on a
+backup the official client started, without uploading it again: use its hguid, read in its
+`bz_done` log and continue it. `takeover` (moving a Glaze backup to another Mac) and `adopt` (the
+planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are different things.
+
+1. **Stage 1: `bzclient inherit --dry-run`. Done.** Reads the official client's local state and
+   reports. It changes nothing: files are opened read-only, nothing is created or locked, and
+   `bzfileids.dat` is never opened (its format is not documented; the client binary has
+   `bzfileids_from_all_bzdone` strings, which suggests it can be rebuilt from `bz_done`, so only
+   its presence and size are reported). Code: `bzengine::inherit`.
+   - **Reads** `bzdata/bzbackup/bzdatacenter/bz_done_*.dat`, every day, oldest first (`_1`, `_2`
+     splits too). `--from` names the `bzdata` folder (a read-only copy works); the default is
+     `/Library/Backblaze.bzpkg/bzdata` on macOS and `C:\ProgramData\Backblaze\bzdata` on Windows.
+   - **Parses leniently.** Real logs mix line versions (`4` and `5` coexist; the version 4
+     grammar is not documented), so a bad line is counted by reason, sampled with file and line
+     number, and never stops the run. A path holding a tab makes a line with more than 14
+     columns; how the official client writes such a path is unknown, so the line is reported as
+     not parsed, not guessed at.
+   - **Folds** the lines per path in log order: fileId, current version, large files by parts
+     completed with `!` (parts without `!` are an incomplete upload, not a version), `-` deleted
+     locally (a later `+` revives it), `x` expired (what `x` means is not documented; the last
+     lifecycle line wins), `=` kept, counted and attached to the path (spec §4 says only that it
+     is a deduplicated chunk; a path with only `=` lines is reported as reference only). It also
+     reports a fileId on two paths and a path with two fileIds.
+   - **Compares** live paths with the disk (`stat` only: missing, same size and modification
+     time, or different; `--verify-sha1` hashes matching whole files and compares with the logged
+     SHA-1) and with Glaze's index (read-only, no id allocated).
+   - **Census.** For each action, every distinct flag, thread, chunkInfo, timestamp, filler
+     width and fguid shape in the log, and a verdict for each ASSUMED value in
+     [spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3): matches, differs (with what
+     the log shows), not seen, or unchecked where a log cannot settle it (is the timestamp UTC?).
+     Run it on real logs (capture-plan E6) and then fix the differences in `bzkit::bzdone`.
+   - **What it already settled.** Real lines quoted in the author's archive (a 2019 `+ k5` part
+     line, `!` records from 2022 and 2023 on three different hguids:
+     [2022](../plan/brianwski/archive/2022.md), [2023](../plan/brianwski/archive/2023.md)) all
+     carry thread `u--`, and every `!` record has an `r_h<hguid>` fguid that is dashes except the
+     cluster. They agree with each other, so Glaze now writes both (spec §4 "REPORTED values").
+     They also confirm that a part line's fguid carries the part's own `cf` id. A real log still
+     has to settle `+ k0` and `-` lines.
+2. **Stage 2: the same command without `--dry-run`. Blocked.** Take on the official hguid, load
+   the folded state into the Glaze index (fileIds with their `claim_file_id`, versions, parts),
+   continue the official `bz_done` log, and publish it as `bz_comb`. It waits for:
+   - **The `bz_comb` capture** ([capture-plan E1](../protocol/capture-plan.md)): without it Glaze
+     cannot publish a continued log, and Backblaze would not see what Glaze adds.
+   - **The official client stopped first**, and uninstalled or disabled: two clients writing one
+     backup's log and fileIds would collide. The command must check that nothing else is running
+     and must not touch the official folder, only copy from it.
+   - **The never-shrink rule applies to the continued log.** Continuing means appending to the
+     official lines as they are, kept byte for byte; a shorter or rewritten log gets the backup
+     safety-frozen. The existing check (`bzdone::check_not_shrunk`) must cover the imported days.
+   - **The census differences.** Glaze's own new lines should match the official ones in the
+     same log.
+Without `--dry-run` the command refuses with exit code 2 and says so.
+
 ## What is not a gap
 
 These are client-side and stay Glaze's own: the SQLite index (in place of `bzfileids.dat` and the

@@ -392,6 +392,43 @@ impl Index {
         Ok(Self { conn })
     }
 
+    /// Open an index to read it and leave no trace: like [`Index::open_read_only`], but with
+    /// SQLite's `immutable` flag when no write-ahead log is pending, so no `-shm` or `-wal` file
+    /// is created next to the index (a plain read-only open of a WAL database creates them and
+    /// leaves them behind). If a `-wal` file with content exists (a running or crashed writer),
+    /// the committed rows live in it, so this falls back to a plain read-only open, which needs
+    /// the shared-memory file. A writer that starts while this reader is open could be read
+    /// inconsistently, so use it only for reports that can be re-run.
+    ///
+    /// # Errors
+    /// If the file can't be opened as a SQLite database.
+    pub fn open_for_report(path: &Path) -> Result<Self> {
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+            return Self::open_read_only(path);
+        }
+        let abs = std::path::absolute(path)?;
+        let text = abs.to_string_lossy().replace('\\', "/");
+        let mut uri = String::from("file:");
+        if !text.starts_with('/') {
+            uri.push('/');
+        }
+        for b in text.bytes() {
+            if b.is_ascii_alphanumeric() || b"/._~-".contains(&b) {
+                uri.push(char::from(b));
+            } else {
+                uri.push_str(&format!("%{b:02X}"));
+            }
+        }
+        uri.push_str("?immutable=1");
+        let conn = Connection::open_with_flags(
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        Ok(Self { conn })
+    }
+
     pub(crate) fn record_drive(&self, drive: &crate::drives::Drive, last_seen: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO drives(id, label, root, stable, last_seen) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -993,6 +1030,58 @@ impl Index {
             .zip(known)
             .map(|(&(_, slots), ids)| (0..slots).map(|p| ids[&p]).collect())
             .collect())
+    }
+
+    /// Read-only: the fileId [`Index::path_file_ids`] would give `path`'s slot 0 (the path's own
+    /// fileId), without allocating or writing anything. `None` if the path has none yet. Follows
+    /// the same seed rule: a path with no mapping uses the first chunk of its current version.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn file_id_of(&self, path: &str) -> Result<Option<u64>> {
+        let mapped: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT file_id FROM file_ids WHERE path = ?1 AND part = 0")?
+            .query_row([path], |r| r.get(0))
+            .optional()?;
+        if mapped.is_some() {
+            return Ok(mapped.map(from_db));
+        }
+        let seed: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT c.file_id FROM chunks c JOIN files f ON f.path = c.path
+                 WHERE c.path = ?1 AND c.sealed_key = f.version_key AND c.chunk_index = 0
+                   AND NOT EXISTS (SELECT 1 FROM file_ids WHERE file_id = c.file_id)",
+            )?
+            .query_row([path], |r| r.get(0))
+            .optional()?;
+        Ok(seed.map(from_db))
+    }
+
+    /// Read-only: the path `file_id` was given to (any slot), or failing that the path whose
+    /// current version's first chunk carries it. `None` if Glaze never used the id.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn path_of_file_id(&self, file_id: u64) -> Result<Option<String>> {
+        let id = to_db(file_id);
+        let mapped: Option<String> = self
+            .conn
+            .prepare_cached("SELECT path FROM file_ids WHERE file_id = ?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        if mapped.is_some() {
+            return Ok(mapped);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT c.path FROM chunks c JOIN files f ON f.path = c.path
+                 WHERE c.file_id = ?1 AND c.sealed_key = f.version_key AND c.chunk_index = 0",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?)
     }
 
     /// The timestamp (`YYYYMMDDHHMMSS`, UTC) for the next upload pass. It is the current time,

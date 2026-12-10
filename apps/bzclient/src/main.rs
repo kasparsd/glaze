@@ -193,6 +193,28 @@ enum Cmd {
         #[arg(long)]
         check_sha1: bool,
     },
+    /// Inherit a backup from the official Backblaze client (its "Inherit Backup State").
+    /// Only `--dry-run` exists so far: it reads the official client's local state, changes
+    /// nothing, and reports what would be inherited (docs/approach/protocol-parity.md).
+    Inherit {
+        /// Read and report only. Required for now: inheriting itself isn't available yet.
+        #[arg(long)]
+        dry_run: bool,
+        /// The official client's `bzdata` folder (default: macOS
+        /// /Library/Backblaze.bzpkg/bzdata, Windows C:\ProgramData\Backblaze\bzdata). A
+        /// read-only copy works too.
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+        /// Hash the files whose size and time match and compare with the logged SHA-1.
+        #[arg(long)]
+        verify_sha1: bool,
+        /// One JSON object on stdout (schema in apps/bzclient/README.md).
+        #[arg(long)]
+        json: bool,
+        /// How many examples to keep per list.
+        #[arg(long, default_value_t = bzengine::inherit::DEFAULT_SAMPLES)]
+        samples: usize,
+    },
     /// Run the backup daemon: supervise every backup that has recorded sources, event-driven,
     /// with a periodic full rescan. One per data directory; launchd/systemd run it at login
     /// (`service install`). Its state is in `<data>/daemon.json`.
@@ -530,6 +552,30 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
     if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
         return verify(&data_root, &cli.prefix, paths, *check_sha1);
     }
+    if let Cmd::Inherit {
+        dry_run,
+        from,
+        verify_sha1,
+        json,
+        samples,
+    } = &cli.cmd
+    {
+        if !dry_run {
+            eprintln!(
+                "Inheriting isn't available yet: Glaze can't publish the backup log to Backblaze \
+                 (bz_comb). Run with --dry-run to see what would be inherited."
+            );
+            return Ok(ExitCode::from(2));
+        }
+        return inherit_dry_run(
+            &data_root,
+            &cli.prefix,
+            from.as_deref(),
+            *verify_sha1,
+            *json,
+            *samples,
+        );
+    }
     // Commands that only read or change an existing backup never create one: a typo'd name is
     // "no such backup", not a fresh empty prefix.
     let existing_only = matches!(
@@ -725,6 +771,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             )
         }
         Cmd::Verify { .. }
+        | Cmd::Inherit { .. }
         | Cmd::Daemon { .. }
         | Cmd::Pause
         | Cmd::Resume
@@ -909,6 +956,56 @@ fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> Any
     } else {
         ExitCode::from(1)
     })
+}
+
+/// `inherit --dry-run`: read the official client's state and report. Creates nothing, anywhere.
+fn inherit_dry_run(
+    data: &Path,
+    prefix: &str,
+    from: Option<&Path>,
+    verify_sha1: bool,
+    json: bool,
+    samples: usize,
+) -> AnyResult<ExitCode> {
+    use bzengine::inherit::{self, InheritError};
+    let default = inherit::default_bzdata();
+    let Some(bzdata) = from.map(Path::to_path_buf).or(default) else {
+        return Err(
+            "no default location for the official client's state on this OS: \
+                    pass --from <bzdata dir>"
+                .into(),
+        );
+    };
+    // The Glaze index, if this backup has one: read-only, as `verify` opens it.
+    if !profile::valid_name(prefix) {
+        return Err(format!("invalid prefix name {prefix:?}").into());
+    }
+    let dir = Store::at(data).profile_dir(prefix);
+    let dir = if prefix == "default" && !dir.exists() && data.join("index.sqlite").is_file() {
+        data.to_path_buf()
+    } else {
+        dir
+    };
+    let opts = inherit::Options {
+        samples,
+        verify_sha1,
+        glaze_index: Some(dir.join("index.sqlite")),
+    };
+    let report = inherit::inherit_dry_run(&bzdata, &opts).map_err(|e| match e {
+        InheritError::PermissionDenied(p) => format!(
+            "{}: permission denied. Copy the folder (a read-only copy is best, see \
+             docs/protocol/capture-plan.md) and pass the copy with --from, or give this \
+             terminal Full Disk Access in System Settings > Privacy & Security.",
+            p.display()
+        ),
+        other => other.to_string(),
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.summary());
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[derive(Clone, Copy)]

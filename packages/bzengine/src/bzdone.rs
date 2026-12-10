@@ -113,9 +113,20 @@ pub fn added_part(
 /// `!` once every part is uploaded: `k1_n<count>` and the file's total size. No SHA-1: the
 /// official client has no whole-file hash for large files (spec §4).
 #[must_use]
+///
+/// `fguid` is the file's own fguid: the line's timestamp comes from it, and its hguid and cluster
+/// go into the record's `r_h` fguid ([`bzdone::reassembly_fguid`], REPORTED).
 pub fn reassembled(f: &FileFacts<'_>, parts: u32, fguid: &str) -> Line {
+    let r_fguid = match (fguid.get(3..27), fguid.split("_c").nth(1)) {
+        (Some(hguid), Some(rest)) if fguid.starts_with("4_h") => {
+            let cluster = rest.split('_').next().unwrap_or_default();
+            bzdone::reassembly_fguid(hguid, cluster)
+        }
+        _ => fguid.to_string(),
+    };
     Line {
         chunk: ChunkInfo::Reassembly(parts),
+        fguid: r_fguid,
         ..base(f, Action::Reassembled, fguid)
     }
 }

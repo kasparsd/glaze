@@ -117,6 +117,7 @@ Key question A3 answers: when is the vault byte stream raw sealed chunks, and wh
 | E3 | `filecheck` and self-heal after deleting `bz_done` locally | what the client re-sends, how it learns state from the server |
 | E4 | Keep-version setting: 30 days versus 1 year versus forever; after the window, check pruning | when and how old versions disappear, and whether `bz_done` is rewritten |
 | E5 | On a second Mac, sign in to the same account and inherit the first Mac's backup ("inherit backup state") | every `inherit_backup_state_*` request and response in order, plus the local files written | what `download_one_bzdone` returns (a day at a time?), what `download_commit` and `client_unfreeze` change, whether the new Mac then dedups and continues. Settles recovery from the official catalog (step 4) |
+| E6 | Copy `bzdata` from a test macOS client (and from the Wine client) after a few backups, a change, a delete and a re-create, then read it with `bzclient inherit --dry-run --json --verify-sha1 --from <copy>` | the official client's own files (a read-only copy, as in the capture methods table above); no network | the census in capture-log.md: flags, thread, filler widths, fguid shape against the fileId and `cf` ids, hex case, how `-` and `x` lines fill columns, what `=` lines look like, part numbering. Which Glaze ASSUMED values match or differ. Whether `4` and `5` lines coexist and what the `4` lines look like |
 
 ### Phase F: restore transports (settles gap 5 and the key question)
 

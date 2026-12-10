@@ -21,6 +21,7 @@ pub mod drives;
 pub mod error;
 pub mod excludes;
 pub mod index;
+pub mod inherit;
 pub mod logfile;
 pub mod machine;
 pub mod privacy;

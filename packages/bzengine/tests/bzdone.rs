@@ -191,6 +191,17 @@ fn a_large_file_gets_a_line_per_part_then_the_reassembly_record() {
     assert_eq!(last.action, Action::Reassembled);
     assert_eq!(last.chunk, ChunkInfo::Reassembly(4));
     assert_eq!((last.file_id, last.size, last.sha1), (own, 3500, None));
+    // As in real `!` lines the client's author quotes: an `r_h` fguid that keeps only the
+    // hguid and cluster, and thread `u--`.
+    assert_eq!(
+        last.fguid,
+        format!("r_h{HGUID}_f----------------_d--------_m------_c000_v-------_t----")
+    );
+    assert_eq!(last.thread, "u--");
+    assert_eq!(
+        last.timestamp, all[0].timestamp,
+        "the record keeps the upload's time"
+    );
     // The part ids are the ones the chunks were uploaded under.
     let chunks = e.ix.latest_version(p.to_str().unwrap()).unwrap();
     let uploaded: HashSet<u64> = chunks.iter().map(|c| c.file_id).collect();
@@ -215,10 +226,13 @@ fn a_refused_large_file_logs_no_parts() {
     upload(&e, &[&p], WHEN + 60, |_| false);
     let all = lines(&e);
     assert_eq!(all.len(), 5);
-    // Each line's fguid locates its own upload: a part's id for a part, the file's id for `!`.
+    // Each part line's fguid locates its own upload, under the part's id. The `!` record has
+    // the `r_h` fguid of real reassembly lines, which locates nothing.
     for l in &all {
-        let id = l.chunk_file_id.unwrap_or(l.file_id);
-        assert_eq!(l.fguid, file_fguid(id, WHEN + 60));
+        match l.chunk_file_id {
+            Some(id) => assert_eq!(l.fguid, file_fguid(id, WHEN + 60)),
+            None => assert!(l.fguid.starts_with("r_h"), "{}", l.fguid),
+        }
     }
 }
 

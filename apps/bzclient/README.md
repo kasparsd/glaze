@@ -30,6 +30,9 @@ bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
   push     upload specific files
   verify   compare local files with the existing backup index
            [paths...] [--check-sha1]
+  inherit  read the official Backblaze client's local state and report what would be
+           inherited: --dry-run [--from <bzdata dir>] [--verify-sha1] [--json] [--samples N]
+           (without --dry-run it refuses: inheriting isn't available yet)
   status   index summary, recovery state, and known drives
            --all for every prefix; --check to evaluate backup health
   recovery setup   create or rotate this backup's recovery key (own server only)
@@ -99,6 +102,62 @@ unreadable or a file was pending, rejected, untracked, or modified.
 overdue. The default `--max-drive-absence-days` is 7. The optional executable
 receives a single argument for each new or resolved condition. A failed hook
 is eligible for retry on the next check.
+
+## Inheriting from the official client (dry run)
+
+```bash
+bzclient inherit --dry-run                                   # the official client's default folder
+bzclient inherit --dry-run --from ~/bzdata-copy --verify-sha1 --json > report.json
+```
+
+Backblaze calls the feature "Inherit Backup State". Stage 1 only reads: it parses the official
+client's `bzbackup/bzdatacenter/bz_done_*.dat` logs, folds them into per-path state, compares
+that with the disk and with this backup's index, and checks the log's columns against the values
+Glaze assumes. It changes nothing: the official files are opened read-only, nothing is created,
+locked or uploaded, `bzfileids.dat` is not opened (only its presence and size are shown), and the
+Glaze index is opened read-only with no fileId allocated. Without `--dry-run` the command refuses
+and exits 2. Design and stage 2: [protocol-parity.md](../../docs/approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).
+
+`--from` is the `bzdata` folder. The default is `/Library/Backblaze.bzpkg/bzdata` on macOS and
+`C:\ProgramData\Backblaze\bzdata` on Windows. If reading is denied, copy the folder (a read-only copy is
+best) and pass the copy with `--from`, or give the terminal Full Disk Access. `--samples N` keeps
+N examples per list (default 20). `--verify-sha1` hashes files whose size and modification time
+match and compares with the logged SHA-1; large files have no whole-file hash and are not read.
+Which Glaze backup is compared follows `--data` and `--backup` (no profile means no comparison).
+
+Exit 0 means the folder was read, even with unparsed lines. Exit 1 means it could not be read.
+
+### `--json` schema (`v: 1`)
+
+One object. Adding a field keeps `v`; renaming, removing or retyping one raises it. FileIds are
+16-digit lowercase hex strings; sizes and counts are numbers.
+
+| Field | Content |
+|---|---|
+| `v`, `kind` | `1`, `"inherit-dry-run"` |
+| `read_only`, `note` | `true`, and the sentence that nothing was changed |
+| `source` | `bzdata`, `datacenter`, `os`, `skipped_names` (`bz_done*` names not read) |
+| `bzfileids` | `path`, `state` (`present`/`absent`/`unreadable`), `bytes`, `opened` (always `false`) |
+| `days` | `count`, `first`, `last` (`YYYYMMDD`) |
+| `files[]` | `name`, `day`, `split`, `bytes`, `lines`, `error` |
+| `lines` | `total`, `blank`, `crlf`, `too_long`, `parsed`, `unparsed`, `by_version`, `by_action`, `columns_by_version` (version to column count to lines) |
+| `unparsed` | `count`, `by_reason`, `samples[]` (`file`, `line`, `reason`, `text`), at most `--samples` |
+| `paths` | `total`, `live`, `deleted`, `expired`, `incomplete`, `reference_only`, `live_with_unfinished_upload`, `large_live`, `with_dedup_refs`, `versions`, `multi_version` |
+| `max_file_id` | the highest fileId in the log |
+| `conflicts` | `path_with_several_ids` and `id_on_several_paths`, each `count` and `samples[]` |
+| `anomalies` | `reassembly_without_parts`, `part_count_mismatch`, `duplicate_parts`, `abandoned_part_runs`, `reassembly_differs_from_parts` |
+| `disk` | `compared`, `os`, `live_paths`, `foreign`, `not_absolute`, `missing`, `matching`, `differing` (each `count`, `bytes`), `size_same_mtime_differs`, `not_a_file`, `unreadable`, `sha1` (`same`, `content_differs`, `unverifiable_large`, `read_errors`; `null` without `--verify-sha1`), `would_import`, `would_upload` (`count`, `bytes`), `samples[]` |
+| `glaze` | `state` (`compared`/`no_profile`/`unreadable`/`not_requested`), `index`, `error`, `compared`, `same_id`, `unknown_to_glaze`, `different_id` and `id_on_other_path` (`count`, `samples[]`) |
+| `census` | `lines`, `actions` (per action: `lines`, `columns` with each distinct value or shape and its count), `fguid_file_id`, `timestamp_vs_fguid`, `hex_case`, `hguids`, `create_vs_mod`, `deleted_vs_last_version`, `chunk_numbers`, `verdicts[]` (`id`, `item`, `glaze`, `status`, `observed`) |
+
+Paths of the other OS's style (`C:\` on macOS) are `foreign` and are not looked at. A live path
+counts as `matching` when its size and its modification time in milliseconds equal the log's.
+`would_import` is what stage 2 could take over without uploading; `would_upload` is what differs.
+
+Census shapes: `dashes(N)`, `digits(N)`, `hex(N)` (`hex-upper(N)` or `hex-mixed(N)` if a letter
+is not lower case), `text(N)`; a chunkInfo is `k5_n[hex(5)]`, a chunkFileRef `cf[hex(16)]`, an
+fguid its parts, `4_h[..]_f[..]_d[..]_m[..]_c[..]_v[..]_t[..]`. Verdict `status` is `matches`,
+`differs`, `not_seen`, or `unchecked` (the log cannot settle it).
 
 ## Recovery (own server)
 

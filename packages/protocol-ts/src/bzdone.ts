@@ -17,15 +17,22 @@ export type BzdoneAction = '+' | '=' | '-' | 'x' | '!';
  * ASSUMED placeholders. No capture shows the flags, thread or "empty" column values the client
  * writes for each record kind, so Glaze picks the most plausible and keeps them here:
  * - `flags`: the spec lists `m--/d--/---/dp-/b--`; Glaze writes `---` for every line.
- * - `thread`: `u<NN>` for the uploading thread; Glaze uploads on one thread and writes `u01`.
- *   `u--` for lines that no upload thread wrote (`-`).
+ * - `thread`: REPORTED `u--`. Every real upload line the client's author quotes (`+ k5` parts,
+ *   `!` records) carries it (docs/plan/brianwski/archive/2022.md, 2023.md). `-` lines use it too.
  * - a column that does not apply is filled with `-` to its width (as `k-_n-----` and the `-`
  *   chunkFileRef show): 83 for the fguid, 40 for the SHA-1, 16 for a time.
  */
 export const BZDONE_FLAGS_DEFAULT = '---';
-export const BZDONE_THREAD_UPLOAD = 'u01';
+export const BZDONE_THREAD_UPLOAD = 'u--';
 export const BZDONE_THREAD_NONE = 'u--';
 export const FGUID_NONE = '-'.repeat(83);
+/**
+ * REPORTED fguid column of a `!` reassembly record, from real lines quoted by the client's author:
+ * `r_h<hguid>` with dashes for fileId, date, time, vault and tome, keeping the cluster.
+ */
+export function reassemblyFguid(hguid: string, cluster: string): string {
+  return `r_h${hguid}_f${'-'.repeat(16)}_d${'-'.repeat(8)}_m${'-'.repeat(6)}_c${cluster}_v${'-'.repeat(7)}_t${'-'.repeat(4)}`;
+}
 const SHA1_NONE = '-'.repeat(40);
 const TIME_NONE = '-'.repeat(16);
 

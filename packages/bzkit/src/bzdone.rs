@@ -7,9 +7,10 @@
 //!
 //! The column order comes from public parsers and the client author's decoder ring. A real client
 //! line with `k0_n00000`, the plaintext SHA-1, the size and the path is CONFIRMED on disk
-//! (capture-log §7). Every value no source shows is ASSUMED, and is named in this module only:
-//! [`FLAGS_DEFAULT`], [`THREAD_UPLOAD`], [`THREAD_NONE`], [`FGUID_NONE`] and the `-` filler of a
-//! column that does not apply.
+//! (capture-log §7). Real `+ k5` and `!` lines quoted by the client's author settle
+//! [`THREAD_UPLOAD`] and [`reassembly_fguid`] (REPORTED). Every value no source shows is ASSUMED,
+//! and is named in this module only: [`FLAGS_DEFAULT`], [`THREAD_NONE`], [`FGUID_NONE`] and the `-`
+//! filler of a column that does not apply.
 
 use crate::error::{BzError, Result};
 
@@ -18,13 +19,25 @@ pub const FIELDS: usize = 14;
 
 /// ASSUMED. The spec lists `m--/d--/---/dp-/b--`; no source says which line gets which.
 pub const FLAGS_DEFAULT: &str = "---";
-/// ASSUMED. `u<NN>` is the uploading thread; Glaze uploads on one thread.
-pub const THREAD_UPLOAD: &str = "u01";
+/// REPORTED. Every real upload line the client's author quotes (`+ k5` parts and `!` records,
+/// 2019 to 2023, docs/plan/brianwski/archive/2022.md and 2023.md) carries `u--`, not `u<NN>`.
+/// No quoted `+ k0` line shows the column; Glaze writes the same value there.
+pub const THREAD_UPLOAD: &str = "u--";
 /// ASSUMED. A line no upload thread wrote (a `-` line).
 pub const THREAD_NONE: &str = "u--";
 /// ASSUMED. The fguid column of a line that has no upload (`-`): dashes, as `k-_n-----` shows.
 pub const FGUID_NONE: &str =
     "-----------------------------------------------------------------------------------";
+
+/// The fguid column of a `!` reassembly record. REPORTED from real lines quoted by the client's
+/// author (docs/plan/brianwski/archive/2022.md, 2023.md): `r_h<hguid>` then dashes for the
+/// fileId, date, time, vault and tome, keeping only the cluster:
+/// `r_h<hguid:24>_f----------------_d--------_m------_c<cluster>_v-------_t----`.
+/// The record names no upload of its own, so nothing locates it.
+#[must_use]
+pub fn reassembly_fguid(hguid: &str, cluster: &str) -> String {
+    format!("r_h{hguid}_f----------------_d--------_m------_c{cluster}_v-------_t----")
+}
 
 const SHA1_NONE: &str = "----------------------------------------";
 const TIME_NONE: &str = "----------------";
