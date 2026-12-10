@@ -22,7 +22,7 @@ wire), REPORTED (the client's author said so), ASSUMED.
 ## Gaps today (2026-12-08)
 
 Gaps 1, 2 and 3 are closed (steps 1 and 2 below). Gap 4 is half closed: Glaze writes the `bz_done`
-log locally and doesn't publish it (step 3 below). Gap 5 was reviewed in step 4: no endpoint could be
+log locally, `-` lines included, and doesn't publish it (step 3 below). Gap 5 was reviewed in step 4: no endpoint could be
 switched or removed, and each is marked transitional. They stay in the table with their evidence.
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
@@ -89,9 +89,13 @@ Each step lands on its own and keeps both destinations restorable.
      shrinks, and a shorter one is refused before any publication (`bzdone` health condition).
      Codec in `bzkit::bzdone`, with a TypeScript original and a Swift port, checked by
      `conformance/vectors/bzdone-v5.json`. Details and every ASSUMED value: [spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3).
-   - **Not done: the `-` line is not wired.** `Index::log_deleted` writes it, but a scan doesn't
-     notice a file that vanished (issue #1), so nothing calls it. `=` and `x` lines are never
-     written: Glaze doesn't dedup across paths, and no source says when the client writes `x`.
+   - **Done: the `-` line.** A scan that finds an uploaded file gone appends it, once per
+     deletion, in the transaction that tombstones the row (spec §4, issue #1 step 1). Its shape
+     (no fguid, last size and mtime, no create time, `u--`) is still ASSUMED. A re-created path
+     gets a new `+` with the same fileId. What the official client writes when an exclusion
+     rule starts to cover a backed-up file is unknown; Glaze writes nothing. `=` and `x` lines are
+     never written: Glaze doesn't dedup across paths, and no source says when the client writes
+     `x`.
    - **Not done: upload.** `bzengine::bzdone::upload_bz_comb` checks the never-shrink rule and
      returns `Error::BzCombUnverified`. Nothing calls it. Backblaze therefore still can't show,
      restore or age out Glaze uploads, and the author says the server cleans up chunks no
@@ -259,7 +263,7 @@ conditions, the watcher, and the app. They must not change what goes on the wire
 - **Issue #1, index retention.** Pruning on Backblaze is the server's job and reads `bz_done`, so it
   waits for step 3's upload. Local pruning never drops rows the server may still need, and never
   touches `done_log`, which is append-only. The `file_ids` table is never pruned, so a re-created
-  file gets its old fileId back. Tombstoning is where the `-` line gets wired: detect a deleted
-  file, then call `Index::log_deleted`.
+  file gets its old fileId back. Tombstoning (step 1) is done: `files.deleted_at` marks a deleted
+  file and the `-` line is written with it. Retention and pruning (steps 2 to 6) are still open.
 - **Issue #2, resumable uploads.** With step 2, resume applies only to 10 MiB large-file parts, as
   in the official client, and each part keeps its fileId. Not built yet.

@@ -6,12 +6,17 @@
 //!    unchanged (a touch, a `git checkout`, a restore) only the stat is refreshed and nothing is
 //!    re-uploaded. New files are *not* read here at all — they are hashed while being uploaded.
 //! 4. All index writes for a scan happen in one transaction.
+//! 5. A full scan that finished without errors also tombstones files that are gone (see
+//!    [`tombstone_missing`] for the safety rules); [`scan_events`] does the same for the paths a
+//!    watcher reports as removed.
 
 use crate::drives::DriveCache;
 use crate::error::Result;
 use crate::excludes::Excludes;
-use crate::index::{FileState, Index, Stat};
+use crate::index::{FileState, Index, Stat, StoredDrive};
 use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +36,9 @@ pub struct ScanReport {
     pub excluded: u64,
     /// Paths skipped because they are not valid UTF-8.
     pub non_utf8: u64,
+    /// Uploaded files found gone from disk and tombstoned. A file that never finished uploading
+    /// and vanished just leaves the index and is not counted.
+    pub deleted: u64,
     /// Per-path errors (permission denied, vanished mid-scan, …); the scan continues.
     pub errors: Vec<String>,
 }
@@ -68,25 +76,36 @@ struct Candidate {
     uploaded_sha1: Option<Vec<u8>>,
 }
 
-/// Scan `roots` (files or directories) and update the index.
+/// What one walk collects.
+#[derive(Default)]
+struct Walk {
+    candidates: Vec<Candidate>,
+    unreadable: Vec<(String, String)>,
+    drives: DriveCache,
+    /// Hashes of the regular files seen, so a deletion pass needs no list of paths in memory.
+    /// A collision can only hide a deletion until the next scan, never invent one.
+    seen: HashSet<u64>,
+}
+
+fn path_hash(path: &str) -> u64 {
+    // `DefaultHasher::new()` has fixed keys: the same within one scan, which is all that is needed.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    h.finish()
+}
+
+/// Scan `roots` (files or directories) and update the index. `roots` are the sources that are
+/// present now. A scan that finishes without errors also tombstones the indexed files under
+/// them that are gone (see [`tombstone_missing`]).
 ///
 /// # Errors
 /// On an index error. Filesystem errors are collected in the report instead.
 pub fn scan(index: &Index, roots: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
-    let mut candidates = Vec::new();
-    let mut unreadable = Vec::new();
-    let mut drives = DriveCache::default();
-    scan_roots(
-        index,
-        roots,
-        excludes,
-        &mut report,
-        &mut candidates,
-        &mut unreadable,
-        &mut drives,
-    )?;
-    settle(index, candidates, &unreadable, true, drives, &mut report)?;
+    let mut walk = Walk::default();
+    scan_roots(index, roots, excludes, &mut report, &mut walk)?;
+    let plan = Some(Tombstoning { roots, excludes });
+    settle(index, walk, plan, &mut report)?;
     Ok(report)
 }
 
@@ -95,9 +114,7 @@ fn scan_roots(
     roots: &[PathBuf],
     excludes: &Excludes,
     report: &mut ScanReport,
-    candidates: &mut Vec<Candidate>,
-    unreadable: &mut Vec<(String, String)>,
-    drives: &mut DriveCache,
+    walk: &mut Walk,
 ) -> Result<()> {
     for root in roots {
         let pruned = std::cell::Cell::new(0u64);
@@ -123,7 +140,7 @@ fn scan_roots(
                         .io_error()
                         .map(std::string::ToString::to_string)
                         .unwrap_or_else(|| err.to_string());
-                    unreadable.push((path, reason));
+                    walk.unreadable.push((path, reason));
                     report.errors.push(err.to_string());
                     continue;
                 }
@@ -131,13 +148,13 @@ fn scan_roots(
             if (entry.depth() == 0 || entry.file_type().is_file())
                 && !entry.file_type().is_symlink()
             {
-                let _ = drives.drive_of(entry.path());
+                let _ = walk.drives.drive_of(entry.path());
             }
             if !entry.file_type().is_file() {
                 continue;
             }
             report.seen += 1;
-            examine(index, entry.path(), report, candidates, unreadable)?;
+            examine(index, entry.path(), report, walk)?;
         }
         drop(it);
         report.excluded += pruned.get();
@@ -146,15 +163,13 @@ fn scan_roots(
 }
 
 /// Examine specific paths (from file-watch events). Directories are walked; vanished paths are
-/// ignored.
+/// ignored here ([`scan_events`] handles them).
 ///
 /// # Errors
 /// On an index error.
 pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
-    let mut candidates = Vec::new();
-    let mut unreadable = Vec::new();
-    let mut drives = DriveCache::default();
+    let mut walk = Walk::default();
     for p in paths {
         let Ok(meta) = std::fs::symlink_metadata(p) else {
             continue;
@@ -169,27 +184,64 @@ pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Resu
                 std::slice::from_ref(p),
                 excludes,
                 &mut report,
-                &mut candidates,
-                &mut unreadable,
-                &mut drives,
+                &mut walk,
             )?;
         } else if meta.is_file() {
-            let _ = drives.drive_of(p);
+            let _ = walk.drives.drive_of(p);
             report.seen += 1;
-            examine(index, p, &mut report, &mut candidates, &mut unreadable)?;
+            examine(index, p, &mut report, &mut walk)?;
         }
     }
-    settle(index, candidates, &unreadable, false, drives, &mut report)?;
+    settle(index, walk, None, &mut report)?;
     Ok(report)
 }
 
-fn examine(
+/// [`scan_paths`] for a watcher's events, plus the removals among them: a reported path that is
+/// gone is tombstoned under the same rules as a full scan (see [`tombstone_missing`]): it is
+/// under a present root, its volume is mounted, it is not unreadable or excluded, and a stat says
+/// not found. A removed directory covers every indexed file under it.
+///
+/// # Errors
+/// On an index error.
+pub fn scan_events(
     index: &Index,
-    path: &Path,
-    report: &mut ScanReport,
-    out: &mut Vec<Candidate>,
-    unreadable: &mut Vec<(String, String)>,
-) -> Result<()> {
+    roots: &[PathBuf],
+    paths: &[PathBuf],
+    excludes: &Excludes,
+) -> Result<ScanReport> {
+    let mut report = scan_paths(index, paths, excludes)?;
+    let gone: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| is_not_found(&std::fs::symlink_metadata(p)))
+        .collect();
+    if gone.is_empty() {
+        return Ok(report);
+    }
+    let stored = index.drives()?;
+    let absent = absent_set(index)?;
+    let present: Vec<&PathBuf> = roots.iter().filter(|r| root_usable(r, &absent)).collect();
+    let mut volumes = VolumeCheck::default();
+    let tx = index.begin()?;
+    let now = chrono::Utc::now().timestamp();
+    for p in gone {
+        let Some(root) = present.iter().find(|r| p.starts_with(r)) else {
+            continue;
+        };
+        let Some(key) = p.to_str() else { continue };
+        let rows = index.live_files_under(key, |_| true)?;
+        for (path, _) in rows {
+            if may_tombstone(index, &path, root, excludes, &stored, &mut volumes)?
+                && index.tombstone(&path, now)?
+            {
+                report.deleted += 1;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(report)
+}
+
+fn examine(index: &Index, path: &Path, report: &mut ScanReport, walk: &mut Walk) -> Result<()> {
     let Some(key) = path.to_str() else {
         report.non_utf8 += 1;
         return Ok(());
@@ -197,14 +249,24 @@ fn examine(
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            unreadable.push((key.to_string(), e.to_string()));
+            walk.unreadable.push((key.to_string(), e.to_string()));
             report.errors.push(format!("{key}: {e}"));
             return Ok(());
         }
     };
+    walk.seen.insert(path_hash(key));
     let stat = Stat::of(&meta);
     let row = index.get(key)?;
+    let out = &mut walk.candidates;
     match row {
+        // Back after a deletion: queue it again whatever its stat says, as a new version (a
+        // touch-only refresh would leave the log saying `-`).
+        Some(r) if r.deleted_at.is_some() => out.push(Candidate {
+            path: path.to_path_buf(),
+            key: key.to_string(),
+            stat,
+            uploaded_sha1: None,
+        }),
         Some(r) if r.state == FileState::Uploaded && r.stat == stat => report.clean += 1,
         Some(r) if r.stat == stat => report.still_pending += 1,
         Some(r) => out.push(Candidate {
@@ -227,14 +289,25 @@ fn examine(
     Ok(())
 }
 
+/// A full scan's deletion pass: the roots it covered and the rules in force.
+struct Tombstoning<'a> {
+    roots: &'a [PathBuf],
+    excludes: &'a Excludes,
+}
+
 fn settle(
     index: &Index,
-    candidates: Vec<Candidate>,
-    unreadable: &[(String, String)],
-    full_scan: bool,
-    drives: DriveCache,
+    walk: Walk,
+    plan: Option<Tombstoning<'_>>,
     report: &mut ScanReport,
 ) -> Result<()> {
+    let Walk {
+        candidates,
+        unreadable,
+        drives,
+        seen,
+    } = walk;
+    let full_scan = plan.is_some();
     // Hash only the previously-uploaded candidates, in parallel, to spot content-unchanged touches.
     let touched: Vec<bool> = candidates
         .par_iter()
@@ -250,9 +323,9 @@ fn settle(
         index.record_drive(&drive, now)?;
     }
     if full_scan {
-        index.replace_unreadable(unreadable)?;
+        index.replace_unreadable(&unreadable)?;
     } else {
-        for (path, reason) in unreadable {
+        for (path, reason) in &unreadable {
             index.mark_unreadable(path, reason)?;
         }
     }
@@ -268,6 +341,205 @@ fn settle(
             report.queued += 1;
         }
     }
+    // Only a scan that walked everything and met no error may say a file is gone.
+    if let Some(plan) = plan.filter(|_| report.errors.is_empty()) {
+        tombstone_missing(index, &plan, &seen, now, report)?;
+    }
     tx.commit()?;
     Ok(())
+}
+
+fn is_not_found<T>(r: &std::io::Result<T>) -> bool {
+    r.as_ref()
+        .err()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn absent_set(index: &Index) -> Result<HashSet<String>> {
+    Ok(index.absent_roots()?.into_iter().map(|(p, _)| p).collect())
+}
+
+/// A root is usable for deletion only if it is present right now and not recorded as absent.
+fn root_usable(root: &Path, absent: &HashSet<String>) -> bool {
+    root.to_str().is_some_and(|r| !absent.contains(r)) && std::fs::symlink_metadata(root).is_ok()
+}
+
+/// Mark the indexed files under the scanned roots that were not seen and are gone from disk.
+///
+/// Safety rules (issue #1). A file is tombstoned only if all hold:
+/// - the scan walked every root and met no error (the caller checks it: a partial or errored
+///   scan never gets here);
+/// - its root is present and not in `absent_roots`, so an unplugged drive is never "deleted";
+/// - the volume under it is the one that was recorded there: a share that is no longer mounted
+///   leaves an empty folder behind, and the files under it must not read as deleted;
+/// - it is not recorded as unreadable, nor under an unreadable directory (unreadable is not
+///   deleted);
+/// - it is not excluded now, nor under an excluded directory: a path that became excluded by a
+///   rule change is left alone (what the official client does is unknown, spec §4);
+/// - a final `stat` says it is not found (not "permission denied", not "not a directory").
+///
+/// Each one gets its `-` line in the same transaction (`Index::tombstone`).
+fn tombstone_missing(
+    index: &Index,
+    plan: &Tombstoning<'_>,
+    seen: &HashSet<u64>,
+    now: i64,
+    report: &mut ScanReport,
+) -> Result<()> {
+    let stored = index.drives()?;
+    let absent = absent_set(index)?;
+    let mut volumes = VolumeCheck::default();
+    for root in plan.roots.iter().filter(|r| root_usable(r, &absent)) {
+        let Some(root_key) = root.to_str() else {
+            continue;
+        };
+        let missing = index.live_files_under(root_key, |p| !seen.contains(&path_hash(p)))?;
+        for (path, _) in missing {
+            if may_tombstone(index, &path, root, plan.excludes, &stored, &mut volumes)?
+                && index.tombstone(&path, now)?
+            {
+                report.deleted += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The per-file part of the safety rules: everything but "the scan was complete".
+fn may_tombstone(
+    index: &Index,
+    path: &str,
+    root: &Path,
+    excludes: &Excludes,
+    stored: &[StoredDrive],
+    volumes: &mut VolumeCheck,
+) -> Result<bool> {
+    let p = Path::new(path);
+    if !p.starts_with(root) || !volumes.mounted(stored, p) {
+        return Ok(false);
+    }
+    if index.is_unreadable_under(p)? {
+        return Ok(false);
+    }
+    if excludes.is_excluded(p, false)
+        || p.ancestors()
+            .skip(1)
+            .take_while(|a| *a != root && a.starts_with(root))
+            .any(|a| excludes.is_excluded(a, true))
+    {
+        return Ok(false);
+    }
+    Ok(is_not_found(&std::fs::symlink_metadata(p)))
+}
+
+/// Is the volume recorded under a path the one mounted there now? Memoised per mount point.
+#[derive(Default)]
+struct VolumeCheck {
+    by_mount: HashMap<PathBuf, bool>,
+}
+
+impl VolumeCheck {
+    fn mounted(&mut self, stored: &[StoredDrive], path: &Path) -> bool {
+        // The deepest recorded mount point above the path: the volume the file lived on.
+        let Some(deepest) = stored
+            .iter()
+            .filter(|s| path.starts_with(&s.drive.root))
+            .map(|s| &s.drive.root)
+            .max_by_key(|r| r.components().count())
+        else {
+            return true; // no recorded volume to compare with
+        };
+        *self.by_mount.entry(deepest.clone()).or_insert_with(|| {
+            crate::drives::drive_of(deepest).is_ok_and(|now| {
+                stored
+                    .iter()
+                    .any(|s| &s.drive.root == deepest && s.drive.id == now.id)
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drives::Drive;
+
+    fn uploaded(ix: &Index, path: &Path) {
+        let stat = Stat::of(&std::fs::metadata(path).unwrap());
+        let key = path.to_str().unwrap();
+        ix.mark_pending(key, &stat).unwrap();
+        ix.mark_uploaded(key, &stat, &[1; 20], b"tag").unwrap();
+    }
+
+    fn ex() -> Excludes {
+        Excludes::with_defaults(&[], &[]).unwrap()
+    }
+
+    #[test]
+    fn files_under_a_mount_point_whose_volume_is_not_mounted_are_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir.path().join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        let file = share.join("f.txt");
+        std::fs::write(&file, "x").unwrap();
+        let ix = Index::open_in_memory().unwrap();
+        uploaded(&ix, &file);
+        // The index remembers a network volume mounted at `share`; what is there now is an
+        // empty folder on the local disk, which has another id.
+        let share_drive = Drive {
+            id: "uuid-0000-share".into(),
+            label: "Share".into(),
+            root: share.clone(),
+            stable: true,
+        };
+        ix.record_drive(&share_drive, 1).unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        let r = scan(&ix, std::slice::from_ref(&share), &ex()).unwrap();
+        assert_eq!(r.deleted, 0);
+        assert!(ix
+            .get(file.to_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_none());
+
+        // The same files with a record of the volume that really is there (a first scan stores
+        // it): a deletion.
+        let ix = Index::open_in_memory().unwrap();
+        std::fs::write(&file, "x").unwrap();
+        uploaded(&ix, &file);
+        scan(&ix, std::slice::from_ref(&share), &ex()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let r = scan(&ix, std::slice::from_ref(&share), &ex()).unwrap();
+        assert_eq!(r.deleted, 1);
+    }
+
+    #[test]
+    fn the_range_for_files_under_a_root_does_not_catch_siblings() {
+        let ix = Index::open_in_memory().unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        for p in [
+            format!("{sep}r{sep}a"),
+            format!("{sep}r{sep}d{sep}b"),
+            format!("{sep}r2{sep}c"),
+            format!("{sep}r.txt"),
+        ] {
+            ix.mark_pending(&p, &Stat::default()).unwrap();
+        }
+        let under = |root: &str| -> Vec<String> {
+            let mut v: Vec<String> = ix
+                .live_files_under(root, |_| true)
+                .unwrap()
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(under(&format!("{sep}r")).len(), 2);
+        assert_eq!(under(&format!("{sep}r{sep}")).len(), 2);
+        assert_eq!(under(&format!("{sep}r.txt")).len(), 1);
+        assert_eq!(under(&sep.to_string()).len(), 4);
+    }
 }

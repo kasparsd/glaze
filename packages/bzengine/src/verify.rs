@@ -70,6 +70,8 @@ pub fn verify(
             }
             match index.get(key)? {
                 None => report.untracked += 1,
+                // Back after a deletion and not scanned yet: it needs a new version.
+                Some(row) if row.deleted_at.is_some() => report.pending += 1,
                 Some(row) => match row.state {
                     FileState::Pending => report.pending += 1,
                     FileState::Rejected => report.rejected += 1,

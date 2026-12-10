@@ -677,8 +677,8 @@ impl Index {
     /// was written: nothing is written for a path that was never uploaded, or already logged as
     /// deleted since its last upload.
     ///
-    /// Nothing calls this yet: a scan doesn't notice deleted files (issue #1). It is here so the
-    /// engine can, and tests exercise it.
+    /// Scans call it through [`Index::tombstone`], inside the transaction that marks the file
+    /// deleted, after the safety rules in `scan` passed.
     ///
     /// # Errors
     /// On a database error.

@@ -31,7 +31,7 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
      "destination": "glaze",
      "recovery": "ready",
      "sources": ["/Users/me"],
-     "files": 120345, "uploaded": 120300, "pending": 45, "rejected": 0,
+     "files": 120345, "uploaded": 120300, "pending": 45, "rejected": 0, "deleted": 12,
      "last_backup_at": 1765203600,
      "last_complete_pass_at": 1765203600,
      "absent_sources": [{"path": "/Volumes/Photos SSD", "label": "Photos SSD", "since": 1765100000}],
@@ -43,6 +43,7 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 - `daemon.state`: `stopped` | `idle` | `scanning` | `uploading` | `paused`.
 - `destination`: `glaze` | `backblaze`. `recovery`: `ready` | `not_set_up` | `unsupported` |
   `unregistered`.
+- `deleted` (added): files deleted from the Mac whose backed-up versions are kept. They are also counted in `files` and `uploaded`, never in `pending` or `rejected`. Older engines omit it; read a missing value as 0.
 - `last_backup_at`: epoch seconds of the last completed upload, or `null`.
 - `last_complete_pass_at` (added; `last_backup_at` is unchanged): epoch seconds of the last pass that finished with nothing left to do (no pending, rejected or changed files, no refusal). `stale` follows this, not `last_backup_at`, so a Mac whose files have not changed stays healthy. `null` until a first full pass.
 - `absent_sources` (added): recorded sources that are not there now (an unplugged drive), each with `path`, a friendly volume `label` and `since` (epoch seconds of the first time it was missing). The rest of the backup carries on without them.
@@ -120,7 +121,7 @@ Paths: the CLI records sources and indexes files under their **canonical** path
 `/var` vs `/private/var`. `restore <path>` canonicalizes its argument the same way, and
 falls back to the absolute path when the file no longer exists.
 
-**`ls --json`** (added): one object, `{"v":1,"backup":"photos","files":[{"path":"/…","size":123,"mtime":1765000000,"uploaded_at":1765203600,"exists_locally":false,"state":"uploaded","versions":[{"uploaded_at":1765203600,"size":123}]}]}`. It lists every restorable file, including ones deleted from the Mac (`exists_locally: false`), `versions` newest first. `--under <path>` (spelled `--prefix` in the request; `--prefix` is already the global backup alias, so the flag is `--under`, also `--path-prefix`) keeps only paths under that directory or the single file.
+**`ls --json`** (added): one object, `{"v":1,"backup":"photos","files":[{"path":"/…","size":123,"mtime":1765000000,"uploaded_at":1765203600,"exists_locally":false,"deleted_at":1765290000,"state":"uploaded","versions":[{"uploaded_at":1765203600,"size":123}]}]}`. It lists every restorable file, including ones deleted from the Mac (`exists_locally: false`, and `deleted_at`, the Unix time a scan found it gone, `null` while it is present; both come from the index, so a deletion shows after the next scan or watcher event, and a file on an unplugged drive still shows as local), `versions` newest first. `--under <path>` (spelled `--prefix` in the request; `--prefix` is already the global backup alias, so the flag is `--under`, also `--path-prefix`) keeps only paths under that directory or the single file.
 
 ## Restore Files
 

@@ -1134,6 +1134,13 @@ fn print_scan(ctx: &Ctx, r: &ScanReport) {
     if r.non_utf8 > 0 {
         say!(ctx, "  skipped {} non-UTF-8 path(s)", r.non_utf8);
     }
+    if r.deleted > 0 {
+        say!(
+            ctx,
+            "  {} file(s) deleted locally (their backed-up versions stay)",
+            r.deleted
+        );
+    }
     for e in r.errors.iter().take(5) {
         say!(ctx, "  warning: {e}");
     }
@@ -1862,13 +1869,17 @@ fn watch(
         match event {
             WatchEvent::Changed(paths) => {
                 phase(DaemonState::Scanning);
-                let r = scan::scan_paths(&ix, &paths, &excludes);
+                let r = scan::scan_events(&ix, roots, &paths, &excludes);
                 phase(DaemonState::Idle);
                 let r = r?;
                 if r.queued > 0 {
                     say!(ctx, "{} change(s) queued", r.queued);
                 }
-                if r.queued > 0 || catalog_due() {
+                if r.deleted > 0 {
+                    say!(ctx, "{} file(s) deleted locally", r.deleted);
+                }
+                // A deletion needs a pass too: it writes the `-` lines to the log file.
+                if r.queued > 0 || r.deleted > 0 || catalog_due() {
                     if let Err(e) = attempt(&mut owed) {
                         // Keep watching through transient failures (network down, token refresh, …).
                         warn!(
@@ -2341,6 +2352,8 @@ fn ls(ctx: &Ctx, under: Option<&Path>, json: bool) -> AnyResult<ExitCode> {
         mtime: i64,
         uploaded_at: Option<i64>,
         exists_locally: bool,
+        /// When a scan found the file gone (Unix seconds); `null` while it is present.
+        deleted_at: Option<i64>,
         state: &'static str,
         versions: Vec<Version>,
     }
@@ -2351,7 +2364,10 @@ fn ls(ctx: &Ctx, under: Option<&Path>, json: bool) -> AnyResult<ExitCode> {
             size: versions.first().map_or(f.size, |v| v.size),
             mtime: f.mtime_ns.div_euclid(1_000_000_000),
             uploaded_at: versions.first().map(|v| v.uploaded_at),
-            exists_locally: std::fs::symlink_metadata(&f.path).is_ok(),
+            // From the index: a scan tombstones a file it finds gone, so this is as fresh as
+            // the last scan or watcher event (and an unplugged drive's files stay "local").
+            exists_locally: f.deleted_at.is_none(),
+            deleted_at: f.deleted_at,
             state: match f.state {
                 bzengine::index::FileState::Uploaded => "uploaded",
                 bzengine::index::FileState::Pending => "pending",

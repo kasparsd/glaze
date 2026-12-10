@@ -80,6 +80,8 @@ pub struct FileRow {
     pub sha1: Option<Vec<u8>>,
     pub state: FileState,
     pub reason: Option<String>,
+    /// When a scan found the file gone from disk (Unix seconds). `None` while it is present.
+    pub deleted_at: Option<i64>,
 }
 
 /// One completed, still-restorable version of a file.
@@ -103,6 +105,8 @@ pub struct RestorableFile {
     pub size: u64,
     pub mtime_ns: i64,
     pub state: FileState,
+    /// When a scan found the file gone from disk (Unix seconds); `None` while it is present.
+    pub deleted_at: Option<i64>,
 }
 
 /// One uploaded chunk, enough to locate and decrypt it on restore.
@@ -136,6 +140,9 @@ pub struct Counts {
     pub uploaded: u64,
     pub rejected: u64,
     pub chunks: u64,
+    /// Files deleted from disk whose uploaded versions the index keeps. They are counted in
+    /// `total` and `uploaded` too; never in `pending` or `rejected`.
+    pub deleted: u64,
 }
 
 /// One joined catalog row: a file's state plus one chunk of its catalogued version.
@@ -324,6 +331,18 @@ impl Index {
             conn.execute_batch("ALTER TABLE files ADD COLUMN drive TEXT")?;
         }
         conn.execute_batch("CREATE INDEX IF NOT EXISTS files_drive ON files(drive, path);")?;
+        // When a scan found the file gone from disk. NULL = present. Existing rows start NULL:
+        // nothing is guessed about files that may already be gone.
+        let has_deleted = conn
+            .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'deleted_at'")?
+            .exists([])?;
+        if !has_deleted {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN deleted_at INTEGER")?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS files_deleted ON files(deleted_at)
+               WHERE deleted_at IS NOT NULL;",
+        )?;
         Ok(Index { conn })
     }
 
@@ -781,7 +800,7 @@ impl Index {
     /// On a database error.
     pub fn get(&self, path: &str) -> Result<Option<FileRow>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT size, mtime_ns, inode, ctime_ns, sha1, state, reason FROM files WHERE path = ?1",
+            "SELECT size, mtime_ns, inode, ctime_ns, sha1, state, reason, deleted_at FROM files WHERE path = ?1",
         )?;
         Ok(st
             .query_row(params![path], |r| {
@@ -796,6 +815,7 @@ impl Index {
                     sha1: r.get(4)?,
                     state: FileState::from_i64(r.get(5)?),
                     reason: r.get(6)?,
+                    deleted_at: r.get(7)?,
                 })
             })
             .optional()?)
@@ -818,6 +838,7 @@ impl Index {
     }
 
     /// Record `path` as needing upload with its current stat (keeps the last uploaded SHA-1).
+    /// A file found deleted before is present again, so its tombstone is cleared.
     ///
     /// # Errors
     /// On a database error.
@@ -827,7 +848,7 @@ impl Index {
                 "INSERT INTO files(path, size, mtime_ns, inode, ctime_ns, sha1, state, reason, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, NULL, ?6)
                  ON CONFLICT(path) DO UPDATE SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5,
-                   state=0, reason=NULL, updated_at=?6",
+                   state=0, reason=NULL, deleted_at=NULL, updated_at=?6",
             )?
             .execute(params![path, to_db(stat.size), stat.mtime_ns, to_db(stat.inode), stat.ctime_ns, Self::now()])?;
         Ok(())
@@ -863,7 +884,7 @@ impl Index {
                 "INSERT INTO files(path, size, mtime_ns, inode, ctime_ns, sha1, version_key, state, reason, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, NULL, ?8)
                  ON CONFLICT(path) DO UPDATE SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5,
-                   sha1=?6, version_key=?7, state=1, reason=NULL, updated_at=?8",
+                   sha1=?6, version_key=?7, state=1, reason=NULL, deleted_at=NULL, updated_at=?8",
             )?
             .execute(params![
                 path,
@@ -918,7 +939,7 @@ impl Index {
     /// On a database error.
     pub fn pending(&self) -> Result<Vec<(String, Stat)>> {
         self.pending_with_query(
-            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 ORDER BY size ASC, path ASC",
+            "SELECT path, size, mtime_ns, inode, ctime_ns FROM files WHERE state != 1 AND deleted_at IS NULL ORDER BY size ASC, path ASC",
             [],
         )
     }
@@ -927,7 +948,8 @@ impl Index {
     pub(crate) fn pending_backblaze(&self) -> Result<Vec<(String, Stat)>> {
         self.pending_with_query(
             "SELECT path, size, mtime_ns, inode, ctime_ns FROM files
-             WHERE state != 1 OR COALESCE(LENGTH(version_key), 0) != ?1 ORDER BY size ASC, path ASC",
+             WHERE (state != 1 OR COALESCE(LENGTH(version_key), 0) != ?1) AND deleted_at IS NULL
+             ORDER BY size ASC, path ASC",
             [NATIVE_VERSION_TAG_SIZE],
         )
     }
@@ -1243,7 +1265,9 @@ impl Index {
     /// On a database error.
     pub fn counts(&self) -> Result<Counts> {
         self.counts_with_query(
-            "SELECT COUNT(*), COALESCE(SUM(state=0),0), COALESCE(SUM(state=1),0), COALESCE(SUM(state=2),0) FROM files",
+            "SELECT COUNT(*), COALESCE(SUM(state=0 AND deleted_at IS NULL),0), COALESCE(SUM(state=1),0),
+                    COALESCE(SUM(state=2 AND deleted_at IS NULL),0), COALESCE(SUM(deleted_at IS NOT NULL),0)
+             FROM files",
             [],
         )
     }
@@ -1253,23 +1277,26 @@ impl Index {
         self.counts_with_query(
             "WITH effective_states AS (
                 SELECT CASE WHEN state = 1 AND COALESCE(LENGTH(version_key), 0) != ?1
-                            THEN 0 ELSE state END AS state FROM files
+                            THEN 0 ELSE state END AS state, deleted_at FROM files
              )
-             SELECT COUNT(*), COALESCE(SUM(state=0),0), COALESCE(SUM(state=1),0), COALESCE(SUM(state=2),0)
+             SELECT COUNT(*), COALESCE(SUM(state=0 AND deleted_at IS NULL),0), COALESCE(SUM(state=1),0),
+                    COALESCE(SUM(state=2 AND deleted_at IS NULL),0), COALESCE(SUM(deleted_at IS NOT NULL),0)
              FROM effective_states",
             [NATIVE_VERSION_TAG_SIZE],
         )
     }
 
     fn counts_with_query(&self, sql: &str, args: impl rusqlite::Params) -> Result<Counts> {
-        let (total, pending, uploaded, rejected) = self.conn.query_row(sql, args, |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })?;
+        let (total, pending, uploaded, rejected, deleted) =
+            self.conn.query_row(sql, args, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
         let chunks: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
@@ -1279,6 +1306,7 @@ impl Index {
             uploaded: from_db(uploaded),
             rejected: from_db(rejected),
             chunks: from_db(chunks),
+            deleted: from_db(deleted),
         })
     }
 
@@ -1292,7 +1320,7 @@ impl Index {
 
     fn completed_files(&self) -> Result<Vec<FileRow>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT path, size, mtime_ns, inode, ctime_ns, sha1, state FROM files
+            "SELECT path, size, mtime_ns, inode, ctime_ns, sha1, state, deleted_at FROM files
              WHERE state = 1 ORDER BY path",
         )?;
         let rows = st.query_map([], |r| {
@@ -1307,6 +1335,7 @@ impl Index {
                 sha1: r.get(5)?,
                 state: FileState::from_i64(r.get(6)?),
                 reason: None,
+                deleted_at: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1584,7 +1613,7 @@ impl Index {
             (u.to_string(), format!("{escaped}/%"))
         });
         let mut st = self.conn.prepare_cached(
-            "SELECT path, size, mtime_ns, state FROM files
+            "SELECT path, size, mtime_ns, state, deleted_at FROM files
              WHERE sha1 IS NOT NULL AND version_key IS NOT NULL
                AND (?1 IS NULL OR path = ?1 OR path LIKE ?2 ESCAPE '\\')
              ORDER BY path",
@@ -1596,6 +1625,7 @@ impl Index {
                 size: from_db(r.get(1)?),
                 mtime_ns: r.get(2)?,
                 state: FileState::from_i64(r.get(3)?),
+                deleted_at: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1619,9 +1649,10 @@ impl Index {
     /// # Errors
     /// On a database error.
     pub fn rejected(&self, limit: usize) -> Result<Vec<(String, String)>> {
-        let mut st = self
-            .conn
-            .prepare_cached("SELECT path, COALESCE(reason,'') FROM files WHERE state=2 ORDER BY updated_at DESC LIMIT ?1")?;
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, COALESCE(reason,'') FROM files WHERE state=2 AND deleted_at IS NULL
+                 ORDER BY updated_at DESC LIMIT ?1",
+        )?;
         let rows = st.query_map(params![to_db(limit as u64)], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1701,6 +1732,105 @@ impl Index {
     }
 }
 
+impl Index {
+    /// Whether `path`, or a directory above it, is recorded as unreadable. Unreadable is not
+    /// deleted: such a path is never tombstoned.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn is_unreadable_under(&self, path: &Path) -> Result<bool> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT 1 FROM unreadable WHERE path = ?1")?;
+        for a in path.ancestors() {
+            if let Some(a) = a.to_str() {
+                if st.exists([a])? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The files at `root` or under it (a file or a directory path) that are not tombstoned and
+    /// that `candidate` accepts, as `(path, has a completed version)`. `candidate` sees every
+    /// such row, so it filters without the caller holding all of them.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn live_files_under(
+        &self,
+        root: &str,
+        mut candidate: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<(String, bool)>> {
+        let sep = std::path::MAIN_SEPARATOR;
+        let trimmed = root.trim_end_matches(sep);
+        let lo = format!("{trimmed}{sep}");
+        // The character after the separator: everything under `root/` sorts below it.
+        let hi = format!("{trimmed}{}", char::from(sep as u8 + 1));
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, sha1 IS NOT NULL AND version_key IS NOT NULL FROM files
+             WHERE deleted_at IS NULL AND (path = ?1 OR (path >= ?2 AND path < ?3))",
+        )?;
+        let mut rows = st.query(params![root, lo, hi])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(0)?;
+            if candidate(&path) {
+                out.push((path, r.get(1)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Record that `path` is gone from disk, at `now` (Unix seconds). Call it only after the
+    /// safety rules passed (see `scan`), inside the caller's transaction.
+    ///
+    /// - A file with a completed version stays, tombstoned (`deleted_at`), so its versions stay
+    ///   listed and restorable; the `bz_done` `-` line is appended in the same transaction, once
+    ///   per deletion (`log_deleted`).
+    /// - A file with none (it never finished uploading, or was refused) just leaves the index:
+    ///   no version means nothing to say in the log.
+    ///
+    /// Returns whether the file had a completed version.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn tombstone(&self, path: &str, now: i64) -> Result<bool> {
+        let has_version: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT sha1 IS NOT NULL AND version_key IS NOT NULL FROM files
+                 WHERE path = ?1 AND deleted_at IS NULL",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match has_version {
+            None => Ok(false),
+            Some(false) => {
+                self.conn
+                    .execute("DELETE FROM files WHERE path = ?1", [path])?;
+                self.conn
+                    .execute("DELETE FROM done_parts WHERE path = ?1", [path])?;
+                Ok(false)
+            }
+            Some(true) => {
+                self.conn.execute(
+                    "UPDATE files SET deleted_at = ?2, updated_at = ?2 WHERE path = ?1",
+                    params![path, now],
+                )?;
+                let stamp = chrono::DateTime::from_timestamp(now, 0)
+                    .unwrap_or_default()
+                    .format("%Y%m%d%H%M%S")
+                    .to_string();
+                self.log_deleted(path, &stamp)?;
+                Ok(true)
+            }
+        }
+    }
+}
+
 /// Advance the fileId counter by `n` inside the caller's transaction and return the first id.
 /// The counter starts at `unix_ms * 1000` on first use.
 fn reserve_file_ids(conn: &Connection, n: u64) -> Result<u64> {
@@ -1752,6 +1882,34 @@ mod tests {
         assert!(plan.all && plan.revision == 3);
         assert_eq!(ix.catalog_paths_without_drive().unwrap(), ["/a"]);
         assert!(ix.catalog_pending_since().unwrap().is_none());
+        Index::open(&path).unwrap(); // reopening is a no-op
+    }
+
+    #[test]
+    fn an_index_from_before_deletion_tracking_is_migrated_with_nothing_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL,
+                   mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, ctime_ns INTEGER NOT NULL,
+                   sha1 BLOB, version_key BLOB, state INTEGER NOT NULL, reason TEXT,
+                   updated_at INTEGER NOT NULL, drive TEXT);
+                 INSERT INTO files VALUES('/gone', 1, 1, 1, 1, x'01', x'6b6579', 1, NULL, 1, NULL),
+                   ('/p', 1, 1, 1, 1, NULL, NULL, 0, NULL, 1, NULL);",
+            )
+            .unwrap();
+        }
+        let ix = Index::open(&path).unwrap();
+        // Rows that may already be gone are not guessed at: all start present.
+        assert_eq!(ix.get("/gone").unwrap().unwrap().deleted_at, None);
+        let c = ix.counts().unwrap();
+        assert_eq!((c.total, c.uploaded, c.pending, c.deleted), (2, 1, 1, 0));
+        assert_eq!(ix.pending().unwrap().len(), 1);
+        assert_eq!(ix.restorable_files(None).unwrap()[0].deleted_at, None);
+        ix.mark_pending("/gone", &Stat::default()).unwrap();
+        drop(ix);
         Index::open(&path).unwrap(); // reopening is a no-op
     }
 
@@ -1844,7 +2002,8 @@ mod tests {
                 pending: 3,
                 uploaded: 1,
                 rejected: 1,
-                chunks: 0
+                chunks: 0,
+                deleted: 0
             },
         );
         assert_eq!(
@@ -1858,7 +2017,8 @@ mod tests {
                 pending: 1,
                 uploaded: 3,
                 rejected: 1,
-                chunks: 0
+                chunks: 0,
+                deleted: 0
             },
         );
     }

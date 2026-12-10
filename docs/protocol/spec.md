@@ -237,9 +237,21 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 - A second version of a path is a second `+` line with the same fileId.
 - Glaze never writes `=` (a deduplicated chunk: Glaze doesn't dedup across paths) or `x` (an
   expired version: no source says when the client writes one).
-- `-` is written by `Index::log_deleted`, once per upload of a path. **Nothing calls it yet**:
-  scans don't notice deleted files (issue #1). `ls` shows "deleted locally" only by looking at
-  the disk.
+- `-` is written when a scan finds a file gone from disk (`Index::tombstone`, which calls
+  `Index::log_deleted`), in the same transaction that tombstones the index row. Once per
+  deletion: nothing more is written until the path has a new `+` line. Only a file with a
+  completed version gets one; a file that vanishes before its first upload leaves no line. When a
+  scan may say a file is gone: a full scan that met no error, or a watcher event for the path,
+  with its source present, its volume mounted, the path not unreadable and not excluded, and a
+  `stat` that says not found. Details: [engine-design.md](../approach/engine-design.md#deleted-files).
+- **Back again (ASSUMED).** A path that reappears gets a new `+` line with its old fileId, even if
+  its content and stat are unchanged since the last `+`: the log says `-`, no source shows an
+  "undelete" record, and the old version's line is not reused. The next upload writes a new
+  version.
+- **Open question: exclusion changes.** When a rule change excludes files that were backed up,
+  what the official client writes (a `-`, an `x`, nothing) is unknown. Glaze writes nothing and
+  keeps such files as they are. Capture it from the stock client: back up a file, add an
+  exclusion for it, and watch the next `bz_done`.
 - A path holding a tab or newline can't be written without breaking the line. It is skipped and
   counted, and the count is the `bzdone` health condition. How the official client escapes such
   paths is unknown.

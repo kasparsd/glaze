@@ -410,15 +410,19 @@ async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
   r = bz(['--prefix', 'photos', 'backup', photos]);
   check(r.ok, 'photos: second version of gone.txt uploads', r.out);
   fs.rmSync(gone);
+  // `ls` reads the index, so a scan has to notice the deletion first (the daemon's watcher does).
+  r = bz(['--prefix', 'photos', 'scan', photos]);
+  check(r.ok && r.out.includes('1 file(s) deleted locally'), 'scan notices the deleted file', r.out);
   r = bz(['ls', '--backup', 'photos', '--json']);
-  interface LsFile { path: string; size: number; exists_locally: boolean; uploaded_at: number; versions: Array<{ uploaded_at: number; size: number }> }
+  interface LsFile { path: string; size: number; exists_locally: boolean; deleted_at: number | null; uploaded_at: number; versions: Array<{ uploaded_at: number; size: number }> }
   let ls: { v: number; files: LsFile[] } = { v: 0, files: [] };
   try { ls = JSON.parse(r.out) as typeof ls; } catch { /* reported below */ }
   const entry = ls.files.find((f) => f.path.endsWith('/gone.txt'));
   check(r.ok && ls.v === 1 && entry !== undefined && entry.exists_locally === false && entry.versions.length === 2,
     'ls --json lists the deleted file as not local with both versions', r.out);
+  check(typeof entry?.deleted_at === 'number', 'ls --json gives the deleted file a deleted_at', r.out);
   const cat = ls.files.find((f) => f.path.endsWith('/cat.jpg'));
-  check(cat?.exists_locally === true, 'ls --json marks a present file as local', r.out);
+  check(cat?.exists_locally === true && cat.deleted_at === null, 'ls --json marks a present file as local', r.out);
   if (entry) {
     const back = path.join(tmp, 'gone-back.txt');
     r = bz(['restore', '--backup', 'photos', entry.path, '--to', back]);

@@ -64,6 +64,10 @@ pub struct BackupReport {
     pub uploaded: u64,
     pub pending: u64,
     pub rejected: u64,
+    /// Files deleted from the Mac whose backed-up versions are kept. Counted in `files` and
+    /// `uploaded` too, never in `pending` or `rejected`. Absent from older engines.
+    #[serde(default)]
+    pub deleted: u64,
     pub last_backup_at: Option<i64>,
     /// When a scan pass last finished with nothing left to upload (what `stale` is measured
     /// from). `null` until the first backup completes.
@@ -149,6 +153,7 @@ fn backup_report(
         uploaded: 0,
         pending: 0,
         rejected: 0,
+        deleted: 0,
         last_backup_at: None,
         last_complete_pass_at: None,
         absent_sources: Vec::new(),
@@ -183,6 +188,7 @@ fn backup_report(
             r.uploaded = h.counts.uploaded;
             r.pending = h.counts.pending;
             r.rejected = h.counts.rejected;
+            r.deleted = h.counts.deleted;
             r.last_backup_at = h.last_backup_at;
             r.last_complete_pass_at = h.last_complete_pass_at;
             r.absent_sources = h

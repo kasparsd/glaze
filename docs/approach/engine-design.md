@@ -17,7 +17,31 @@ single flat `bzfileids.dat` that grows until it fails.
 
 A native watcher (Rust `notify`: ReadDirectoryChangesW / FSEvents / inotify;
 Swift: FSEvents) reports only what changed, debounced, so idle CPU ≈ 0. A one-time
-`scan`/`reconcile` seeds the index; after that the watcher drives work.
+`scan`/`reconcile` seeds the index; after that the watcher drives work, including removals (see
+[Deleted files](#deleted-files)).
+
+## Deleted files
+
+A file deleted from disk is tombstoned, not forgotten. `files.deleted_at` holds the time a scan
+(or a watcher event) found it gone. The row, its versions and its chunks stay, so `ls` still lists
+the file and restore still works. The same transaction appends the `bz_done` `-` line, once per
+deletion (`Index::tombstone`, `Index::log_deleted`).
+
+- **When.** After a full scan that walked every present source and met no error
+  (`scan::tombstone_missing`). A watcher event for a removed file or directory does the same for
+  the paths under it (`scan::scan_events`); the periodic rescan catches anything the watcher missed.
+- **Safe by default.** Weak evidence never deletes: a source that is absent or not scanned, a
+  volume that is no longer mounted under its mount point, a partial or errored scan, an unreadable
+  path, a path now excluded. A final `stat` must say "not found". Each rule is in the doc comment
+  of `tombstone_missing` and has a test (`tests/deletion.rs`).
+- **No memory cost.** The scan keeps a 64-bit hash per seen path, not the path. A collision can
+  only delay a deletion to the next scan.
+- **Back again.** A scan that sees a tombstoned path clears `deleted_at` and queues it as a new
+  version, even if it is unchanged, so the log gets a new `+` after the `-` (ASSUMED, spec §4).
+  The fileId is the path's own for life.
+- **Counters.** Deleted files leave `pending` and `rejected`. They stay in `files` and `uploaded`,
+  and `deleted` counts them. A file that never finished uploading just leaves the index.
+- **Not here.** Retention, pruning and server-side deletes (issue #1, steps 2 to 6).
 
 ## Keys and encryption
 

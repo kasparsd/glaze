@@ -61,6 +61,8 @@ export interface BackupStatus {
   uploaded: number;
   pending: number;
   rejected: number;
+  /** Files deleted from the Mac whose backed-up versions are kept; also counted in `files` and `uploaded`. Absent from older engines. */
+  deleted?: number;
   /** Epoch seconds of the last completed upload, or null. */
   last_backup_at: number | null;
   /** Epoch seconds of the last pass that finished with nothing left to do; absent from older engines. */
