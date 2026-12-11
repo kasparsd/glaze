@@ -4,8 +4,8 @@
 //! of paths, which the caller feeds to [`crate::scan::scan_paths`] (one dirty-gate lookup each).
 
 use crate::error::{Error, Result};
-use notify::RecursiveMode;
-use notify_debouncer_mini::new_debouncer;
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -51,28 +51,70 @@ pub fn watch_with_tick(
     roots: &[PathBuf],
     debounce: Duration,
     tick: Duration,
-    mut on_event: impl FnMut(WatchEvent) -> Result<bool>,
+    on_event: impl FnMut(WatchEvent) -> Result<bool>,
 ) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    let mut debouncer = new_debouncer(debounce, tx)?;
-    for r in roots {
-        debouncer.watcher().watch(r, RecursiveMode::Recursive)?;
+    Armed::new(roots, debounce)?.run(tick, on_event)
+}
+
+/// A watcher whose roots are already registered with the OS: every change from here on is
+/// queued until [`Armed::run`] delivers it. Arm before the initial scan, so a change made while
+/// it runs is not lost between the scan and the watch.
+pub struct Armed {
+    // Dropping the debouncer stops the OS watch, so it lives as long as the receiver.
+    _debouncer: Debouncer<RecommendedWatcher>,
+    rx: mpsc::Receiver<DebounceEventResult>,
+}
+
+impl std::fmt::Debug for Armed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Armed").finish_non_exhaustive()
     }
-    loop {
-        let event = match rx.recv_timeout(tick) {
-            Ok(Ok(events)) => {
-                let paths: BTreeSet<PathBuf> = events.into_iter().map(|e| e.path).collect();
-                if paths.is_empty() {
-                    continue;
+}
+
+impl Armed {
+    /// Register `roots` (recursively) with the OS change feed. When this returns, changes under
+    /// them are being recorded.
+    ///
+    /// # Errors
+    /// If the watcher can't be created or a root cannot be watched.
+    pub fn new(roots: &[PathBuf], debounce: Duration) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let mut debouncer = new_debouncer(debounce, tx)?;
+        for r in roots {
+            debouncer.watcher().watch(r, RecursiveMode::Recursive)?;
+        }
+        Ok(Self {
+            _debouncer: debouncer,
+            rx,
+        })
+    }
+
+    /// Deliver changes (those queued since [`Armed::new`] first) and a [`WatchEvent::Tick`]
+    /// whenever `tick` passes with none, until `on_event` returns `Ok(false)`.
+    ///
+    /// # Errors
+    /// If the watcher fails or `on_event` errors.
+    pub fn run(
+        self,
+        tick: Duration,
+        mut on_event: impl FnMut(WatchEvent) -> Result<bool>,
+    ) -> Result<()> {
+        loop {
+            let event = match self.rx.recv_timeout(tick) {
+                Ok(Ok(events)) => {
+                    let paths: BTreeSet<PathBuf> = events.into_iter().map(|e| e.path).collect();
+                    if paths.is_empty() {
+                        continue;
+                    }
+                    WatchEvent::Changed(paths.into_iter().collect())
                 }
-                WatchEvent::Changed(paths.into_iter().collect())
+                Ok(Err(e)) => return Err(Error::Notify(e)),
+                Err(mpsc::RecvTimeoutError::Timeout) => WatchEvent::Tick,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if !on_event(event)? {
+                return Ok(());
             }
-            Ok(Err(e)) => return Err(Error::Notify(e)),
-            Err(mpsc::RecvTimeoutError::Timeout) => WatchEvent::Tick,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-        };
-        if !on_event(event)? {
-            return Ok(());
         }
     }
 }

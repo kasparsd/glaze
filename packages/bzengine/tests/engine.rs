@@ -914,6 +914,37 @@ fn native_watcher_reports_changes() {
     }
 }
 
+/// A change made after the watcher is armed but before its loop runs (while the daemon's
+/// initial scan is still going) is delivered, not lost.
+#[test]
+fn armed_watcher_delivers_changes_made_before_run() {
+    let t = tree();
+    let target = t.root.join("sub/during-scan.txt");
+    let armed =
+        bzengine::watch::Armed::new(std::slice::from_ref(&t.root), Duration::from_millis(200))
+            .unwrap();
+    // The "initial scan": one write, with no loop draining events yet.
+    std::fs::write(&target, b"written while scanning").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
+    let mut found = false;
+    armed
+        .run(Duration::from_millis(250), |event| {
+            if let bzengine::watch::WatchEvent::Changed(paths) = event {
+                found = paths.iter().any(|p| canon(p) == canon(&target));
+                seen.extend(paths);
+            }
+            Ok(!found && std::time::Instant::now() < deadline)
+        })
+        .unwrap();
+    assert!(
+        found,
+        "the write made before run() was never delivered; saw {seen:?}"
+    );
+}
+
 #[test]
 fn scan_records_drive_and_offline_verify_detects_content_and_stat_changes() {
     let tree = tree();
