@@ -74,12 +74,16 @@ impl ChunkSpec {
 /// author's "MBytes" is read as MiB, because he calls a 10,485,760-byte chunk "10 MBytes".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sizing {
-    /// Files smaller than this are small: sent whole and batched with other small files.
+    /// Files up to this size may join a batch; a larger file goes alone by `upload_to_vault`.
     pub small_max: u64,
-    /// A batch of small files holds at most this many files.
+    /// A batch holds at most this many files; it is sent when it reaches that many.
     pub batch_max_files: usize,
-    /// A batch of small files holds at most this many plaintext bytes in total.
+    /// A file joins the open batch only if the total stays within this many plaintext bytes
+    /// (an empty batch takes any file up to `small_max`).
     pub batch_max_bytes: u64,
+    /// A batch whose plaintext total reaches this is sent at once, the file that crossed it
+    /// included.
+    pub batch_flush_bytes: u64,
     /// Files larger than this are large: split into parts. A file of exactly this size is
     /// medium.
     pub large_min: u64,
@@ -87,24 +91,33 @@ pub struct Sizing {
     pub part_bytes: usize,
 }
 
-/// Small-file cutoff: files below it are batched. 2.5 MiB. REPORTED by the client's author in
-/// May 2022: "files less than 2.5 MBytes" are batched; the 2020 notes and his 2018 and 2019
-/// posts say 15 MB instead. The newest explicit figure wins. Whether the limit applies to the
-/// plaintext or the compressed size is ASSUMED to be the plaintext (file size).
-pub const SMALL_FILE_MAX_BYTES: u64 = 2_621_440;
+/// Largest file that goes into a batch, and the most a batch holds: 15,000,000 bytes of
+/// plaintext. CONFIRMED (10.0.4.1081 capture, 2026-12-11): a 15,000,000-byte file went alone in
+/// `upload_batch_of_files` (15,000,825 B on the wire, accepted); 15,728,640 B and every larger
+/// file up to 99 MiB went whole by `upload_to_vault`. The rule that fits every observation is
+/// INFERRED (spec §4, "Whole files"): a file above this is sent alone by `upload_to_vault`; a
+/// file at or below it joins the open batch unless the batch already holds files and the
+/// total would pass this limit, in which case the batch is sent and that file goes alone by
+/// `upload_to_vault`. The older figure of 2.5 MiB (REPORTED, 2022) is not what this client does.
+pub const SMALL_FILE_MAX_BYTES: u64 = 15_000_000;
 
-/// Files in one batch: 999. REPORTED repeatedly by the author, 2018 to 2022, and in the 2020
-/// notes (1,000 in one 2018 post). Strongest of the figures.
+/// Files in one batch: 999. CONFIRMED (a 1,200-file run sent batches of 999 and 201), and
+/// REPORTED repeatedly by the author, 2018 to 2022.
 pub const BATCH_MAX_FILES: usize = 999;
 
-/// Plaintext bytes in one batch of small files: 2.5 MiB. REPORTED in May 2022 ("keep adding
-/// files until adding one makes it larger than 2.5 MBytes"). The 2020 notes say about 30 MB
-/// and his 2018 posts say 15 MB. ASSUMED to count plaintext.
-pub const BATCH_MAX_BYTES: u64 = 2_621_440;
+/// The batch cap on plaintext bytes: see [`SMALL_FILE_MAX_BYTES`].
+pub const BATCH_MAX_BYTES: u64 = SMALL_FILE_MAX_BYTES;
 
-/// Large-file cutoff: files above it are split. 100 MiB. REPORTED by the author in 2019, 2022
-/// and 2025 ("larger than 100 MBytes"; it was 30 MBytes originally and he raised it), and in the
-/// 2020 notes. His 2023 ">30 MB" is the old figure. The strongest figure of the three cutoffs.
+/// A batch is sent as soon as its plaintext sum reaches 10 MiB (10,485,760), the file that
+/// crosses it included. CONFIRMED on all 6 full batches of a 2,000-file run (every sum was at
+/// least 10,485,760 and stayed below it without the last file). Counts plaintext before
+/// compression and encryption.
+pub const BATCH_FLUSH_BYTES: u64 = 10_485_760;
+
+/// Large-file cutoff: files above it are split into 10 MiB parts. 100 MiB. REPORTED by the
+/// author in 2019, 2022 and 2025 ("larger than 100 MBytes"). CONFIRMED only that a 99 MiB file
+/// went whole and a 120 MiB file went in parts; where between 99 and 120 MiB the cutoff sits is
+/// not known, so 100 MiB stays the ASSUMED figure.
 pub const LARGE_FILE_MIN_BYTES: u64 = 104_857_600;
 
 /// Plaintext bytes in each part of a large file: 10 MiB (10,485,760). REPORTED ("all chunks are
@@ -118,6 +131,7 @@ impl Default for Sizing {
             small_max: SMALL_FILE_MAX_BYTES,
             batch_max_files: BATCH_MAX_FILES,
             batch_max_bytes: BATCH_MAX_BYTES,
+            batch_flush_bytes: BATCH_FLUSH_BYTES,
             large_min: LARGE_FILE_MIN_BYTES,
             part_bytes: LARGE_PART_BYTES,
         }
@@ -127,9 +141,9 @@ impl Default for Sizing {
 /// How a file of a given size is uploaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
-    /// Whole, batched with other small files into one POST.
+    /// Whole, batched with other files into one `upload_batch_of_files`.
     Small,
-    /// Whole, one file per POST.
+    /// Whole, alone, by `upload_to_vault`.
     Medium,
     /// 10 MiB parts, one part per POST.
     Large,
@@ -155,7 +169,7 @@ impl Sizing {
     pub const fn tier(&self, size: u64) -> Tier {
         if size > self.large_min {
             Tier::Large
-        } else if size < self.small_max {
+        } else if size <= self.small_max {
             Tier::Small
         } else {
             Tier::Medium
@@ -187,6 +201,9 @@ impl Sizing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchPlan {
     pub chunks: Vec<ChunkSpec>,
+    /// Sent as one bare chunk by `upload_to_vault` (a whole medium file, or a part of a large
+    /// file) rather than as a `bz_many_files_2` batch.
+    pub vault: bool,
     /// Exact for self-hosted chunks, an upper bound for native chunks.
     pub encoded_len: usize,
 }
@@ -244,14 +261,16 @@ pub fn plan_upload(
 /// Plan sources the way the official client uploads them, in queue order. Each source is a file
 /// size. `file_id` stays zero in the result; the caller fills it from the index.
 ///
-/// * a run of small files shares a batch until it holds [`Sizing::batch_max_files`] files, or
-///   adding a file would pass [`Sizing::batch_max_bytes`] of plaintext;
-/// * a medium file is one chunk in a batch of its own;
-/// * a large file is cut into [`Sizing::part_bytes`] parts, one part per batch.
+/// * files up to [`Sizing::small_max`] join the open batch, which is sent once its plaintext
+///   reaches [`Sizing::batch_flush_bytes`] (the crossing file included) or holds
+///   [`Sizing::batch_max_files`] files; a file that would take a non-empty batch past
+///   [`Sizing::batch_max_bytes`] sends the batch and goes alone by `upload_to_vault`;
+/// * a larger file up to [`Sizing::large_min`] goes whole, alone, by `upload_to_vault`;
+/// * a large file is cut into [`Sizing::part_bytes`] parts, one part per `upload_to_vault`.
 ///
-/// A file of another tier closes the open batch, so the queue order is kept. The queue is
-/// smallest first, so small files run together in practice. `encoded_len` is an upper bound,
-/// because chunks are compressed ([`native::chunk_wire_len_bound`]).
+/// A file that goes alone closes the open batch, so the queue order is kept. The queue is
+/// smallest first. `encoded_len` is an upper bound, because chunks are compressed
+/// ([`native::chunk_wire_len_bound`]).
 ///
 /// # Errors
 /// If the sizing is invalid, or a count overflows.
@@ -279,7 +298,7 @@ pub fn plan_official_records(
                 .unwrap_or(native::RECORD_FIXED_MAX),
         )
     };
-    /// The batch of small files being filled.
+    /// The batch being filled.
     struct Open {
         chunks: Vec<ChunkSpec>,
         len: usize,
@@ -298,6 +317,7 @@ pub fn plan_official_records(
             if !done.chunks.is_empty() {
                 batches.push(BatchPlan {
                     chunks: done.chunks,
+                    vault: false,
                     encoded_len: done.len,
                 });
             }
@@ -314,6 +334,16 @@ pub fn plan_official_records(
             large,
         })
     };
+    // One whole file, alone, by `upload_to_vault`.
+    let alone = |source: usize, size: u64| -> Result<BatchPlan> {
+        let len =
+            usize::try_from(size).map_err(|_| BzError::Format("file size overflow".into()))?;
+        Ok(BatchPlan {
+            chunks: vec![spec(source, 0, 0, len, false)?],
+            vault: true,
+            encoded_len: batch_wire_len([bound(source, len)?]),
+        })
+    };
     let mut batches = Vec::new();
     let mut open = Open::new();
     for (source, &size) in sizes.iter().enumerate() {
@@ -321,25 +351,25 @@ pub fn plan_official_records(
             Tier::Small => {
                 let len = usize::try_from(size)
                     .map_err(|_| BzError::Format("small file size overflow".into()))?;
-                let add = MF_INDEX_ENTRY + bound(source, len)?;
-                if !open.chunks.is_empty()
-                    && (open.chunks.len() >= sizing.batch_max_files
-                        || open.plain + size > sizing.batch_max_bytes)
+                // The batch is sent, and this file goes alone, when the file would push a
+                // non-empty batch past the cap (INFERRED, CONFIRMED on 8 MiB after 9 MiB).
+                if !open.chunks.is_empty() && open.plain + size > sizing.batch_max_bytes {
+                    open.close(&mut batches);
+                    batches.push(alone(source, size)?);
+                    continue;
+                }
+                open.chunks.push(spec(source, 0, 0, len, false)?);
+                open.len += MF_INDEX_ENTRY + bound(source, len)?;
+                open.plain += size;
+                if open.plain >= sizing.batch_flush_bytes
+                    || open.chunks.len() >= sizing.batch_max_files
                 {
                     open.close(&mut batches);
                 }
-                open.chunks.push(spec(source, 0, 0, len, false)?);
-                open.len += add;
-                open.plain += size;
             }
             Tier::Medium => {
                 open.close(&mut batches);
-                let len = usize::try_from(size)
-                    .map_err(|_| BzError::Format("medium file size overflow".into()))?;
-                batches.push(BatchPlan {
-                    chunks: vec![spec(source, 0, 0, len, false)?],
-                    encoded_len: batch_wire_len([bound(source, len)?]),
-                });
+                batches.push(alone(source, size)?);
             }
             Tier::Large => {
                 open.close(&mut batches);
@@ -350,6 +380,7 @@ pub fn plan_official_records(
                         usize::try_from((size - offset).min(step)).unwrap_or(sizing.part_bytes);
                     batches.push(BatchPlan {
                         chunks: vec![spec(source, k, offset, len, true)?],
+                        vault: true,
                         encoded_len: batch_wire_len([bound(source, len)?]),
                     });
                 }
@@ -396,6 +427,7 @@ fn plan_with_wire_len(
             {
                 batches.push(BatchPlan {
                     chunks: std::mem::take(&mut current),
+                    vault: false,
                     encoded_len: current_len,
                 });
                 current_len = batch_wire_len([]);
@@ -417,6 +449,7 @@ fn plan_with_wire_len(
     }
     if !current.is_empty() {
         batches.push(BatchPlan {
+            vault: false,
             chunks: current,
             encoded_len: current_len,
         });
@@ -604,6 +637,7 @@ mod tests {
             small_max: 100,
             batch_max_files: 3,
             batch_max_bytes: 150,
+            batch_flush_bytes: 120,
             large_min: 1000,
             part_bytes: 400,
         }
@@ -612,15 +646,16 @@ mod tests {
     #[test]
     fn official_defaults_match_the_reported_client() {
         let s = Sizing::default();
-        assert_eq!(s.small_max, (5 * 1024 * 1024) / 2);
+        assert_eq!(s.small_max, 15_000_000);
         assert_eq!(s.batch_max_bytes, s.small_max);
+        assert_eq!(s.batch_flush_bytes, 10 * 1024 * 1024);
         assert_eq!(s.batch_max_files, 999);
         assert_eq!(s.large_min, 100 * 1024 * 1024);
         assert_eq!(s.part_bytes, 10_485_760);
         assert!(s.validate().is_ok());
         assert_eq!(s.tier(0), Tier::Small);
-        assert_eq!(s.tier(s.small_max - 1), Tier::Small);
-        assert_eq!(s.tier(s.small_max), Tier::Medium);
+        assert_eq!(s.tier(s.small_max), Tier::Small);
+        assert_eq!(s.tier(s.small_max + 1), Tier::Medium);
         assert_eq!(s.tier(s.large_min), Tier::Medium);
         assert_eq!(s.tier(s.large_min + 1), Tier::Large);
         assert_eq!(s.chunk_count(s.large_min + 1), 11);
@@ -631,8 +666,9 @@ mod tests {
     #[test]
     fn official_plan_batches_small_files_and_isolates_the_rest() {
         let s = tiny();
-        // small x3 (a full batch), small, medium, small, large (1300 bytes = 4 parts)
-        let sizes = [10, 20, 30, 40, 100, 5, 1300];
+        // 3 files fill a batch; 40 + 100 reach the 120-byte flush; a medium file (500) goes alone
+        // by vault; 5 is a batch of one; large (1300 bytes = 4 parts).
+        let sizes = [10, 20, 30, 40, 100, 500, 5, 1300];
         let plan = plan_official(&sizes, &s).unwrap();
         let shape: Vec<Vec<Shape>> = plan
             .iter()
@@ -651,21 +687,39 @@ mod tests {
                     (1, 0, 0, 20, false),
                     (2, 0, 0, 30, false)
                 ],
-                vec![(3, 0, 0, 40, false)],
-                vec![(4, 0, 0, 100, false)],
-                vec![(5, 0, 0, 5, false)],
-                vec![(6, 0, 0, 400, true)],
-                vec![(6, 1, 400, 400, true)],
-                vec![(6, 2, 800, 400, true)],
-                vec![(6, 3, 1200, 100, true)],
+                vec![(3, 0, 0, 40, false), (4, 0, 0, 100, false)],
+                vec![(5, 0, 0, 500, false)],
+                vec![(6, 0, 0, 5, false)],
+                vec![(7, 0, 0, 400, true)],
+                vec![(7, 1, 400, 400, true)],
+                vec![(7, 2, 800, 400, true)],
+                vec![(7, 3, 1200, 100, true)],
             ]
         );
+        // Whole medium files and parts go by vault; batches of small files do not.
+        assert_eq!(
+            plan.iter().map(|b| b.vault).collect::<Vec<_>>(),
+            vec![false, false, true, false, true, true, true, true]
+        );
         assert!(plan.iter().flat_map(|b| &b.chunks).all(|c| c.file_id == 0));
-        // The byte limit closes a batch too: 90 + 60 fits 150, then 80 passes it.
+        // 90 + 60 fits 150 and reaches the flush, then 80 starts a new batch.
         let plan = plan_official(&[90, 60, 80], &s).unwrap();
         assert_eq!(
             plan.iter().map(|b| b.chunks.len()).collect::<Vec<_>>(),
             vec![2, 1]
+        );
+        // A file that would take an open batch past the cap sends the batch and goes alone by
+        // vault (8 MiB after 9 MiB in the capture); without a flush a batch stays open.
+        let roomy = Sizing {
+            batch_flush_bytes: 1000,
+            ..s
+        };
+        let plan = plan_official(&[90, 70, 5], &roomy).unwrap();
+        assert_eq!(
+            plan.iter()
+                .map(|b| (b.chunks.len(), b.vault))
+                .collect::<Vec<_>>(),
+            vec![(1, false), (1, true), (1, false)]
         );
         for b in &plan {
             let bound =

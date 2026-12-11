@@ -105,7 +105,7 @@ impl L {
     }
     fn deleted(&self) -> Line {
         Line {
-            fguid: bzkit::bzdone::FGUID_NONE.into(),
+            fguid: bzkit::bzdone::reassembly_fguid(HGUID, CLUSTER),
             ..self.base(Action::Deleted)
         }
     }

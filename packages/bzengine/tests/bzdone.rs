@@ -37,6 +37,7 @@ fn opts() -> UploadOptions {
         small_max: 100,
         batch_max_files: 3,
         batch_max_bytes: 150,
+        batch_flush_bytes: 150,
         large_min: 3000,
         part_bytes: 1024,
     }
@@ -152,7 +153,7 @@ fn a_small_file_gets_one_whole_file_line() {
     assert_eq!(l.timestamp, "20261207225836");
     // As the official client's small-file lines (CONFIRMED, capture): flags `m--`, `u<NN>`.
     assert_eq!(l.flags, bzkit::bzdone::FLAGS_WHOLE);
-    assert_eq!(l.thread, bzkit::bzdone::THREAD_BATCH);
+    assert_eq!(l.thread, bzkit::bzdone::request_thread(0));
     let mtime_ms = std::fs::metadata(&p)
         .unwrap()
         .modified()
@@ -299,11 +300,15 @@ fn a_file_deleted_locally_gets_one_minus_line() {
     assert_eq!(d.action, Action::Deleted);
     assert_eq!(d.file_id, all[0].file_id);
     assert_eq!(d.chunk, ChunkInfo::None);
+    // As the official `-` line (CONFIRMED, capture): the `!` form of fguid, `u--`, dashes for
+    // both times, size 0.
     assert_eq!(
-        (d.fguid.as_str(), d.thread.as_str()),
-        (bzkit::bzdone::FGUID_NONE, "u--")
+        d.fguid,
+        bzkit::bzdone::reassembly_fguid(&all[0].fguid[3..27], "000")
     );
-    assert_eq!((d.size, d.path.as_str()), (3, key));
+    assert_eq!(d.thread, "u--");
+    assert_eq!((d.create_ms, d.mod_ms, d.sha1), (None, None, None));
+    assert_eq!((d.size, d.path.as_str()), (0, key));
     // It goes in the day it happened.
     assert_eq!(e.ix.done_lines().unwrap()[1].0, "20261208");
 
@@ -539,4 +544,51 @@ fn an_older_index_snapshot_takes_back_the_file_ids_its_log_names() {
         [[id]]
     );
     assert!(old.allocate_file_ids(1).unwrap() > id);
+}
+
+#[test]
+fn a_whole_file_sent_alone_by_vault_has_dashes_and_each_request_has_its_own_thread() {
+    let e = env();
+    let a = e.data.join("a.txt");
+    let b = e.data.join("b.txt");
+    let m = e.data.join("m.bin");
+    std::fs::write(&a, b"aaaa").unwrap();
+    std::fs::write(&b, b"bbbbbb").unwrap();
+    std::fs::write(&m, vec![9u8; 500]).unwrap(); // above the 100-byte batch limit, below 3,000
+    upload(&e, &[&a, &b, &m], WHEN, |_| false);
+    let all = lines(&e);
+    assert_eq!(all.len(), 3);
+    let of = |p: &Path| all.iter().find(|l| l.path == p.to_str().unwrap()).unwrap();
+    // CONFIRMED (capture): `m--` inside a batch, `---` for a whole file alone by vault; the thread
+    // is the same for every file of one request and differs between requests.
+    assert_eq!(
+        (of(&a).flags.as_str(), of(&b).flags.as_str()),
+        ("m--", "m--")
+    );
+    assert_eq!(of(&a).thread, of(&b).thread);
+    assert_eq!(of(&m).flags, "---");
+    assert_eq!(of(&m).chunk, ChunkInfo::Whole);
+    assert_eq!(of(&m).chunk_file_id, None);
+    assert_ne!(of(&m).thread, of(&a).thread);
+    assert!(of(&m).thread.starts_with('u') && of(&m).thread != "u--");
+}
+
+#[test]
+fn a_large_file_finished_after_midnight_logs_its_parts_and_record_in_the_day_it_started() {
+    let e = env();
+    let p = e.data.join("large.bin");
+    std::fs::write(&p, vec![7u8; 3500]).unwrap();
+    upload(&e, &[&p], WHEN, |b| b == 1);
+    scan_paths(&e.ix, std::slice::from_ref(&p), &excludes()).unwrap();
+    e.ix.mark_pending(p.to_str().unwrap(), &bzengine::index::Stat::default())
+        .unwrap();
+    // The rest goes up two hours later, after midnight.
+    upload(&e, &[&p], WHEN + 2 * 3600, |_| false);
+    let rows = e.ix.done_lines().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|(day, _)| day == DAY), "{rows:?}");
+    // The `!` keeps the time the last part finished, which is on the next day.
+    let last = Line::parse(&rows[4].1).unwrap();
+    assert_eq!(last.action, Action::Reassembled);
+    assert_eq!(&last.timestamp[..8], "20261208");
 }

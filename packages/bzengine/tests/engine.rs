@@ -33,6 +33,7 @@ fn opts() -> UploadOptions {
         small_max: 100,
         batch_max_files: 3,
         batch_max_bytes: 150,
+        batch_flush_bytes: 150,
         large_min: 3000,
         part_bytes: 1024,
     }
@@ -950,4 +951,110 @@ fn scan_records_drive_and_offline_verify_detects_content_and_stat_changes() {
             .modified,
         1
     );
+}
+
+/// One upload pass that deduplicates like `bzclient` does: the sealing thread reads the index
+/// through its own read-only handle. Returns how many batches went to the pod.
+fn dedup_pass(ix: &Index, pod: &mut Pod) -> usize {
+    let before = pod.batches;
+    let Some(mut job) = UploadJob::plan_backblaze(ix, HGUID, &keys().public_key, &opts()).unwrap()
+    else {
+        return 0;
+    };
+    let view = Index::open_read_only(&ix.db_path().expect("an on-disk index")).unwrap();
+    job.set_dedup(Box::new(move |sha1, size, path| {
+        view.find_dedup(sha1, size, path).unwrap()
+    }));
+    for batch in 0..job.batch_count() {
+        let sealed = job.seal(batch, &HashSet::new()).unwrap();
+        if !sealed.has_work() {
+            continue;
+        }
+        let fguid = if sealed.is_empty() {
+            String::new()
+        } else {
+            let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
+            pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
+            fguid
+        };
+        commit_batch(ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
+    }
+    pod.batches - before
+}
+
+#[test]
+fn a_copy_a_touched_file_and_a_second_empty_file_upload_nothing_and_restore() {
+    let t = tree();
+    let db = t.root.parent().unwrap().join("index.db");
+    let ix = Index::open(&db).unwrap();
+    let mut pod = Pod::default();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert!(dedup_pass(&ix, &mut pod) > 0);
+    let uploaded = pod.store.len();
+    let small = t.root.join("small.txt");
+    let small_id = ix.file_id_of(&key(&small)).unwrap().unwrap();
+    let small_chunk = ix.latest_version(&key(&small)).unwrap()[0].clone();
+
+    // A copy at a new path, a changed mtime, a second empty file.
+    let copy = t.root.join("copy.txt");
+    std::fs::copy(&small, &copy).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&small)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(7200))
+        .unwrap();
+    let empty2 = t.root.join("empty2.bin");
+    std::fs::write(&empty2, b"").unwrap();
+    // The scan sees small.txt's bytes unchanged under a new mtime: it logs `dp-` and sends
+    // nothing; the copy and the second empty file are pending.
+    let r = scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert_eq!(r.touched, 1);
+    assert_eq!(ix.counts().unwrap().pending, 2);
+    assert_eq!(dedup_pass(&ix, &mut pod), 0, "nothing is sent");
+    assert_eq!(pod.store.len(), uploaded);
+    let c = ix.counts().unwrap();
+    assert_eq!(c.pending, 0);
+
+    // The log: `=` lines (CONFIRMED forms): `dp-` keeps the path's fileId and fguid, `d--` has
+    // the new path's own fileId and the source's fguid.
+    let eq: Vec<bzkit::bzdone::Line> = ix
+        .done_lines()
+        .unwrap()
+        .iter()
+        .map(|(_, l)| bzkit::bzdone::Line::parse(l).unwrap())
+        .filter(|l| l.action == bzkit::bzdone::Action::Deduplicated)
+        .collect();
+    assert_eq!(eq.len(), 3, "{eq:#?}");
+    let source_fguid = bzengine::bzdone::file_fguid(
+        &small_chunk.batch_fguid,
+        small_chunk.file_id,
+        &small_chunk.stamp,
+    );
+    let own = eq.iter().find(|l| l.path == key(&small)).unwrap();
+    assert_eq!((own.flags.as_str(), own.thread.as_str()), ("dp-", "u--"));
+    assert_eq!((own.file_id, &own.fguid), (small_id, &source_fguid));
+    let dup = eq.iter().find(|l| l.path == key(&copy)).unwrap();
+    assert_eq!(dup.flags, "d--");
+    assert_eq!(dup.fguid, source_fguid);
+    assert_eq!(dup.file_id, ix.file_id_of(&key(&copy)).unwrap().unwrap());
+    assert_ne!(dup.file_id, small_id);
+    let empty_line = eq.iter().find(|l| l.path == key(&empty2)).unwrap();
+    assert_eq!(empty_line.flags, "d--");
+    assert_eq!(empty_line.size, 0);
+
+    // Restore works for every deduplicated path.
+    assert_eq!(restore(&ix, &pod, &copy), b"hello world");
+    assert_eq!(restore(&ix, &pod, &small), b"hello world");
+    assert_eq!(restore(&ix, &pod, &empty2), b"");
+    assert_eq!(
+        ix.latest_version(&key(&copy)).unwrap()[0].file_id,
+        small_chunk.file_id
+    );
+    // The original changing later leaves the copy's version intact.
+    std::fs::write(&small, b"changed!").unwrap();
+    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
+    assert!(dedup_pass(&ix, &mut pod) > 0);
+    assert_eq!(restore(&ix, &pod, &small), b"changed!");
+    assert_eq!(restore(&ix, &pod, &copy), b"hello world");
 }

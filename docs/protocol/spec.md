@@ -117,13 +117,24 @@ bytes of text before the data. For a large-file part the line is the part's `k5`
 column (the version `5`) has the length prefix and an underscore in front of it (`0000012d_5`). Type digit `1` chunks hold `zlib(record + data)`,
 type `0` chunks hold `record + data` stored.
 
-Type digit rule: **CONFIRMED** both forms occur, and `0` occurred on every incompressible chunk
-(random 1 MiB file, all 12 parts of a random 120 MiB file) and on one empty file; text and
-compressible files were `1`, down to 12 bytes. **ASSUMED** rule Glaze uses, the simplest that
-fits all 28: zlib when the file has bytes and zlib makes the plaintext smaller, else stored.
-Unknown: whether the client decides by a size or ratio threshold, or by a type sniff; and the
-24 small-file chunks with digit `1` were all compressible, so the capture cannot separate "ratio"
-from "extension". A capture of small incompressible files would settle it.
+Type digit rule (CONFIRMED on a probe of 0 to 200,000-byte files, text and random bytes, `.txt` and
+`.bin`; the code is `bzkit::native::compresses`):
+
+| content | digit |
+|---|---|
+| any `.txt` file, whatever it holds (random 200,000 bytes too, where zlib makes it larger) | `1` |
+| other: 0 to 8 bytes, text or random | `0` |
+| other: random bytes of 12 to 800 | `1` (the record compresses) |
+| other: random bytes of 1,000 or more (1,000, 1,024, 2,000 ... 5 MiB, every 10 MiB part of a random 120 MiB file) | `0` |
+| other: text of 16 bytes to 15,600 | `1` |
+| the first empty file | `0` |
+
+So the choice is made from the file's extension, its size and a quick compressibility estimate,
+not from "zlib made it smaller". **ASSUMED** where the probe leaves a gap: only `.txt` is a
+text extension (no other was probed); 9 to 11 bytes compress; random data under 900 bytes
+compresses and from 900 up is stored (the edge lies between 800 and 1,000); "text-like" means zlib
+shrinks the first 64 KiB of the file to under 90% (no ratio was measured). Anything compressible
+and large is compressed, which every captured case agrees with.
 
 A tab or newline in a path can't sit in a line. How the official client records such a path is
 **unknown**; Glaze writes the path with each such character as a space in the record only.
@@ -197,16 +208,37 @@ The payload is immediately followed by the chunk's `qbzend` end marker (§3).
 
 ### Official-client sizing, `bz_done` v5, and `bz_comb` catalog
 
-**What Glaze uses (step 2 of [protocol-parity.md](../approach/protocol-parity.md)).** Files
-under **2.5 MiB** go whole, one chunk each (`k0_n00000`), batched up to 999 files or 2.5 MiB of
-plaintext per POST. Files from 2.5 MiB to **100 MiB** go whole, one per POST. Files over
-**100 MiB** go in **10 MiB** parts, one part per POST. The figures are the newest explicit ones
-(2.5 MiB from May 2022; 100 MiB and 10 MiB from 2019 to 2025 and the 2020 notes), REPORTED and
-never seen on the wire. The older 15 MB and 30 MB figures below are not used. Open question:
-capture the 10.0.4 client to confirm them, and whether a batch's limit counts plaintext
-(ASSUMED) or compressed bytes. The constants are in `packages/bzkit/src/pack.rs`, one comment
-each. The sealer's memory is bounded by the pipeline depth times the largest batch (at most
-one 100 MiB file), about 700 MiB at worst.
+**What Glaze uses (step 2 of [protocol-parity.md](../approach/protocol-parity.md)).** The
+capture of the 10.0.4.1081 client (2026-12-11) replaced the reported figures below. Sizes are
+plaintext bytes; files go in ascending size order.
+
+- **Whole files, `m--` or `---` (CONFIRMED, INFERRED rule).** A file up to **15,000,000** bytes
+  joins the open batch (`upload_batch_of_files`, one chunk per file, `k0_n00000`, flags `m--`).
+  A batch is sent as soon as its plaintext reaches **10 MiB** (10,485,760), the file that crossed
+  it included (all 6 full batches of a 2,000-file run), or holds **999** files (a 1,200-file run
+  sent 999 and 201). If a file would take a non-empty batch past 15,000,000 bytes, the batch is
+  sent and that file goes alone by `upload_to_vault` (8 MiB after a 9 MiB batch; 10 MiB after a
+  9 MiB batch). A file **above 15,000,000 bytes** always goes alone by `upload_to_vault`: one
+  POST, flags `---`, no splitting up to 99 MiB (15,728,640 B, 25 MiB, 60 MiB and 99 MiB seen).
+  The rule is INFERRED from 20 sizes; "3 MiB + 6 MiB in a batch, then 4 MiB joins (13.6 MB)"
+  was not run. A single batch of 15,000,825 bytes was accepted. Production refused a
+  26,219,065-byte batch with `content_length_greater_than_maximum`; the limit between those is not
+  known.
+- **Large files, `---`/`u--` (CONFIRMED).** A 120 MiB and a 130 MiB file went in **10 MiB**
+  parts, one part per `upload_to_vault` (up to four in flight). Where the cutoff lies between
+  99 MiB (whole) and 120 MiB (parts) is not known: Glaze keeps 100 MiB (REPORTED by the author in
+  2019, 2022, 2025).
+- The `thread` column of a whole-file `+` line is a number per upload request (`u00` to `u19`
+  seen), not the worker index and not per file. Glaze numbers its requests `batch % 20` (ASSUMED).
+- A request that fails (HTTP 500 on `upload_batch_of_files`, 503 `tome unavailable` on
+  `upload_to_vault`) is retried once with the same body on the fallback pod; the line's fguid
+  carries the cvt of the pod that accepted it.
+- The constants are in `packages/bzkit/src/pack.rs`, one comment each. The sealer's memory is
+  bounded by the pipeline depth times the largest batch (at most one 100 MiB file), about 700 MiB
+  at worst.
+
+The figures in the next list are older REPORTED ones (2.5 MiB, 15 MB, 30 MB) that the capture
+contradicts; they stay as history.
 
 The 2020 client architecture notes (`ski-epic.com`) describe historical
 upload sizing and catalog behavior. Current production enforcement of these
@@ -266,10 +298,11 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 
 | Event | Line | chunkInfo | fileId | chunkFileRef | SHA-1 |
 |---|---|---|---|---|---|
-| a file uploaded whole | `+` (flags `m--`, thread `u<NN>`) | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
+| a file uploaded whole, in a batch | `+` (flags `m--`, thread `u<NN>`) | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
+| a file uploaded whole, alone by `upload_to_vault` | `+` (flags `---`, thread `u<NN>`) | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
 | each part of a large file | `+` (flags `---`, thread `u--`) | `k5_n<part, 5 hex>` | the path's fileId | `cf<the part's id>` | plaintext of the part |
 | all parts accepted | `!` | `k1_n<part count, 5 hex>` | the path's fileId | `-` | none (dashes) |
-| a file deleted locally | `-`, written late (see below) | `k-_n-----` | the path's fileId | `-` | none (dashes) |
+| a file deleted locally | `-`, written by the daily check (see below) | `k-_n-----` | the path's fileId | `-` | none (dashes), size `0`, both times dashes |
 
 - Every line carries the plaintext size (a part line carries the PART's size, 10,485,760 for all
   but the last part, CONFIRMED; the `!` record carries the whole file's), the file's
@@ -278,43 +311,65 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
   and time. The author describes each line as a map from "the fguid ... that locates your file in
   the Backblaze datacenter" to its path (REPORTED,
   [source](../plan/brianwski/archive/2020.md)). The timestamp is that fguid's date and time.
-- A large file's lines are written together, in part order, when its last part is accepted. A file
-  abandoned half-way leaves none. ASSUMED: the spec says chunks of an abandoned file are "never
-  recorded", which Glaze reads as "have no line".
+- A large file's part lines are staged (`bz_done_for_chunks.dat` in the client) and merged into the
+  master log when the file's pass ends or resumes, in the order the parts **finished**, followed by
+  the `!` line (CONFIRMED: parts finished before an interruption were not in the master log until
+  the resumed pass). They go into the log file named when the file was **prepared**, even after
+  midnight (CONFIRMED: a 120 MiB file started at 23:44 has its parts and its `!` in the earlier
+  day's file, the `!` timestamped 00:05). Glaze stages the lines in its index (`done_parts`) and
+  releases them into the day of the first part's line. The `!` line is `k1_n<part count, 5 hex>`
+  (`k1_n0000d` for 13 parts), size the whole file's, dashes for SHA-1 and chunkFileRef, the `r_h`
+  fguid, and the time the last part finished. A file abandoned half-way leaves no line.
 - An upload of a large file that was interrupted continues after its last accepted part when
-  the file's stat is unchanged (Glaze's own resume; the official client is REPORTED to stage its
-  10 MB parts on disk, and whether it resumes from `bz_done` is unverified). The remaining parts
-  use the same fileIds, and the log still gets one `+` per part and one `!`. ASSUMED: the parts
-  of a resumed file carry the later pass's header timestamp, not the first attempt's, and the
-  lines are appended to the day of the last part. A changed file starts a new version from part
-  0 with the same fileIds. See
+  the file's stat is unchanged. CONFIRMED for the official client: it keeps `currentlargefile.xml`
+  and the per-part chunk ids, re-reads from the first unsent part and does not resend accepted
+  parts; a resumed part keeps its chunk id (the `cf` and the fguid's fileId) with a new fguid
+  date and time. Glaze does the same (index `partial_uploads`); its parts carry the later pass's
+  header time. See
   [engine-design.md](../approach/engine-design.md#resumable-large-file-uploads).
 - A second version of a path is a second `+` line with the same fileId.
-- **`=` (CONFIRMED, capture; NOT written by Glaze yet).** Three cases were captured, all small
-  whole files, all with no upload: a file re-created at the same path with identical bytes and a
-  new mtime (`=`, flags `dp-`, the same fileId, the fguid of the earlier upload); a renamed file
-  (`=`, flags `d--`, a NEW fileId, the fguid of the old path's upload); an empty file when another
-  path already held an empty file (`=`, `d--`, new fileId, the earlier empty file's fguid). Thread
-  is `u--`, the timestamp is the pass's, the SHA-1 is the content's. So the official client
-  deduplicates by whole-file content across paths, and the line points at the stored copy.
-  Not known: whether medium or large files qualify, whether two identical new files in one pass
-  deduplicate, and whether size is part of the key. Glaze needs an index that lets a path's
-  version reference another path's chunk before it can write these honestly; until then it
-  uploads such files again as `+`.
+- **`=` (CONFIRMED, capture; written by Glaze).** A whole file whose bytes (SHA-1 and size) were
+  uploaded before is not uploaded again. Captured: a file at the same path with only a new mtime
+  (`=`, flags `dp-`, the same fileId, the fguid of the path's own earlier upload); a copy at a new
+  path (`=`, flags `d--`, a NEW fileId, the fguid of the source's **latest** chunk, the file's own
+  mtime); a second and later empty file (`=`, `d--`, against the first empty file ever uploaded,
+  not against each other); two identical new files in one pass (one `+`, the other `=` against
+  it). Whole files of 27 KB to 60 MiB qualified. Thread `u--`; the time is the pass's, the SHA-1 and
+  size the file's. Glaze's rule (the same as the capture's, otherwise unknown): at seal time a
+  whole file (not a large file) is hashed, and an earlier completed version in the official
+  envelope with the same SHA-1 and size, one chunk, is looked up, the path's own first, then the
+  most recent. A hit sends nothing: a new version of the path points at that chunk (the index
+  copies its chunk row under the path), and the `=` line is written. A same-path mtime-only change
+  is seen by the scan, which hashes a touched file anyway, and writes `dp-` without queueing it;
+  a change of attributes alone writes nothing (CONFIRMED). **Open:** the capture's `=` examples
+  show one time column where a `+` line shows two (create, modify), so which one is dashed is not
+  known (Glaze writes the file's mtime in both, as on `+`); two identical files in the same
+  batch are both uploaded (the second could point at the first); the official client's `=`
+  against a source whose path was deleted is not tested; and one pass wrote a second `= dp-` line
+  for 76 files 4 s after their `+` lines (unexplained, not copied).
 - Glaze never writes `x` (an expired version: no source says when the client writes one).
-- `-` is written late. The official client wrote NO `-` line in the pass after a deletion
-  (CONFIRMED: a deleted file and a renamed file's old name; none an hour or eight later), and its
-  `bzlastcheckfordeletedfiles.dat` marker did not change between install and eight hours on, so
-  deletions are found by a separate, infrequent check. The official interval is unknown (OPEN).
-  Glaze tombstones the index row at the scan (restore and `ls` are unaffected) and writes the
-  `-` line when the file has been gone 24 hours (`bzengine::bzdone::DELETION_LOG_GRACE_SECS`, an
-  ASSUMED figure longer than the longest gap seen), in a pass's first log sync. Once per
-  deletion: nothing more is written until the path has a new `+` line. A file that comes back
-  before its line is written never gets one. Only a file with a
-  completed version gets one; a file that vanishes before its first upload leaves no line. When a
-  scan may say a file is gone: a full scan that met no error, or a watcher event for the path,
-  with its source present, its volume mounted, the path not unreadable and not excluded, and a
-  `stat` that says not found. Details: [engine-design.md](../approach/engine-design.md#deleted-files).
+- `-` is written by a once-a-day check (CONFIRMED, capture). Every pass asks the client's
+  `UpdateBzDoneRegardingFilesDeletedFromLocalDisk`, which logs "already ran within the last 24
+  hours, so skip" while the Unix-ms stamp in `bzlastcheckfordeletedfiles.dat` is under a day old.
+  The stamp's first value is the first pass after install. Deletions seen meanwhile (8 hours)
+  got no line; with the stamp forced 25 hours back the next pass wrote seven `-` lines at once,
+  into the **current** day's file, in no particular order, all timestamped at the check, then
+  rewrote the stamp. No request is made for them; they travel with the next `bz_comb`. A path
+  counts as deleted when its fileId has no entry in the volume's current file list. A deleted
+  file whose bytes are still under another path still gets its line. The line is
+  `5 - --- <time> r_h<hguid>_f----------------_d--------_m------_c003_v-------_t---- u-- <fileId>
+  k-_n----- <40 dashes> <16 dashes> <16 dashes> - 0 <path>`: the `!` form of fguid, size **0** and
+  both times dashes. Glaze keeps the stamp in the index (`done_meta deletion_check_ms`), checks on
+  every pass's first log sync, and when 24 hours have passed writes one `-` per tombstoned,
+  uploaded path that has none since its last upload, all with the check's time. The tombstone
+  itself is made at the scan, so restore and `ls` are unaffected. A file that comes back before
+  the check never gets a line. Not copied: the client also skips the check when there is a single
+  `bz_done` file younger than a day or the per-volume file list is missing. `x` lines
+  (expiry, 30 days, a separate 24-hour stamp `bzlastcheckforexpiredfiles.dat`) were not seen.
+  A scan may say a file is gone only as described in
+  [engine-design.md](../approach/engine-design.md#deleted-files): a full scan that met no error,
+  or a watcher event for the path, with its source present, its volume mounted, the path not
+  unreadable and not excluded, and a `stat` that says not found.
 - **Back again (ASSUMED).** A path that reappears gets a new `+` line with its old fileId, even if
   its content and stat are unchanged since the last `+`: the log says `-`, no source shows an
   "undelete" record, and the old version's line is not reused. The next upload writes a new
@@ -338,15 +393,14 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 
 **ASSUMED values** (no source shows them; all are in `bzkit::bzdone` and the TypeScript codec,
 nowhere else):
-- flags and thread: CONFIRMED by the capture (33 lines): `+ k0` is `m--` with thread `u<NN>`
-  (u08, u10, u12, u15, u19 seen: equal on every line of a batch, different between passes; what
-  NN counts is unknown, Glaze writes `u08`); `+ k5` and `!` are `---` / `u--`; `=` is `d--` or
-  `dp-` with `u--`. Not seen: a medium file's flags (Glaze writes `m--`), and `-` lines (Glaze
-  writes `---` / `u--`, ASSUMED). A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
+- flags and thread: CONFIRMED by the capture: `+ k0` in a batch is `m--` and alone by vault is
+  `---`, both with thread `u<NN>` (`u00` to `u19`, equal on every line of one request, different
+  between requests; what NN counts is unknown, Glaze writes `batch % 20`); `+ k5` and `!` are
+  `---` / `u--`; `=` is `d--` or `dp-` with `u--`; `-` is `---` / `u--`. A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
   column, `0123456789abcdef` in the fileId column) also exists; Glaze neither writes nor parses it.
 - timestamp: for small files the official line's time is the batch's upload time (the same as the
-  fguid's `m` time). The scenario run found Glaze writes the pass's start time on every line of a
-  pass; not yet changed.
+  fguid's `m` time); Glaze writes the chunk header's time, which the pass chooses once for all its
+  batches. Not changed.
 - the filler of a column that doesn't apply: dashes to the column's width (83 for the fguid, 40
   for a SHA-1, 16 for a time), as `k-_n-----` and the `-` chunkFileRef suggest
 - timestamp: `YYYYMMDDHHMMSS` in UTC; chunk numbers: lowercase hex, counted from 0

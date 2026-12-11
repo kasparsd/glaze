@@ -47,7 +47,7 @@
 use crate::bzdone;
 use crate::drives::DriveCache;
 use crate::error::{Error, Result};
-use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
+use crate::index::{ChunkRecord, DedupSource, Index, Stat, NATIVE_VERSION_TAG_SIZE};
 use crate::resume::Resumable;
 use bzkit::crypto;
 use bzkit::livewire::{self, Bzmany2Entry, AES_BLOCK};
@@ -105,6 +105,37 @@ pub struct PartFacts {
     pub stat: Stat,
 }
 
+/// A file whose bytes are already on the server, so nothing is uploaded for it: the official
+/// client writes a `=` line and no chunk (CONFIRMED, capture). [`commit_batch`] records it as a
+/// new version of the path that points at the earlier chunk.
+#[derive(Clone, Debug)]
+pub struct Dedup {
+    pub source: usize,
+    pub path: String,
+    pub stat: Stat,
+    pub sha1: [u8; 20],
+    /// The path's own fileId (slot 0).
+    pub path_file_id: u64,
+    pub created_ms: Option<u64>,
+    pub mod_ms: u64,
+    /// The earlier upload with the same size and SHA-1 (the path's own, if it has one).
+    pub target: DedupSource,
+    /// The new version's tag, for a different path (the path's own version is kept as is).
+    pub version_key: Vec<u8>,
+}
+
+impl Dedup {
+    /// The same path's own earlier version: only its modification time changed.
+    #[must_use]
+    pub fn same_path(&self) -> bool {
+        self.target.path == self.path
+    }
+}
+
+/// Finds an earlier upload of the same bytes: `(sha1, size, path)`. Runs on the sealing thread,
+/// so it has its own read-only view of the index.
+pub type DedupLookup = Box<dyn FnMut(&[u8; 20], u64, &str) -> Option<DedupSource> + Send>;
+
 /// One sealed batch, ready to encode (`bz_many_files_2`) and upload.
 #[derive(Clone, Debug)]
 pub struct SealedBatch {
@@ -113,6 +144,16 @@ pub struct SealedBatch {
     pub target: usize,
     /// That target's cvt, the one its records name.
     pub cvt: String,
+    /// Sent as one bare chunk by `upload_to_vault` instead of a `bz_many_files_2` batch: a
+    /// whole medium file, or a part of a large file. A whole file's `+` line then has flags
+    /// `---` instead of `m--`.
+    pub vault: bool,
+    /// The upload request's thread number, written on every whole-file `+` line of the batch.
+    pub thread: String,
+    /// The job's chunk-header timestamp, which `=` lines carry as their time.
+    pub stamp: String,
+    /// Files in this batch that need no upload: see [`Dedup`].
+    pub dedups: Vec<Dedup>,
     /// Completed files of this batch belong in the encrypted catalog. True for a self-hosted
     /// destination, false for Backblaze: the job's destination decides it.
     pub catalog: bool,
@@ -136,6 +177,12 @@ impl SealedBatch {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+    /// Whether the caller has anything to do with this batch: upload it, or only commit it
+    /// (every file in it was deduplicated).
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        !self.entries.is_empty() || !self.dedups.is_empty()
     }
     #[must_use]
     pub fn wire_len(&self) -> usize {
@@ -264,9 +311,16 @@ pub struct UploadJob {
     part_bytes: usize,
     /// The cvt of each upload target; batch `b` goes to target `b % len`. Its record names it.
     cvts: Vec<String>,
+    dedup: Option<DedupLookup>,
 }
 
 impl UploadJob {
+    /// Let sealing find files whose bytes are already uploaded (see [`Dedup`]). Without it every
+    /// file is uploaded.
+    pub fn set_dedup(&mut self, lookup: DedupLookup) {
+        self.dedup = Some(lookup);
+    }
+
     /// Say which upload targets the job's batches go to: batch `b` is sealed for, and must be
     /// uploaded to, target `b % cvts.len()` (see [`SealedBatch::target`]). The official client's
     /// chunks hold their own `bz_done` line, whose fguid carries the target's cvt, so a chunk
@@ -420,6 +474,7 @@ impl UploadJob {
             resuming,
             part_bytes: opts.part_bytes,
             cvts: Vec::new(),
+            dedup: None,
         }))
     }
 
@@ -556,10 +611,46 @@ impl UploadJob {
         let at = livewire::stamp_time(&self.timestamp)
             .ok_or_else(|| Error::Other("upload stamp is not a time".into()))?;
         let batch_fguid = livewire::fguid(&self.hguid, 0, &cvt, at)?;
-        let sha1s: Vec<[u8; 20]> = kept
+        let mut sha1s: Vec<[u8; 20]> = kept
             .par_iter()
             .map(|(_, buf)| Sha1::digest(buf).into())
             .collect();
+        // Whole files whose bytes were uploaded before are not uploaded again (CONFIRMED,
+        // capture: a copy, a rename, an empty file after the first, a changed mtime).
+        let mut dedups = Vec::new();
+        if let Some(mut lookup) = self.dedup.take() {
+            let mut keep = Vec::with_capacity(kept.len());
+            for ((spec, _), sha1) in kept.iter().zip(&sha1s) {
+                let file = &self.files[spec.source];
+                let hit = if spec.large || self.n_chunks[spec.source] != 1 {
+                    None
+                } else {
+                    lookup(sha1, file.stat.size, &file.path)
+                };
+                keep.push(hit.is_none());
+                if let Some(target) = hit {
+                    self.hashers.remove(&spec.source);
+                    dedups.push(Dedup {
+                        source: spec.source,
+                        path: file.path.clone(),
+                        stat: file.stat,
+                        sha1: *sha1,
+                        path_file_id: self.path_ids[spec.source],
+                        created_ms: self.created_ms.get(&spec.source).copied().flatten(),
+                        mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
+                        target,
+                        version_key: self.version_keys[spec.source].clone(),
+                    });
+                }
+            }
+            self.dedup = Some(lookup);
+            let mut flags = keep.iter();
+            kept.retain(|_| *flags.next().unwrap_or(&true));
+            let mut flags = keep.iter();
+            sha1s.retain(|_| *flags.next().unwrap_or(&true));
+        }
+        let vault = self.plan[batch].vault;
+        let thread = bzkit::bzdone::request_thread(batch);
         let mut texts = Vec::with_capacity(kept.len());
         for ((spec, _), sha1) in kept.iter().zip(&sha1s) {
             let file = &self.files[spec.source];
@@ -583,7 +674,7 @@ impl UploadJob {
             let line = if spec.large {
                 bzdone::added_part(&facts, spec.chunk_index, spec.file_id, *sha1, &fguid)
             } else {
-                bzdone::added_whole(&facts, *sha1, &fguid)
+                bzdone::added_whole(&facts, *sha1, &fguid, &thread, vault)
             };
             texts.push(line.encode()?);
         }
@@ -600,6 +691,7 @@ impl UploadJob {
                     hguid,
                     spec.file_id,
                     ts,
+                    &self.files[spec.source].path,
                     line,
                     buf,
                     &keys[spec.source],
@@ -662,6 +754,10 @@ impl UploadJob {
             batch,
             target,
             cvt,
+            vault,
+            thread,
+            stamp: self.timestamp.clone(),
+            dedups,
             catalog: self.catalog,
             entries,
             sources,
@@ -698,12 +794,12 @@ pub fn commit_batch(
     let tx = index.begin()?;
     // The bz_done log (src/bzdone.rs) is written in this transaction, so a crash can't leave a
     // file uploaded without its lines or the lines without the file.
-    let stamp = b
-        .records
-        .first()
-        .map(|r| r.stamp.as_str())
-        .unwrap_or_default();
-    let day = bzdone::day_of(&bzdone::file_fguid(fguid, 0, stamp));
+    let stamp = b.stamp.as_str();
+    // The day of the chunk header's time (the fguid's date, when there is an fguid).
+    let day = stamp.get(..8).map_or_else(
+        || bzdone::day_of(&bzdone::file_fguid(fguid, 0, stamp)),
+        str::to_string,
+    );
     for (i, r) in b.records.iter().enumerate() {
         index.record_chunk(&ChunkRecord {
             batch_fguid: fguid.to_string(),
@@ -740,11 +836,57 @@ pub fn commit_batch(
             )?;
         }
     }
-    // Drives that gained a catalogued version; `unknown` when one's drive can't be told, which
-    // falls back to republishing every drive.
     let mut cache = DriveCache::default();
     let mut dirty = std::collections::BTreeSet::new();
     let mut unknown = false;
+    for d in &b.dedups {
+        if d.same_path() {
+            // Only the modification time changed: the version stays, the file is current again.
+            index.mark_uploaded(&d.path, &d.stat, &d.sha1, &d.target.version_key)?;
+        } else {
+            // Another path's bytes: this path's new version points at the same chunk (the
+            // chunk carries its own key, so nothing is shared but the server's copy).
+            index.record_chunk(&ChunkRecord {
+                path: d.path.clone(),
+                sealed_key: d.version_key.clone(),
+                ..d.target.chunk.clone()
+            })?;
+            index.mark_uploaded(&d.path, &d.stat, &d.sha1, &d.version_key)?;
+        }
+        let facts = bzdone::FileFacts {
+            path: &d.path,
+            file_id: d.path_file_id,
+            size: d.stat.size,
+            create_ms: d.created_ms,
+            mod_ms: d.mod_ms,
+        };
+        let target_fguid = bzdone::file_fguid(
+            &d.target.chunk.batch_fguid,
+            d.target.chunk.file_id,
+            &d.target.chunk.stamp,
+        );
+        index.log_done(
+            &day,
+            &[bzdone::deduplicated(
+                &facts,
+                d.sha1,
+                &target_fguid,
+                stamp,
+                d.same_path(),
+            )],
+        )?;
+        if b.catalog {
+            match crate::catalog::drive_for(&mut cache, std::path::Path::new(&d.path)) {
+                Ok(dr) => {
+                    index.set_file_drive(&d.path, &dr.id)?;
+                    dirty.insert(dr.id);
+                }
+                Err(_) => unknown = true,
+            }
+        }
+    }
+    // Drives that gained a catalogued version; `unknown` when one's drive can't be told, which
+    // falls back to republishing every drive.
     for c in b.completed.iter().filter(|c| !failed.contains(&c.source)) {
         index.mark_uploaded(&c.path, &c.stat, &c.sha1, &c.sealed_key)?;
         let facts = bzdone::FileFacts {
@@ -756,13 +898,28 @@ pub fn commit_batch(
         };
         let file_fguid = bzdone::file_fguid(fguid, c.file_id, stamp);
         if c.large {
-            // All parts are in: release them in order, then the reassembly record.
-            index.release_done_parts(&day, &c.path, &c.sealed_key)?;
+            // All parts are in: release them, then the reassembly record, into the log of the
+            // day the file's first part was logged (CONFIRMED, capture).
+            let file_day = index
+                .release_done_parts(&c.path, &c.sealed_key)?
+                .unwrap_or_else(|| day.clone());
             index.finish_partial(&c.path, &c.sealed_key, now)?;
             let parts = u32::try_from(c.chunks).unwrap_or(u32::MAX);
-            index.log_done(&day, &[bzdone::reassembled(&facts, parts, &file_fguid)])?;
+            index.log_done(
+                &file_day,
+                &[bzdone::reassembled(&facts, parts, &file_fguid)],
+            )?;
         } else {
-            index.log_done(&day, &[bzdone::added_whole(&facts, c.sha1, &file_fguid)])?;
+            index.log_done(
+                &day,
+                &[bzdone::added_whole(
+                    &facts,
+                    c.sha1,
+                    &file_fguid,
+                    &b.thread,
+                    b.vault,
+                )],
+            )?;
         }
         if b.catalog {
             match crate::catalog::drive_for(&mut cache, std::path::Path::new(&c.path)) {

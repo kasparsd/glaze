@@ -6,7 +6,7 @@
 //   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
 //   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
 //   The production encoder also sends native envelopes to this loopback server for offline verification.
-//   A last backup covers every size tier (small batched, medium whole, large in 10 MiB parts) and a
+//   A last backup covers every size tier (small batched, medium whole by vault, large in 10 MiB parts) and a
 //   second version of a file, which reuses its fileId under a new timestamp.
 //   Then `bzclient daemon` against the server: an event-driven pass uploads a new file (watched
 //   through `status --all --json`), `pause` holds the next one back, `resume` uploads it, SIGTERM stops it.
@@ -189,7 +189,7 @@ async function checkNativeUpload(): Promise<void> {
   const id = { ...current, hguid, host_public_key_pem: hostPublicKey, endpoints: { ...current.endpoints, cluster_hosts: true } };
   fs.writeFileSync(path.join(prefix, 'live-identity.json'), JSON.stringify(id), { mode: 0o600 });
   const source = path.join(tmp, 'native-multichunk.bin');
-  // 3 MiB is a medium file: one chunk, one batch (small files are below 2.5 MiB, large above 100 MiB).
+  // 3 MiB is one chunk in one batch (a file joins a batch up to 15,000,000 bytes, and is split above 100 MiB).
   const input = crypto.randomBytes(3 * 1024 * 1024);
   fs.writeFileSync(source, input);
   const upload = bz(['push', source], {}, nativeData);
@@ -586,7 +586,7 @@ async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
   const out2 = path.join(tmp, 'fresh2-note.txt');
   r = bz(['restore', path.join(tree, 'note.txt'), '--to', out2], {}, fresh2);
   check(r.ok && sameBytes(out2, path.join(tree, 'note.txt')), 'recovery with a stale segment around still restores', r.out);
-  r = bz(['recovery', 'setup']);
+  r = bz(['--backup', 'default', 'recovery', 'setup']);
   check(r.ok, 'recovery setup republishes the catalog in full', r.out);
   const list = await fetch(`${URL_}/glaze/v1/blobs`, { headers: { authorization: wt } });
   const names = ((await list.json()) as { blobs: Array<{ name: string }> }).blobs.map((b) => b.name);
@@ -641,7 +641,9 @@ async function checkSizes(): Promise<void> {
   const medium = path.join(dir, 'medium.bin');
   const large = path.join(dir, 'large.bin');
   fs.writeFileSync(small, 'a small file, batched\n');
-  fs.writeFileSync(medium, crypto.randomBytes(3 * 1024 * 1024)); // 2.5 MiB up to 100 MiB: whole
+  // Above 15,000,000 bytes and up to 100 MiB: whole, alone, by upload_to_vault (a file up to
+  // 15,000,000 bytes would be batched with the small file instead).
+  fs.writeFileSync(medium, crypto.randomBytes(16 * 1024 * 1024));
   // Just over 100 MiB, so it is large: eleven parts of 10 MiB (the last is 1 MiB + 1 byte).
   // A repeating block keeps it quick to compress.
   fs.writeFileSync(large, Buffer.alloc(100 * 1024 * 1024 + 1).fill(crypto.randomBytes(4096)));
@@ -674,7 +676,7 @@ async function checkSizes(): Promise<void> {
 
   // A second version of the medium file reuses its fileId under a new timestamp.
   const v1 = fs.readFileSync(medium);
-  fs.writeFileSync(medium, crypto.randomBytes(3 * 1024 * 1024));
+  fs.writeFileSync(medium, crypto.randomBytes(16 * 1024 * 1024));
   r = bz(['--prefix', 'sizes', 'backup', dir]);
   check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'sizes: only the changed file uploads again', r.out);
   rows = chunkRows(hguid);
@@ -699,6 +701,23 @@ async function checkSizes(): Promise<void> {
     r = bz(['--prefix', 'sizes', 'restore', '--version', String(entry.versions[entry.versions.length - 1]!.uploaded_at), medium, '--to', outOld]);
     check(r.ok && fs.readFileSync(outOld).equals(v1), 'sizes: the old version still restores, from the same fileId', r.out);
   }
+
+  // A copy at a new path uploads nothing: one `=` line (flags d--, its own fileId, the original's
+  // fguid), and it restores byte-exact from the original's chunk.
+  const copy = path.join(dir, 'small-copy.txt');
+  fs.copyFileSync(small, copy);
+  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  check(r.ok && !/[1-9]\d* refused/.test(r.out), 'sizes: the copy is backed up without a refusal', r.out);
+  check(chunkRows(hguid).length === 14, 'sizes: the copy uploads no chunk');
+  done = doneLines();
+  const original = done.find((c) => c[1] === '+' && c[13]!.endsWith('/small.txt'))!;
+  const eq = done.filter((c) => c[1] === '=');
+  check(eq.length === 1 && eq[0]![2] === 'd--' && eq[0]![5] === 'u--' && eq[0]![13]!.endsWith('/small-copy.txt')
+    && eq[0]![4] === original[4] && eq[0]![6] !== original[6] && eq[0]![8] === original[8],
+  'sizes: bz_done holds one = line against the original’s fguid with the copy’s own fileId', JSON.stringify(eq));
+  const outCopy = path.join(tmp, 'sizes-restored-copy');
+  r = bz(['--prefix', 'sizes', 'restore', copy, '--to', outCopy]);
+  check(r.ok && sameBytes(outCopy, copy), 'sizes: the deduplicated copy restores byte-exact', r.out);
 }
 
 try {
@@ -825,7 +844,7 @@ try {
   const again = path.join(tmp, 'restored-after-restart.bin');
   r = bz(['restore', path.join(tree, 'big.bin'), '--to', again]);
   check(r.ok && sameBytes(again, path.join(tree, 'big.bin')), 'after a server restart, restore still works', r.out);
-  r = bz(['status']);
+  r = bz(['--backup', 'default', 'status']);
   check(r.ok && r.out.includes('recovery: ready'), 'status: recovery ready', r.out);
 
   // The server holds the escrowed registration key, never the data key: the escrowed key must

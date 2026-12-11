@@ -40,10 +40,10 @@ pub fn log_dir(profile_root: &Path) -> PathBuf {
         .join("bzdatacenter")
 }
 
-/// How long a deletion waits before its `-` line is written. OPEN: the official interval is
-/// unknown (see [`Index::log_due_deletions`]); 24 hours is Glaze's choice, longer than the
-/// 8 hours the capture shows without a line.
-pub const DELETION_LOG_GRACE_SECS: i64 = 24 * 3600;
+/// The official client looks for deleted files at most once in 24 hours (CONFIRMED, capture:
+/// its log says "already ran within the last 24 hours, so skip"). See
+/// [`Index::log_due_deletions`].
+pub const DELETION_CHECK_SECS: i64 = 24 * 3600;
 
 /// The sidecar that remembers what was published, outside the index.
 const PUBLISHED_FILE: &str = "bz_published.json";
@@ -87,12 +87,26 @@ fn base(f: &FileFacts<'_>, action: Action, fguid: &str) -> Line {
     }
 }
 
-/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1.
+/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1. `thread` is the upload
+/// request's number ([`bzdone::request_thread`]), the same on every line of one request. A file
+/// inside an `upload_batch_of_files` has flags `m--`; one sent alone by `upload_to_vault` has
+/// `---` (CONFIRMED, capture).
 #[must_use]
-pub fn added_whole(f: &FileFacts<'_>, sha1: [u8; 20], fguid: &str) -> Line {
+pub fn added_whole(
+    f: &FileFacts<'_>,
+    sha1: [u8; 20],
+    fguid: &str,
+    thread: &str,
+    vault: bool,
+) -> Line {
     Line {
-        flags: bzdone::FLAGS_WHOLE.into(),
-        thread: bzdone::THREAD_BATCH.into(),
+        flags: if vault {
+            bzdone::FLAGS_DEFAULT
+        } else {
+            bzdone::FLAGS_WHOLE
+        }
+        .into(),
+        thread: thread.into(),
         chunk: ChunkInfo::Whole,
         sha1: Some(sha1),
         ..base(f, Action::Added, fguid)
@@ -140,14 +154,17 @@ pub fn reassembled(f: &FileFacts<'_>, parts: u32, fguid: &str) -> Line {
 }
 
 /// `=` for a file whose bytes were already uploaded, so nothing was sent (CONFIRMED, capture).
-/// `target_fguid` locates the earlier upload; the fileId is the path's own. `same_path` is a
-/// re-created file at the same path (flags `dp-`, the same fileId as the earlier version), as
-/// opposed to another path with the same content (flags `d--`, a rename or an empty file).
+/// `target_fguid` locates the earlier upload; the line's time is `timestamp` (the pass's), the
+/// fileId the path's own, the SHA-1 and size those of the file now, the modification time the
+/// file's. `same_path` is the path's own earlier version (flags `dp-`, the same fileId: only the
+/// modification time changed), as opposed to another path with the same content (flags `d--`: a
+/// copy, a rename, a later empty file). Thread `u--`, chunkFileRef `-`.
 #[must_use]
 pub fn deduplicated(
     f: &FileFacts<'_>,
     sha1: [u8; 20],
     target_fguid: &str,
+    timestamp: &str,
     same_path: bool,
 ) -> Line {
     Line {
@@ -157,30 +174,33 @@ pub fn deduplicated(
             bzdone::FLAGS_DEDUP
         }
         .into(),
+        timestamp: timestamp.into(),
+        thread: bzdone::THREAD_NONE.into(),
         chunk: ChunkInfo::Whole,
         sha1: Some(sha1),
         ..base(f, Action::Deduplicated, target_fguid)
     }
 }
 
-/// `-` for a file deleted locally. ASSUMED: no fguid (an upload did not write it), `u--`, no
-/// SHA-1, `k-_n-----`, and the last uploaded size and modification time.
+/// `-` for a file deleted locally (CONFIRMED, capture): flags `---`, thread `u--`, the fguid of
+/// a `!` record (`r_h<hguid>_f----...`, from `reference_fguid`'s hguid and cluster), the path's
+/// fileId, `k-_n-----`, dashes for the SHA-1 and both times, chunkFileRef `-`, size `0`.
 #[must_use]
-pub fn deleted(f: &FileFacts<'_>, timestamp: &str) -> Line {
+pub fn deleted(path: &str, file_id: u64, timestamp: &str, hguid: &str, cluster: &str) -> Line {
     Line {
         action: Action::Deleted,
         flags: bzdone::FLAGS_DEFAULT.into(),
         timestamp: timestamp.into(),
-        fguid: bzdone::FGUID_NONE.into(),
+        fguid: bzdone::reassembly_fguid(hguid, cluster),
         thread: bzdone::THREAD_NONE.into(),
-        file_id: f.file_id,
+        file_id,
         chunk: ChunkInfo::None,
         sha1: None,
         create_ms: None,
-        mod_ms: Some(f.mod_ms),
+        mod_ms: None,
         chunk_file_id: None,
-        size: f.size,
-        path: f.path.into(),
+        size: 0,
+        path: path.into(),
     }
 }
 
@@ -623,7 +643,7 @@ impl Index {
             match line.encode() {
                 Ok(text) => {
                     self.append_done_line(day, &text)?;
-                    if line.action == Action::Added {
+                    if matches!(line.action, Action::Added | Action::Deduplicated) {
                         self.conn
                             .execute("DELETE FROM done_deleted WHERE path = ?1", [&line.path])?;
                     }
@@ -667,27 +687,38 @@ impl Index {
         Ok(())
     }
 
-    /// Move a file's held part lines into the log, in part order. Returns how many.
+    /// Move a file's held part lines into the log, in the order the parts finished (CONFIRMED,
+    /// capture: finish order, not part order). They go into the day of the first part's line,
+    /// the log that was current when the file was prepared (CONFIRMED: a file started at 23:44
+    /// has its parts and its `!` in the earlier day's log, though it finished after midnight).
+    /// Returns that day, or `None` when nothing was held.
     ///
     /// # Errors
     /// On a database error.
-    pub fn release_done_parts(&self, day: &str, path: &str, version_key: &[u8]) -> Result<usize> {
+    pub fn release_done_parts(&self, path: &str, version_key: &[u8]) -> Result<Option<String>> {
         let lines: Vec<String> = self
             .conn
             .prepare_cached(
                 "SELECT line FROM done_parts WHERE path = ?1 AND version_key = ?2
-                 ORDER BY chunk_index",
+                 ORDER BY rowid",
             )?
             .query_map(rusqlite::params![path, version_key], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for line in &lines {
-            self.append_done_line(day, line)?;
+        let day = lines
+            .first()
+            .and_then(|l| l.split('\t').nth(3))
+            .and_then(|t| t.get(..8))
+            .map(str::to_string);
+        if let Some(day) = &day {
+            for line in &lines {
+                self.append_done_line(day, line)?;
+            }
         }
         self.conn.execute(
             "DELETE FROM done_parts WHERE path = ?1 AND version_key = ?2",
             rusqlite::params![path, version_key],
         )?;
-        Ok(lines.len())
+        Ok(day)
     }
 
     /// Drop held part lines: of one path, or all of them. An upload plan does not call this: it
@@ -706,30 +737,92 @@ impl Index {
         Ok(())
     }
 
-    /// Write the `-` lines of files that have been gone for at least `grace_secs`, once per
-    /// deletion. Returns how many were written.
-    ///
-    /// The official client wrote no `-` line in the pass after a deletion (CONFIRMED, capture:
-    /// a deleted file and a renamed file's old name, still unlogged hours later), and its
-    /// "last check for deleted files" marker did not move between install and 8 hours on.
-    /// So deletions are logged late, not at the scan that sees them. The interval is OPEN:
-    /// [`DELETION_LOG_GRACE_SECS`] is Glaze's own choice. The index keeps the tombstone from
-    /// the moment of the scan, so a deleted file stays listed and restorable meanwhile; a file
-    /// that comes back before its line is written never gets one.
+    /// Log a new modification time on a file whose bytes did not change: a `=` line with flags
+    /// `dp-` (CONFIRMED, capture), the path's own fileId and the fguid of its latest upload,
+    /// the new time, the SHA-1 and size unchanged. Nothing is uploaded. Returns whether a line
+    /// was written: not for a version in the older Glaze payload, a large file (no whole-file
+    /// hash line to point at) or a path with no recorded upload.
     ///
     /// # Errors
     /// On a database error.
-    pub fn log_due_deletions(&self, now: i64, grace_secs: i64) -> Result<usize> {
+    pub fn log_touched(
+        &self,
+        path: &str,
+        stat: &crate::index::Stat,
+        timestamp: &str,
+    ) -> Result<bool> {
+        let chunks = self.latest_version(path)?;
+        let (Some(chunk), Some(row)) = (chunks.first(), self.get(path)?) else {
+            return Ok(false);
+        };
+        let file_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT file_id FROM file_ids WHERE path = ?1 AND part = 0",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (Some(file_id), Some(sha1)) = (file_id, row.sha1.as_deref()) else {
+            return Ok(false);
+        };
+        let Ok(sha1) = <[u8; 20]>::try_from(sha1) else {
+            return Ok(false);
+        };
+        if chunks.len() != 1
+            || chunk.sealed_key.len() != crate::index::NATIVE_VERSION_TAG_SIZE
+            || chunk.batch_fguid.is_empty()
+        {
+            return Ok(false);
+        }
+        let facts = FileFacts {
+            path,
+            #[allow(clippy::cast_sign_loss)]
+            file_id: file_id as u64,
+            size: stat.size,
+            create_ms: None,
+            #[allow(clippy::cast_sign_loss)]
+            mod_ms: (stat.mtime_ns / 1_000_000).max(0) as u64,
+        };
+        let target = file_fguid(&chunk.batch_fguid, chunk.file_id, &chunk.stamp);
+        let line = deduplicated(&facts, sha1, &target, timestamp, true);
+        self.log_done(&timestamp[..8], std::slice::from_ref(&line))?;
+        Ok(true)
+    }
+
+    /// The official client's "check for deleted files": at most once per 24 hours
+    /// ([`DELETION_CHECK_SECS`]), write a `-` line for every file that is gone, all at the time of
+    /// the check. Returns how many lines were written (0 when the check is not due).
+    ///
+    /// CONFIRMED (10.0.4.1081 capture): every pass asks, and skips while the stamp
+    /// (`bzlastcheckfordeletedfiles.dat`, Unix ms) is under a day old; the stamp's first value is
+    /// the first pass. Deletions seen in between (8 hours, no line); forcing the stamp 25 hours
+    /// back made the next pass write seven `-` lines at once, into the current day's file, in no
+    /// particular order, and rewrite the stamp. A deleted file whose bytes are still under
+    /// another path still gets its line. Other skip conditions the client has (one young log
+    /// file, no volume list) are not copied.
+    ///
+    /// The index keeps the tombstone from the scan that saw the file gone, so it stays listed and
+    /// restorable before and after its line; a file that comes back before the check never
+    /// gets one.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn log_due_deletions(&self, now: i64) -> Result<usize> {
+        let last: Option<i64> = self
+            .done_meta("deletion_check_ms")?
+            .and_then(|v| v.parse().ok());
+        let now_ms = now.saturating_mul(1000);
+        if last.is_some_and(|l| now_ms.saturating_sub(l) < DELETION_CHECK_SECS * 1000) {
+            return Ok(0);
+        }
         let due: Vec<String> = self
             .conn
             .prepare_cached(
-                "SELECT path FROM files WHERE deleted_at IS NOT NULL AND deleted_at <= ?1 ORDER BY deleted_at, path",
+                "SELECT path FROM files WHERE deleted_at IS NOT NULL ORDER BY deleted_at, path",
             )?
-            .query_map([now - grace_secs], |r| r.get(0))?
+            .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        if due.is_empty() {
-            return Ok(0);
-        }
         let stamp = chrono::DateTime::from_timestamp(now, 0)
             .unwrap_or_default()
             .format("%Y%m%d%H%M%S")
@@ -739,15 +832,49 @@ impl Index {
         for path in &due {
             written += usize::from(self.log_deleted(path, &stamp)?);
         }
+        self.set_done_meta("deletion_check_ms", Some(&now_ms.to_string()))?;
         tx.commit()?;
         Ok(written)
     }
 
+    /// Make the next [`Index::log_due_deletions`] run its check: forget when the last one ran.
+    /// What the capture did by rewriting the stamp file 25 hours back.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn force_deletion_check(&self) -> Result<()> {
+        self.set_done_meta("deletion_check_ms", None)
+    }
+
+    /// The hguid and cluster (`c<NNN>`) the log's own lines carry, for the fguid of a `-` line:
+    /// read from the latest `+` or `=` line. `None` while the log has none.
+    fn log_identity(&self) -> Result<Option<(String, String)>> {
+        let line: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT line FROM done_log WHERE line LIKE '5' || char(9) || '+' || char(9) || '%'
+                   OR line LIKE '5' || char(9) || '=' || char(9) || '%'
+                 ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(line) = line else { return Ok(None) };
+        let fguid = line.split('\t').nth(4).unwrap_or_default();
+        Ok(match (fguid.get(3..27), fguid.split("_c").nth(1)) {
+            (Some(h), Some(rest)) if fguid.starts_with("4_h") => Some((
+                h.to_string(),
+                rest.split('_').next().unwrap_or_default().to_string(),
+            )),
+            _ => None,
+        })
+    }
+
     /// Log that `path` was deleted locally (a `-` line), once per upload. Returns whether a line
     /// was written: nothing is written for a path that was never uploaded, or already logged as
-    /// deleted since its last upload.
+    /// deleted since its last upload, or while the log has no line to take the hguid from.
     ///
-    /// [`Index::log_due_deletions`] calls it for tombstoned files, after the grace period.
+    /// [`Index::log_due_deletions`] calls it for tombstoned files.
     ///
     /// # Errors
     /// On a database error.
@@ -760,16 +887,11 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
-        let version: Option<(i64, Vec<u8>)> = self
+        let uploaded: bool = self
             .conn
-            .query_row(
-                "SELECT v.size, v.version_key FROM file_versions v JOIN files f ON f.path = v.path
-                 WHERE v.path = ?1 ORDER BY v.uploaded_at DESC LIMIT 1",
-                [path],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (Some(file_id), Some((size, _))) = (file_id, version) else {
+            .prepare_cached("SELECT 1 FROM file_versions WHERE path = ?1")?
+            .exists([path])?;
+        let (Some(file_id), true) = (file_id, uploaded) else {
             return Ok(false);
         };
         let already: bool = self
@@ -779,18 +901,11 @@ impl Index {
         if already {
             return Ok(false);
         }
-        let row = self.get(path)?;
-        let facts = FileFacts {
-            path,
-            #[allow(clippy::cast_sign_loss)]
-            file_id: file_id as u64,
-            #[allow(clippy::cast_sign_loss)]
-            size: size as u64,
-            create_ms: None,
-            #[allow(clippy::cast_sign_loss)]
-            mod_ms: row.map_or(0, |r| (r.stat.mtime_ns / 1_000_000).max(0) as u64),
+        let Some((hguid, cluster)) = self.log_identity()? else {
+            return Ok(false);
         };
-        let line = deleted(&facts, timestamp);
+        #[allow(clippy::cast_sign_loss)]
+        let line = deleted(path, file_id as u64, timestamp, &hguid, &cluster);
         let day = timestamp[..8].to_string();
         self.log_done(&day, std::slice::from_ref(&line))?;
         self.conn.execute(

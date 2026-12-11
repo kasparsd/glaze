@@ -759,12 +759,18 @@ fn lines_written_by_glaze_match_every_assumed_value() {
     let stamp = "20261207225836";
     let fg = |id| writer::file_fguid(&batch, id, stamp);
     let mut lines = vec![
-        writer::added_whole(&f("/a", 1), [0xab; 20], &fg(1)),
+        writer::added_whole(&f("/a", 1), [0xab; 20], &fg(1), "u08", false),
         writer::added_part(&f("/big", 2), 0, 0x100, [0xab; 20], &fg(0x100)),
         writer::added_part(&f("/big", 2), 1, 0x101, [0xab; 20], &fg(0x101)),
         writer::reassembled(&f("/big", 2), 2, &fg(2)),
     ];
-    lines.push(writer::deleted(&f("/a", 1), "20261208000000"));
+    lines.push(writer::deleted(
+        "/a",
+        1,
+        "20261208000000",
+        "0123456789abcdef01234567",
+        "003",
+    ));
     let r = report(&lines);
     for v in &r.census.verdicts {
         assert!(

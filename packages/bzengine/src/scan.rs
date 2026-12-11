@@ -74,6 +74,9 @@ struct Candidate {
     stat: Stat,
     /// SHA-1 of the last uploaded version, if any: such files are hashed to detect touches.
     uploaded_sha1: Option<Vec<u8>>,
+    /// Whether the modification time differs from the uploaded version's (an attribute-only
+    /// change does not: the official client writes nothing for it, CONFIRMED).
+    mtime_changed: bool,
 }
 
 /// What one walk collects.
@@ -266,6 +269,7 @@ fn examine(index: &Index, path: &Path, report: &mut ScanReport, walk: &mut Walk)
             key: key.to_string(),
             stat,
             uploaded_sha1: None,
+            mtime_changed: false,
         }),
         Some(r) if r.state == FileState::Uploaded && r.stat == stat => report.clean += 1,
         Some(r) if r.stat == stat => report.still_pending += 1,
@@ -278,12 +282,14 @@ fn examine(index: &Index, path: &Path, report: &mut ScanReport, walk: &mut Walk)
             } else {
                 None
             },
+            mtime_changed: r.stat.mtime_ns != stat.mtime_ns,
         }),
         None => out.push(Candidate {
             path: path.to_path_buf(),
             key: key.to_string(),
             stat,
             uploaded_sha1: None,
+            mtime_changed: false,
         }),
     }
     Ok(())
@@ -335,6 +341,15 @@ fn settle(
         }
         if unchanged {
             index.refresh_stat(&c.key, &c.stat)?;
+            if c.mtime_changed {
+                // The official client logs a new modification time as a `=` line (`dp-`)
+                // against the path's own earlier upload, and sends nothing (CONFIRMED).
+                let stamp = chrono::DateTime::from_timestamp(now, 0)
+                    .unwrap_or_default()
+                    .format("%Y%m%d%H%M%S")
+                    .to_string();
+                index.log_touched(&c.key, &c.stat, &stamp)?;
+            }
             report.touched += 1;
         } else {
             index.mark_pending(&c.key, &c.stat)?;

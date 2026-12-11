@@ -43,8 +43,9 @@ bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
 defaults to cores − 1. Upload verbs take `--dry-run` and `--max-failures`. Chunk and batch sizing
-is the official client's (small files batched, medium files whole, large files in 10 MiB
-parts); it is not a setting.
+is the official client's (files up to 15,000,000 bytes batched, bigger files whole and alone up to
+100 MiB, larger files in 10 MiB parts; a file with the same bytes as an earlier upload is not
+sent again); it is not a setting.
 
 ## Prefixes (multiple backups, one destination)
 
@@ -78,9 +79,18 @@ exit status reports it. `watch --all` runs every loop under the one `--threads`
 pool and lets one upload pass run at a time, so many prefixes cost no more CPU
 than one.
 
-`--prefix` defaults to `default`, so single-backup use needs no prefix flags at
-all. A prefix is a plain directory; to delete one, remove
-`--data/prefixes/<name>/` (its `keys/` unlocks restores, so that's permanent).
+With one backup you need no prefix flags at all: a command uses the only one there
+is, whatever its name (`default` until you choose another). With several and none named, `status`
+(and `status --check`) covers all of them, `restore` picks the one that holds the path, and the
+other commands stop and list the names. `signin` and `recover` always mean `default` unless
+told otherwise.
+
+`bzclient --backup <name> remove` stops backing one up: it waits for the batch in
+flight and moves the directory to `--data/removed/`. The name must be typed: `BZCLIENT_PREFIX`
+is not enough. Files already uploaded stay on the
+destination. The moved directory still holds the private keys and tokens; delete it yourself
+once you're sure you won't need them.
+`signin --label "Home NAS"` gives a backup a display name; `--backup` stays its id.
 An older flat `--data` layout is migrated into `prefixes/default/` on first run.
 
 A prefix is what Backblaze calls a *computer*; the volumes it covers are its *drives*. Prefer

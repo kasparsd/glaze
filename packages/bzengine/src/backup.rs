@@ -217,10 +217,7 @@ pub async fn upload_pass(
     let sync_log = |full: bool, report: &mut PassReport| {
         if let Some(dir) = done_log {
             if full {
-                if let Err(e) = ix.log_due_deletions(
-                    chrono::Utc::now().timestamp(),
-                    crate::bzdone::DELETION_LOG_GRACE_SECS,
-                ) {
+                if let Err(e) = ix.log_due_deletions(chrono::Utc::now().timestamp()) {
                     report.done_log_error = Some(e.to_string());
                 }
             }
@@ -259,6 +256,15 @@ pub async fn upload_pass(
         // Each chunk holds its own bz_done line, which names its target's cvt: seal for the
         // targets this pass will upload to.
         job.set_targets(targets.iter().map(|t| t.cvt.clone()).collect());
+        // Files whose bytes are already uploaded get a `=` line instead of an upload. The seal
+        // thread reads the index through its own read-only handle.
+        if let Some(db) = ix.db_path() {
+            if let Ok(view) = crate::index::Index::open_read_only(&db) {
+                job.set_dedup(Box::new(move |sha1, size, path| {
+                    view.find_dedup(sha1, size, path).ok().flatten()
+                }));
+            }
+        }
 
         // Producer: seal batches on a worker thread, ahead of the uploader by a bounded queue.
         let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
@@ -278,7 +284,14 @@ pub async fn upload_pass(
                         count: sealed.changed.len(),
                     });
                 }
+                if !sealed.has_work() {
+                    continue;
+                }
                 if sealed.is_empty() {
+                    // Every file in the batch was deduplicated: nothing to upload, only to record.
+                    let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
+                    upload::commit_batch(ix, &sealed, "", "", &failed_now)?;
+                    sync_log(false, &mut report);
                     continue;
                 }
                 let when = chrono::Utc::now();

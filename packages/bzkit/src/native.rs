@@ -169,12 +169,42 @@ pub fn split_record(inner: &[u8]) -> Option<(&str, &[u8])> {
     })
 }
 
+/// Whether the official client compresses a chunk (type digit `1`) or stores it (`0`).
+///
+/// CONFIRMED (10.0.4.1081 capture, files of 0 to 200,000 bytes, text and random, `.txt` and
+/// `.bin`): a `.txt` file is always compressed, even random bytes of 200,000 (where zlib makes
+/// it larger). Otherwise a file of 1 to 8 bytes is stored whatever it holds; random data of 12
+/// to 800 bytes is compressed (the record in front of it compresses) and of 1000 bytes or more
+/// is stored (1000, 1024, 2000 ... 5 MiB, every part of a 120 MiB file); text-like data is
+/// compressed at every size tried (16 bytes to 15,600). An empty file was stored.
+///
+/// ASSUMED where the capture is silent: only `.txt` counts as a text extension (no other was
+/// probed); 9 to 11 bytes compress; random data from 800 up to 900 bytes compresses and from 900
+/// up is stored (the true edge lies between 800 and 1000); and "text-like" means zlib shrinks a
+/// sample of the first 64 KiB to under 90%.
+#[must_use]
+pub fn compresses(path: &str, data: &[u8]) -> bool {
+    const PROBE: usize = 64 * 1024;
+    if path
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("txt"))
+    {
+        return true;
+    }
+    if data.len() <= 8 {
+        return false;
+    }
+    if data.len() < 900 {
+        return true;
+    }
+    let sample = &data[..data.len().min(PROBE)];
+    compress(sample, Compression::default()).is_ok_and(|z| z.len() * 10 < sample.len() * 9)
+}
+
 /// Build a chunk the way the official client does: the record (see [`encode_record`]) then the
-/// file bytes, as zlib (type digit `1`) or stored (`0`). CONFIRMED: both forms, and `0` on
-/// incompressible data (a random 1 MiB file, every part of a random 120 MiB file). ASSUMED rule,
-/// the simplest that fits all 28 captured chunks: zlib when it makes the plaintext smaller and
-/// there are file bytes, otherwise stored. The captured empty file (record only) was stored
-/// though zlib would have shrunk it, hence the "file bytes" condition.
+/// file bytes, as zlib (type digit `1`) or stored (`0`), as [`compresses`] decides for `path`.
 ///
 /// # Errors
 /// If the key is not RSA-2048 or the header fields are invalid.
@@ -183,6 +213,7 @@ pub fn build_official_chunk(
     hguid: &str,
     file_id: u64,
     timestamp: &str,
+    path: &str,
     line: &str,
     data: &[u8],
     key: &[u8; AES_BLOCK],
@@ -195,11 +226,14 @@ pub fn build_official_chunk(
     }
     let mut inner = encode_record(line);
     inner.extend_from_slice(data);
-    if !data.is_empty() {
-        let z = compress(&inner, Compression::default())?;
-        if z.len() < inner.len() {
-            return seal_payload(1, hguid, file_id, timestamp, &z, key, public_key);
+    if compresses(path, data) {
+        let limit = zlib_len_bound(inner.len())
+            .ok_or_else(|| BzError::Format("native zlib size overflow".into()))?;
+        let mut z = compress(&inner, Compression::default())?;
+        if z.len() > limit {
+            z = compress(&inner, Compression::none())?;
         }
+        return seal_payload(1, hguid, file_id, timestamp, &z, key, public_key);
     }
     seal_payload(0, hguid, file_id, timestamp, &inner, key, public_key)
 }
@@ -396,17 +430,21 @@ mod tests {
         let key = crypto::random_aes128_key();
         // 1 MiB, as captured: zlib's per-block overhead then outweighs what the record saves.
         let random = crypto::random_bytes(1 << 20);
-        let cases: [(&[u8], u8); 3] = [
-            (b"hello hello hello hello hello hello", 1),
-            (&random, 0),
-            (b"", 0),
+        let cases: [(&str, &[u8], u8); 6] = [
+            ("a.bin", b"hello hello hello hello hello hello", 1),
+            ("a.bin", &random, 0),
+            ("a.bin", b"", 0),
+            ("a.bin", b"1234567", 0),
+            ("a.bin", b"123456789012", 1),
+            ("C:\\x\\a.TXT", &random, 1),
         ];
-        for (data, digit) in cases {
+        for (path, data, digit) in cases {
             let line = line_for(data, 7);
             let e = build_official_chunk(
                 hguid,
                 7,
                 "20261210234431",
+                path,
                 &line,
                 data,
                 &key,

@@ -39,6 +39,7 @@ fn opts() -> UploadOptions {
         small_max: 100,
         batch_max_files: 3,
         batch_max_bytes: 150,
+        batch_flush_bytes: 150,
         large_min: 3000,
         part_bytes: PART,
     }

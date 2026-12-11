@@ -27,7 +27,7 @@ switched or removed, and each is marked transitional. They stay in the table wit
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
 | 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
-| 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed.** Both destinations plan as the client does (`pack::plan_official`): files under 2.5 MiB whole and batched (up to 999 files or 2.5 MiB), medium files whole and one per POST, files over 100 MiB in 10 MiB parts, one part per POST. Cutoffs are named constants in `bzkit/src/pack.rs` | REPORTED, version-specific ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
+| 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed (capture 2026-12-11).** Both destinations plan as the client does (`pack::plan_official_records`): files up to 15,000,000 B batch (sent at 10 MiB plaintext or 999 files; a file that would pass 15,000,000 B sends the batch and goes alone), larger files whole and alone by `upload_to_vault` up to 100 MiB, files over 100 MiB in 10 MiB parts. Constants are in `bzkit/src/pack.rs` | CONFIRMED by the capture except the large cutoff (between 99 and 120 MiB) ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
 | 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`). Read by View/Restore, version pruning, USB restore and the mobile apps | **Half closed.** The log is written locally, append-only, for both destinations ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)). It is not uploaded: `bz_comb`'s byte layout is unverified, so `upload_bz_comb` stops at an "unverified format" error. Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery, and stays until the official one can be uploaded and read back (step 4); nothing on Backblaze | v5 line layout from public parsers; `bz_comb` container start captured, inner layout unverified |
 | 5 | Server endpoints | the datacenter API only | **Reviewed, not closed (step 4).** Self-hosted still adds `/glaze/v1/get_chunk`, `blobs`, `hosts` and `max-file-id`. None has an official replacement documented well enough to implement, so each stays, marked transitional in code, with the capture that unblocks it ([table below](#glaze-only-endpoints-and-behaviours-step-4-review)) | request of `list_b1_computers` CONFIRMED, its non-empty response and the whole vault download (`download_b1_files_from_vault`) and `inherit_backup_state_*` are not captured |
@@ -52,11 +52,14 @@ Nothing here was sent to production by the change that follows from it.
 | hguid | timestamp and node id layout | same |
 | `get_b1_upload_urls` | no `Authorization`; JSON body with the official layout, labelled form-urlencoded | same body and label (it already sent no `Authorization`; the old body was compact JSON labelled `application/json`) |
 | large-file parts | `upload_to_vault`, multipart `bz_auth_token`, `fguid`, `bz_sha1`, `bzdata`; one bare chunk; fguid has the part's id and the header's time | same (`LiveClient::upload_to_vault`); the part's fguid time is its header timestamp |
-| `bz_done` `+` whole file | flags `m--`, thread `u<NN>` | `m--`, `u08` (the NN is unexplained) |
+| `bz_done` `+` whole file | `m--` in a batch, `---` alone by vault; thread `u<NN>` per request | same; the NN is `batch % 20` (ASSUMED, the meaning is unexplained) |
 | `bz_done` `+` part | flags `---`, `u--`, size = part size | same; the size was the whole file's |
-| `-` lines | none in the pass after a deletion | written 24 h after the scan found the file gone (index tombstone and restore unchanged) |
+| `-` lines | one daily check (stamp, 24 h); then `-` for every gone file, `r_h` fguid, size 0, dashes for times | same: the stamp is in the index, the lines are written at the check (index tombstone and restore unchanged) |
 | inner record | `<len>_<own bz_done + line>`, NUL, file bytes | same, built after the fguid and time are chosen; legacy raw chunks still restore |
-| type digit | `1` zlib, `0` stored; rule not found | `0` or `1` by size (ASSUMED rule, spec §3); the emulator accepts both at any position |
+| type digit | `1` zlib, `0` stored: `.txt` always `1`; else 0 to 8 bytes `0`, random under about 900 `1`, random from about 1000 `0`, text `1` | the same rule (`native::compresses`), edges ASSUMED (spec §3); the emulator accepts both |
+| sizing | files up to 15,000,000 B batch (flush at 10 MiB or 999 files); above that, alone by `upload_to_vault` whole up to 99 MiB; 10 MiB parts above (cutoff 99 to 120 MiB) | the same (`pack::plan_official_records`); the cutoff stays 100 MiB (ASSUMED). The 25 MiB file production refused is now one `upload_to_vault` |
+| `=` lines | copy `d--`, mtime-only `dp-`, later empty files `d--`; nothing uploaded | built: index lookup by SHA-1 and size at seal time, the scan writes `dp-` for a touched file; restore of a deduplicated path works (e2e and engine test) |
+| large-file lines | staged, merged in finish order into the log of the day the file was prepared, `!` `k1_n<count>` | the same (`done_parts`, released into the first part's day) |
 
 The local server (`apps/emulator`) accepts and checks the official `sync_host_info` (the `bzpostp`
 key must be the public half of the host's registered key), `get_b1_upload_urls` and
@@ -64,31 +67,46 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
 
 **Still open, in the order that matters:**
 
-1. **Medium files, 2.5 to 100 MiB.** Production refused a 25 MiB file Glaze sent whole in one
-   `upload_batch_of_files` (HTTP 400, `content_length_greater_than_maximum`, length 26219065). The
-   official rule is NOT known and is not guessed; a capture of 5, 25, 60 and 99 MiB files is
-   under way. Until then such files are marked rejected in the index and retried every pass.
-2. **Type digit.** Both forms are CONFIRMED; Glaze's size rule is ASSUMED (spec §3). Capture small
-   random files of 1, 100 and 1000 bytes and a 1 MiB text file to separate ratio from threshold.
-   (The inner record is closed: spec §3.)
-3. **`=` lines and dedup.** Three cases confirmed (re-created identical file `dp-`, rename `d--`,
-   empty file `d--`; spec §4). Not built: Glaze must first be able to record a version that
-   points at another path's chunk, and look a chunk up by content SHA-1. Unknown: eligible sizes,
-   intra-pass duplicates, whether size is in the key. Until then a rename or copy is uploaded
-   again as `+` (the scenario run: a copy to a new path uploads in full).
-4. **Deletion timing.** The interval of the official "check for deleted files" is unknown; 24 h is
-   Glaze's choice. Capture: delete a file, then snapshot `bz_done` and
-   `bzlastcheckfordeletedfiles.dat` every few hours for 3 days.
-5. **Large file edited in place.** Glaze re-sends all 12 parts for a 1 MiB change (scenario run).
-   Whether the official client sends only the changed part is not captured.
-6. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze
-   writes the pass's start time on all lines of a pass (scenario run). Not changed.
-7. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
+1. **Large file edited in place, and large files in general (UNKNOWN).** In the capture a 120 MiB
+   file with 1 MiB overwritten (mtime changed, size the same) and a 130 MiB file with 1 MiB
+   appended were **not rescheduled** in any pass up to 23 minutes later; the new mtime was in the
+   file list. No rule is named in the client's strings (a delay, a once-a-day rule or size-only
+   detection). The client's log mentions a per-chunk SHA-1 cache of earlier uploads, which suggests
+   only changed parts would be sent, but it was never observed. Glaze re-sends all 12 parts for a
+   1 MiB change, immediately. It is not copied: the official behaviour is unknown. Capture needed:
+   edit a large file and run passes for a day, snapshotting `bz_todo` and `bz_done`. Medium files
+   (under 100 MiB) are compared by mtime and size only: an edit is re-uploaded whole under the same
+   fileId (CONFIRMED), as Glaze does.
+2. **Type digit edges.** The rule is in spec §3. Unpinned: the cutoff between 8 and 12 bytes
+   (Glaze: 9 to 11 compress), between 800 and 1,000 bytes for random data (Glaze: 900), whether
+   extensions other than `.txt` always compress (Glaze: no), and the compressibility test (Glaze:
+   zlib on the first 64 KiB under 90%). Capture: random and text files of 9, 10, 11, 850, 900, 950
+   bytes with extensions `.bin`, `.log`, `.csv`, `.json`, `.jpg`, `.zip`.
+3. **`=` details.** Built (spec §4). Unknown: which time column is dashed on `=` lines (the capture
+   excerpts show one), two identical files in one batch (Glaze uploads both), a source path that
+   was deleted, whether large files qualify, and why one pass wrote a second `= dp-` line for 76
+   files seconds after their `+`.
+4. **Deletion check details.** Built to the capture. Unknown: the skip conditions beyond the 24 h
+   stamp (one young `bz_done` file, no volume file list), what a rule change that excludes backed
+   up files writes, and `x` (expiry) lines. The deletion stamp starts at the first pass, as in the
+   capture.
+5. **Long paths (CONFIRMED under Wine, UNKNOWN on Windows).** A file whose full path is 272
+   characters (over MAX_PATH 260) was skipped at every pass with "could not read file,
+   skipping", no line, retried each pass. Glaze reads and uploads it. Whether real Windows
+   reads `\\?\` paths is unknown.
+6. **Day roll.** The first log was named `bz_done_20261209_0.dat` though its lines are dated
+   20261210, and a new file `bz_done_20261211_0.dat` started at 00:44 UTC on 2026-12-11 after the
+   older file's `bz_comb` was sent. The client has `RoundDownBzDoneFileNameToReasonableOddDayInPlace`
+   with an unknown rule. Glaze names files by each line's UTC date and the `!`/part lines follow
+   the first part's day. Not matched: the naming and when a new file starts.
+7. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze writes
+   the pass's chunk-header time on all lines of a pass. Not changed.
+8. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
    per path, parts take the following ids). Glaze: a counter seeded at `unix_ms * 1000`. Both
    are accepted by production; nothing shows that the size matters. Left as is. Evidence that
    would settle it: a Glaze backup that fails or is pruned oddly because of the ids, or the
    server-side consumer's documentation.
-8. **Backblaze cannot inherit a Glaze backup (REPORTED by the coordinator, from production
+9. **Backblaze cannot inherit a Glaze backup (REPORTED by the coordinator, from production
    `inherit_backup_state_info_secure`).** The reply lists each computer with `hguid`,
    `onlinename`, `bzlicense`, `has_private_encryption_key`, `last_backup_date_gmt`, `plat`,
    `support_inherit`, `reason_not_supported`. The official hosts say `support_inherit="true"`;
@@ -100,7 +118,7 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
    `host_testimony`, `clientversion.xml` or `bz_comb`) is what sets it; (c) `onlinename` is the
    plain `nqhost`, official `<hostname>_YYYY_MM_DD`, Glaze a random 12-hex id. Not built: each
    needs its body captured (`bzbackup_state_extras.zip` is in the snapshots, unread).
-9. **Requests Glaze does not send at all** (endpoint map): `upload_backup_state_extras`,
+10. **Requests Glaze does not send at all** (endpoint map): `upload_backup_state_extras`,
    `clientversion.xml`, `host_testimony`, `bz_comb_inventory`, `filecheck`, `upload_bzcomb`
    (gated).
 
@@ -121,15 +139,11 @@ Each step lands on its own and keeps both destinations restorable.
      changes them.
 2. **Official sizing and fileIds (gaps 2, 3). Done.** Both destinations plan, batch and name files
    the way the official client does.
-   - **Cutoffs chosen** (`bzkit/src/pack.rs`, each with its evidence in the doc comment):
-     small below 2.5 MiB (REPORTED, May 2022), at most 999 files and 2.5 MiB per batch (REPORTED,
-     May 2022), large above 100 MiB (REPORTED in 2019, 2022 and 2025 and in the 2020 notes), 10 MiB
-     parts (REPORTED 2025 and the 2020 notes). The 2020 notes say 15 MB and 30 MB for the small
-     tier instead; the newest explicit figure won. A medium file is one unit per POST.
-   - **Open question.** None of these is seen on the wire. Capture the 10.0.4 client with
-     [B2 and C1](../protocol/capture-plan.md) to confirm the small-tier cutoff and the batch
-     bytes, and whether they count plaintext or compressed bytes (ASSUMED plaintext). Change the
-     constants in one place if it differs.
+   - **Cutoffs** (`bzkit/src/pack.rs`, each with its evidence in the doc comment). First
+     chosen from the author's reports (2.5 MiB small tier); replaced on 2026-12-11 by what the
+     10.0.4.1081 capture shows: batch of files up to 15,000,000 B, flushed at 10 MiB or 999 files,
+     bigger files alone by `upload_to_vault`, parts above 100 MiB (the exact large cutoff is
+     between 99 and 120 MiB). See the table above and spec §4.
    - **fileIds.** The `file_ids` table maps a path and a slot to an id for life. Slot 0 is the
      path's fileId and every whole-file chunk uses it. Part `i` of a large file uses slot `i + 1`.
      CONFIRMED (capture 2026-12-10): a part's chunk header, its `upload_to_vault` fguid and its

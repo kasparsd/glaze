@@ -186,6 +186,8 @@ function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | nu
   return null;
 }
 
+const BATCH_LIMIT_TEST_AID = 20_000_000;
+
 /** Returns why a batch would be refused, or null if the pod would accept it. */
 function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
   if (body.length < 15 + 1 + 83 + 4 + 8 + 20) return { reason: 'batch too short' };
@@ -234,6 +236,12 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
   const t = live.writeToken(req.get('authorization'));
   if (!t) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
   const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  // Production refused a 26,219,065-byte batch with `content_length_greater_than_maximum` and
+  // accepted 15,000,825 bytes (capture, 2026-12-11); its limit lies between. 20,000,000 here is
+  // a test aid inside that gap, so a client that sends a file too big for a batch fails locally.
+  if (body.length > BATCH_LIMIT_TEST_AID) {
+    return xmlResponse(res, 400, { result: 'false', reason: 'content_length_greater_than_maximum' });
+  }
   const v = validateBatch(body, t);
   if ('reason' in v) {
     // The real pod answers every framing/integrity failure with "interrupted"; glaze_detail

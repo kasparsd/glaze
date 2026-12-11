@@ -13,7 +13,7 @@
 use crate::error::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// The dirty-check key. Comparing it is a single indexed lookup: no file content is read.
@@ -107,6 +107,17 @@ pub struct RestorableFile {
     pub state: FileState,
     /// When a scan found the file gone from disk (Unix seconds); `None` while it is present.
     pub deleted_at: Option<i64>,
+}
+
+/// An earlier upload another file can point at ([`Index::find_dedup`]).
+#[derive(Clone, Debug)]
+pub struct DedupSource {
+    /// The path the bytes were uploaded as.
+    pub path: String,
+    /// That version's tag.
+    pub version_key: Vec<u8>,
+    /// Its one chunk.
+    pub chunk: ChunkRecord,
 }
 
 /// One uploaded chunk, enough to locate and decrypt it on restore.
@@ -292,6 +303,7 @@ impl Index {
                sha1 BLOB, uploaded_at INTEGER NOT NULL,
                PRIMARY KEY(path, version_key)
              );
+             CREATE INDEX IF NOT EXISTS file_versions_sha1 ON file_versions(sha1, size);
              CREATE TABLE IF NOT EXISTS file_ids(
                path    TEXT NOT NULL,
                part    INTEGER NOT NULL,
@@ -1204,6 +1216,62 @@ impl Index {
     /// On a database error.
     pub fn latest_version(&self, path: &str) -> Result<Vec<ChunkRecord>> {
         self.version_chunks(path)
+    }
+
+    /// An earlier upload of exactly these bytes that a new file can point at instead of
+    /// uploading (the official client's `=` line, CONFIRMED in the capture): a completed
+    /// version, in the official envelope, of one chunk, with this whole-file SHA-1 and size.
+    /// The path's own version is preferred (a changed modification time only), then the most
+    /// recent. Versions from the older Glaze payload and versions without a recorded fguid
+    /// never qualify.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn find_dedup(&self, sha1: &[u8], size: u64, path: &str) -> Result<Option<DedupSource>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT v.path, c.file_id, c.chunk_index, c.offset, c.len, c.sealed_key,
+                        c.content_sha1, c.batch_fguid, c.cvt, c.uploaded_at, c.stamp
+                 FROM file_versions v JOIN chunks c ON c.path = v.path AND c.sealed_key = v.version_key
+                 WHERE v.sha1 = ?1 AND v.size = ?2 AND LENGTH(v.version_key) = ?4
+                   AND c.chunk_index = 0 AND c.batch_fguid != '' AND LENGTH(c.stamp) = 14
+                   AND (SELECT COUNT(*) FROM chunks x
+                         WHERE x.path = v.path AND x.sealed_key = v.version_key) = 1
+                 ORDER BY (v.path = ?3) DESC, v.uploaded_at DESC, v.rowid DESC LIMIT 1",
+            )?
+            .query_row(params![sha1, to_db(size), path, NATIVE_VERSION_TAG_SIZE], |r| {
+                let source: String = r.get(0)?;
+                let chunk = ChunkRecord {
+                    file_id: from_db(r.get(1)?),
+                    path: source.clone(),
+                    chunk_index: r.get(2)?,
+                    offset: from_db(r.get(3)?),
+                    len: usize::try_from(from_db(r.get(4)?)).unwrap_or(usize::MAX),
+                    sealed_key: r.get(5)?,
+                    content_sha1: r.get(6)?,
+                    batch_fguid: r.get(7)?,
+                    cvt: r.get(8)?,
+                    uploaded_at: r.get(9)?,
+                    stamp: r.get(10)?,
+                };
+                Ok(DedupSource {
+                    path: source,
+                    version_key: chunk.sealed_key.clone(),
+                    chunk,
+                })
+            })
+            .optional()?)
+    }
+
+    /// The database file, for a second read-only handle on another thread. `None` for an
+    /// in-memory index.
+    #[must_use]
+    pub fn db_path(&self) -> Option<PathBuf> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
     }
 
     /// One query for a drive's whole catalog: every file with a completed (or, while a newer

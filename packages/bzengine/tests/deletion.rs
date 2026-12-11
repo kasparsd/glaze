@@ -34,6 +34,7 @@ fn opts() -> UploadOptions {
         small_max: 100,
         batch_max_files: 3,
         batch_max_bytes: 150,
+        batch_flush_bytes: 150,
         large_min: 3000,
         part_bytes: 1024,
     }
@@ -113,18 +114,22 @@ fn rescan(e: &Env) -> ScanReport {
     r
 }
 
-/// Let the grace period pass and write the `-` lines that are due. The scan itself writes none
-/// (the official client logs deletions late, see `Index::log_due_deletions`).
+/// Run the daily deletion check now and write the `-` lines that are due. The scan itself
+/// writes none (the official client checks once a day, see `Index::log_due_deletions`).
 fn late(ix: &Index) {
-    // A negative grace stands for the wait having passed, with today's date on the line.
-    ix.log_due_deletions(chrono::Utc::now().timestamp(), -1)
+    // Forgetting the stamp stands for the day having passed.
+    ix.force_deletion_check().unwrap();
+    ix.log_due_deletions(chrono::Utc::now().timestamp())
         .unwrap();
 }
 
 #[test]
-fn a_deletion_is_logged_after_the_grace_period_not_at_the_scan() {
+fn a_deletion_is_logged_by_the_daily_check_not_at_the_scan() {
     let e = env();
     backed_up(&e, &[("a.txt", "alpha")]);
+    // The first pass ran the check and stamped it (nothing was deleted yet).
+    let now = chrono::Utc::now().timestamp();
+    assert_eq!(e.ix.log_due_deletions(now).unwrap(), 0);
     std::fs::remove_file(e.root.join("a.txt")).unwrap();
     let r = scan(&e.ix, &roots(&e), &excludes()).unwrap();
     assert_eq!(r.deleted, 1);
@@ -135,13 +140,15 @@ fn a_deletion_is_logged_after_the_grace_period_not_at_the_scan() {
     );
     // Still listed and restorable meanwhile.
     assert!(e.ix.has_restorable(key(&e.root.join("a.txt"))).unwrap());
-    // Too early: nothing. Due: one line, once.
-    let now = chrono::Utc::now().timestamp();
+    // The check runs once in 24 hours. The first pass already ran it (the stamp is set), so
+    // nothing is due yet; forcing it, as the capture did by moving the stamp back, writes the
+    // line once.
     assert_eq!(
-        e.ix.log_due_deletions(now, bzdone::DELETION_LOG_GRACE_SECS)
-            .unwrap(),
-        0
+        e.ix.log_due_deletions(now + 3600).unwrap(),
+        0,
+        "an hour on: not due"
     );
+    assert_eq!(count(&e.ix, Action::Deleted), 0);
     late(&e.ix);
     late(&e.ix);
     assert_eq!(count(&e.ix, Action::Deleted), 1);
@@ -171,7 +178,8 @@ fn a_deleted_file_is_tombstoned_with_one_minus_line_and_keeps_its_versions() {
     let minus: Vec<_> = all.iter().filter(|l| l.action == Action::Deleted).collect();
     assert_eq!(minus.len(), 1);
     assert_eq!((minus[0].file_id, minus[0].path.as_str()), (id, key(&a)));
-    assert_eq!(minus[0].size, 5);
+    // The official `-` line carries size 0 and no times (CONFIRMED, capture).
+    assert_eq!((minus[0].size, minus[0].mod_ms), (0, None));
 
     // `ls` still lists it, tombstoned, with its version restorable.
     let listed = e.ix.restorable_files(None).unwrap();

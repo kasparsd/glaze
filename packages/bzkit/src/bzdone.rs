@@ -9,7 +9,7 @@
 //! line with `k0_n00000`, the plaintext SHA-1, the size and the path is CONFIRMED on disk
 //! (capture-log §7). Real `+ k5` and `!` lines quoted by the client's author settle
 //! [`THREAD_UPLOAD`] and [`reassembly_fguid`] (REPORTED). Every value no source shows is ASSUMED,
-//! and is named in this module only: [`FLAGS_DEFAULT`], [`THREAD_NONE`], [`FGUID_NONE`] and the `-`
+//! and is named in this module only: [`FLAGS_DEFAULT`], [`THREAD_NONE`] and the `-`
 //! filler of a column that does not apply.
 
 use crate::error::{BzError, Result};
@@ -20,30 +20,37 @@ pub const FIELDS: usize = 14;
 /// CONFIRMED (10.0.4.1081 capture, 33 lines): `---` on a large-file part `+` and on the `!`
 /// record. The other flag values and where the official client writes them are below.
 pub const FLAGS_DEFAULT: &str = "---";
-/// CONFIRMED on every small-file `+ k0` line (28 of 28 seen). What `m` stands for is not known;
-/// the capture has no medium file (2.5 to 100 MiB), so Glaze writes it on every whole-file `+`
-/// (ASSUMED for medium files).
+/// CONFIRMED (capture, 2,000 small files and the medium-file runs): `m--` on every `+ k0` line
+/// of a file sent inside an `upload_batch_of_files`, including a batch of one. A whole file sent
+/// alone by `upload_to_vault` carries [`FLAGS_DEFAULT`] (`---`) instead. What `m` stands for is
+/// not known.
 pub const FLAGS_WHOLE: &str = "m--";
-/// CONFIRMED: `=` for a file deduplicated against another path's identical content (a rename,
-/// an empty file); the `d` is the first flag.
+/// CONFIRMED: `=` for a file deduplicated against another path's identical content (a copy, a
+/// rename, an empty file); the `d` is the first flag.
 pub const FLAGS_DEDUP: &str = "d--";
-/// CONFIRMED: `=` for a re-created file at the same path with identical bytes (a new mtime):
-/// the same fileId and the earlier version's fguid; `p` is the second flag.
+/// CONFIRMED: `=` for a file whose bytes did not change but whose modification time did: the
+/// same fileId and the path's own earlier fguid; `p` is the second flag.
 pub const FLAGS_DEDUP_SAME_PATH: &str = "dp-";
-/// CONFIRMED on a whole-file `+` line: `u<NN>`, two decimal digits, the same on every line of a
-/// batch and different between passes (u08, u10, u12, u15, u19 seen). What NN counts is not
-/// known and no value says "which thread". OPEN: Glaze writes this constant, the lowest seen.
-pub const THREAD_BATCH: &str = "u08";
+/// The thread column of a whole-file `+` line: `u<NN>`, two decimal digits, the same on every
+/// line of one upload request and different between requests (CONFIRMED: `u00` to `u19` seen,
+/// `u02` on 1,748 lines and `u08` on 251 in one run; not the worker index 0 to 3, and no source
+/// says what NN counts). OPEN: Glaze numbers its requests `batch % 20`.
+#[must_use]
+pub fn request_thread(batch: usize) -> String {
+    format!("u{:02}", batch % 20)
+}
 /// CONFIRMED (capture) and REPORTED (the author's quoted lines): `u--` on every `+ k5` part,
-/// every `!` record and every `=` line. A whole-file `+` line carries [`THREAD_BATCH`] instead.
+/// every `!`, `-` and `=` line. A whole-file `+` line carries [`request_thread`] instead.
 pub const THREAD_UPLOAD: &str = "u--";
-/// ASSUMED. A line no upload thread wrote (a `-` line).
+/// CONFIRMED: a line no upload request wrote (the `-` line).
 pub const THREAD_NONE: &str = "u--";
-/// ASSUMED. The fguid column of a line that has no upload (`-`): dashes, as `k-_n-----` shows.
+
+/// An fguid of dashes. Glaze wrote this on `-` lines (ASSUMED) before the capture showed the
+/// `r_h...` form ([`reassembly_fguid`]); nothing writes it now.
 pub const FGUID_NONE: &str =
     "-----------------------------------------------------------------------------------";
 
-/// The fguid column of a `!` reassembly record. REPORTED from real lines quoted by the client's
+/// The fguid column of a `!` reassembly record, and of a `-` deletion record (CONFIRMED, 10.0.4.1081 capture: the same text on both). REPORTED from real lines quoted by the client's
 /// author (docs/plan/brianwski/archive/2022.md, 2023.md): `r_h<hguid>` then dashes for the
 /// fileId, date, time, vault and tome, keeping only the cluster:
 /// `r_h<hguid:24>_f----------------_d--------_m------_c<cluster>_v-------_t----`.
@@ -61,7 +68,7 @@ const TIME_NONE: &str = "----------------";
 pub enum Action {
     /// `+`: a chunk or file was uploaded.
     Added,
-    /// `=`: deduplicated against content already sent. Glaze never writes it.
+    /// `=`: deduplicated against content already sent: nothing was uploaded.
     Deduplicated,
     /// `-`: the file was deleted locally.
     Deleted,

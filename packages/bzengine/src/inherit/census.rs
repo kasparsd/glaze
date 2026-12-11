@@ -11,7 +11,7 @@
 
 use super::report::{ActionCensus, Census, Verdict};
 use crate::bzdone::{self as writer, FileFacts};
-use bzkit::bzdone::{self, FGUID_NONE};
+use bzkit::bzdone;
 use std::collections::BTreeMap;
 
 pub(crate) type Counts = BTreeMap<String, u64>;
@@ -329,10 +329,16 @@ fn glaze_cols() -> GlazeCols {
             .collect()
     };
     GlazeCols {
-        whole: cols(writer::added_whole(&f, [0xab; 20], &fguid)),
+        whole: cols(writer::added_whole(&f, [0xab; 20], &fguid, "u08", false)),
         part: cols(writer::added_part(&f, 1, 0x5678, [0xab; 20], &fguid)),
         reasm: cols(writer::reassembled(&f, 3, &fguid)),
-        del: cols(writer::deleted(&f, "20261208000000")),
+        del: cols(writer::deleted(
+            "/x",
+            0x1234,
+            "20261208000000",
+            "0123456789abcdef01234567",
+            "003",
+        )),
     }
 }
 
@@ -416,8 +422,12 @@ fn verdicts(c: &Census) -> Vec<Verdict> {
             &format!("thread on `{action}` ({name}) lines"),
             format!("`{}`", cols[5]),
             &col(c, action, "thread"),
+            // A whole file's thread is its request's number (`u00` to `u19` seen); parts are `u--`.
             &if action == "+" {
-                vec![cols[5].clone(), bzkit::bzdone::THREAD_UPLOAD.to_string()]
+                (0..20)
+                    .map(|n| format!("u{n:02}"))
+                    .chain([bzkit::bzdone::THREAD_UPLOAD.to_string()])
+                    .collect()
             } else {
                 vec![cols[5].clone()]
             },
@@ -475,9 +485,9 @@ fn verdicts(c: &Census) -> Vec<Verdict> {
     out.push(judge(
         "fguid-deleted",
         "fguid on `-` lines",
-        fguid_shape(FGUID_NONE),
+        fguid_shape(&g.del[4]),
         &col(c, "-", "fguid"),
-        &[fguid_shape(FGUID_NONE)],
+        &[fguid_shape(&g.del[4])],
     ));
     out.push(Verdict {
         id: "hguid",
@@ -571,9 +581,12 @@ fn verdicts(c: &Census) -> Vec<Verdict> {
     out.push(judge(
         "deleted-size-time",
         "size and modification time on `-` lines",
-        "the last uploaded version's".into(),
+        "size 0 and dashes for both times (CONFIRMED, official client)".into(),
         del,
-        &["size and mtime same as last version".into()],
+        &[
+            "size differs from last version".into(),
+            "mtime differs from last version".into(),
+        ],
     ));
 
     // Chunk numbers.
