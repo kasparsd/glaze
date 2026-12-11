@@ -652,8 +652,11 @@ decrypted by the server and needs no key on the client.)
        (`.../api/restore_proxy`).
      - Every later call sends the final session `authToken` bare in `Authorization` and
        `Account-Id: <accountId>` (not on `upload_restore_stats`). The `clientToken` is not used.
+   - Body encoding (CAPTURED, R11): the official apps send JSON bodies labelled
+     `Content-Type: application/x-www-form-urlencoded`, with their own key order. Glaze labels
+     them `application/json` and sorts keys; production accepts both (P1, P17).
   2. **`POST https://ca003.secure.backblaze.com/api2/list_b1_computers?cluster_num=003&
-     bz_device_id=restoreclient&bz_user_id=<accountId>`**, empty body. Reply: an array, one object
+     bz_device_id=restoreclient&bz_user_id=<accountId>`**, body `{}` (CAPTURED; Glaze sent no body until `15da14b`). Reply: an array, one object
      per computer: `display_name` (`<host>_YYYY_MM_DD`), `hguid`, `host_os`, `license_state`,
      `has_private_encryption`, `num_files_backed_up`, `num_bytes_backed_up`,
      `num_files_selected_for_backup`, `num_bytes_selected_for_backup`, `num_files_remaining`,
@@ -729,7 +732,7 @@ one machine; ASSUMED means inferred. No value is recorded here, only the shape.
 |---|---|---|---|
 | hguid | `bzdata/bzreports/bzhost_testimony_x.xml` `hguid`; `<install>/bzinstall.xml` `<bzuniqueid hguid>`; `new_hguid.txt`; every `bz_done` fguid (`4_h<hguid>_`, `r_h<hguid>_`) | 24 lowercase hex | CONFIRMED (equal across sources) |
 | cluster | testimony `cluster_num`; `bzinstall.xml` `<bzcluster cluster_num bzcaurl>`; `bzdc_synchostinfo.xml`; fguid `_c003` | 3 digits | CONFIRMED |
-| host name (nqhost) | testimony `nqhost_hex` = hex of `bzinfo.xml` `myidentity online_hostname`; registered as `<computer name>_YYYY_MM_DD` (the registration date, UTC). CONFIRMED form (a name with a dash, then the date, in the registration and every sync); ASSUMED: the name is the OS computer name unchanged | hex | CONFIRMED |
+| host name (nqhost) | testimony `nqhost_hex` = hex of `bzinfo.xml` `myidentity online_hostname`; registered as `<computer name>_YYYY_MM_DD` (the registration date, UTC). CONFIRMED form (a name with a dash, then the date, in the registration and every sync); ASSUMED: the name is the OS computer name unchanged. Glaze registers the same form, and production lists it that way (P19: `--host glaze-r5` shows as `glaze-r5_2026_12_11`) | hex | CONFIRMED |
 | host public key | `<install>/userPub.pem` (not in `bzdata`) | SPKI PEM, 451 bytes, ends with a newline; byte-identical to the `bzpostp` part sent in `sync_host_info` | CONFIRMED |
 | `ibs_code` | `bzreports/bzhost_testimony_x.xml` `ibs_code=`; `ibs_` + 24 hex on a host that used Inherit Backup State, `none` otherwise (the install dir name `bzinherit/unpack_<ts>_ibs_<code>` carries it too) | sent as the `ibs_code` field of every `sync_host_info`. `none` from a host that has a code: `ibs_err=incorrect_ibs_code`, `bz_cvt=no_cvt`, `bz_upload_url=no_url` in the reply (CONFIRMED, Glaze run 2026-12-11, flows). The reply's `ibs_hint` names the nqhost it expected | CONFIRMED |
 | host private key | not on disk | the only PEM in the install is `userPub.pem`; binaries mention `set_pek`, `has_pek`, `lock_PEK`, `/api/hostkey` | absent CONFIRMED; Backblaze-side escrow ASSUMED |
@@ -781,7 +784,7 @@ Per pass, `bzserv` runs three steps about 10 seconds apart:
 3. **verify:** `bz_comb_inventory` (twice, about 1 s apart), `filecheck`, `sync_host_info`.
 
 Hourly, apart from passes: `host_testimony` with no upload, then `clientversion.xml` (an update
-check; multipart with `hguid`, `version`, `bzchk=1234`, `ibs_code` and a `bzpostinfo` file named `bzdatap.zip`; answered with the version document; 7 requests in the machine 3 capture, gaps 352 s at the start, then 3620 s median, 3629 s at most, so about hourly and **not per pass**: CONFIRMED). **UNKNOWN:** what `bzpostinfo` holds. The captured 3 kB blobs share a 24-byte start, are not a zip and are not the testimony text. Glaze sends the host testimony text there (**ASSUMED** ignored by the server) once at start and then hourly; a failed check never fails a pass. A capture of the official client decoding that blob would settle it. At install: `sync_host_info`, the first
+check; multipart with `hguid`, `version`, `bzchk=1234`, `ibs_code` and a `bzpostinfo` file named `bzdatap.zip`; answered with the version document; 7 requests in the machine 3 capture, gaps 352 s at the start, then 3620 s median, 3629 s at most, so about hourly and **not per pass**: CONFIRMED). **UNKNOWN:** what `bzpostinfo` holds. The captured 3 kB blobs share a 24-byte start, are not a zip and are not the testimony text. Glaze sends the host testimony text there once at start and then hourly, and production accepts it (P18, 2026-12-11; whether the server reads the blob is UNKNOWN); a refused check never fails a pass but prints a warning. A capture of the official client decoding that blob would settle it. At install: `sync_host_info`, the first
 extras push, `clientversion.xml`, all before the first backup. `filecheck` answered HTTP 429 to
 bursts, so a client retries it slowly. A pass with nothing to send was never seen.
 
@@ -941,7 +944,7 @@ Whether the new values change that label is the production check; the findings r
 The official client sends real values: `totfiles`, `curbytes`, `totbytes`, `lastbackup` (ms of the
 last completed backup, equal to `gmt_millis` in `bzstat_lastbackupcompleted.xml`),
 `last_file_uploaded_gmt` (`YYYYMMDDHHMMSS`) and `backup_stage` (`steady_state` after the first
-backup, `initial_backup` before). The relation between them and the testimony beside them is **CONFIRMED** (machine 3, 89 of 90 steady-state syncs; the last had no testimony next to it): `totfiles` = `tot_sel_for_backup_numfiles` - `tot_remaining_files_numfiles`, `totbytes` = selected bytes - remaining bytes, `curbytes` = 0 (machine 2 shows `curbytes` non-zero twice: UNKNOWN meaning). Glaze followed this from R4 on; before, it sent selected files, remaining bytes and selected bytes. Until then Glaze sent the install values (`totfiles=1`,
+backup, `initial_backup` before). The relation between them and the testimony beside them is **CONFIRMED** (machine 3, 89 of 90 steady-state syncs; the last had no testimony next to it): `totfiles` = `tot_sel_for_backup_numfiles` - `tot_remaining_files_numfiles`, `totbytes` = selected bytes - remaining bytes, `curbytes` = 0 (machine 2 shows `curbytes` non-zero twice: UNKNOWN meaning). Glaze follows this from `70ef4a5` (R4). Before that it sent selected files, remaining bytes and selected bytes, and before that the install values (`totfiles=1`,
 `curbytes=0`, `totbytes=1`, `lastbackup=0`, `never`, `initial_backup`) on every pass, which is
 the likely reason production listed its computer with `last_backup_date_gmt="0"`. **INFERRED**:
 on production `last_backup_date_gmt` of both captured machines equalled the `lastbackup` of a

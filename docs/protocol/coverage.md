@@ -70,7 +70,7 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `myrestore_download` (readiness long-poll) | **LIVE** (exists; `"timeout"` without a job) |
 | `restorezipdownloadex` (byte-ranged `bzftp` on per-restore `restore-*` host) | **RE** topology; framing decoder shipped |
 | **Login** — `b2_create_session` → `b2_present_credentials` ×2 (password, sms) | **LIVE** — driven end-to-end this session incl. 2FA; yields authenticated `authToken` + `clientToken` |
-| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree` → `candidate_list_status` → `download_b1_files_from_vault` | **RE** (macOS restore app 10.0.4.1082; the path has shipped since 9.0.1.778, [client-revisions §4.10](client-revisions.md)). **`list_b1_computers` CAPTURED** (app trace, 2026-12-08, no-2FA and TOTP logins): bearer call with `Authorization: <authToken>` + `Account-Id` headers on the account's `caNNN` host, no web session ([capture-log §8h update](capture-log.md)). The tree, candidate-list and vault calls are untested with these headers; vault response bytes remain unverified |
+| **Restore-app transport** — `list_b1_computers` → `user_b1_build_file_tree` → `candidate_list_status` → `download_b1_files_from_vault` | **CAPTURED and LIVE** (2026-12-11): the Windows Restore App's whole flow was captured on machine 3 (P16), and `bzclient restore-account` restored a Mac file byte-identical from production with it (P17). The vault call returns a zip holding the plaintext file for a host without a private key; the server decrypts. Full shapes: [spec §6](spec.md). Older notes, superseded: **RE** (macOS restore app 10.0.4.1082; the path has shipped since 9.0.1.778, [client-revisions §4.10](client-revisions.md)). **`list_b1_computers` CAPTURED** (app trace, 2026-12-08, no-2FA and TOTP logins): bearer call with `Authorization: <authToken>` + `Account-Id` headers on the account's `caNNN` host, no web session ([capture-log §8h update](capture-log.md)). The tree, candidate-list and vault calls are untested with these headers; vault response bytes remain unverified |
 | **Create Restore** (mint the `rid`/job) | **CAPTURED / WEB** — `POST /user_restore.htm` Struts2 form on `tree-*.secure.backblaze.com`; session + CSRF + 2FA, not a bearer-token call (capture-log §8g) |
 | `cluster_restore` | **RE** |
 
@@ -103,7 +103,8 @@ steps still need verification.
 404/405'd — it is the HTML page's form action, not a JSON route. It produces a server-built **ZIP**
 (§8b).
 
-**(2) The native Restore app flow — RE, login LIVE, create blocked at the SSO wall (capture-log §8h).**
+**(2) The native Restore app flow.** *Superseded 2026-12-11: the whole flow is now captured and driven live (P16, P17; [spec §6](spec.md)); the `401`/SSO wall below came from missing headers, and the vault returns a zip of the plaintext file, not chunks. The text below is kept as history.* RE, login LIVE, create blocked at the SSO wall (capture-log §8h).
+
 The standalone macOS Restore app `10.0.4.1082` creates the restore over the **`api2` API**:
 `user_b1_build_file_tree`[AssignRestoreId+CreateCandidateList] → `candidate_list_status` →
 `download_b1_files_from_vault` (direct vault **chunk** download, reassembled locally from a
