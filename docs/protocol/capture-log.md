@@ -833,3 +833,23 @@ use a fresh container).
 | E6 | How the macOS client names a volume in its log | Run the macOS client on a test account with an external disk | `bzlogs` lines with the mount name; `bzfilelists` file names; testimony `mountPointNameHex` decoded |
 | E7 | When the server reflects `lastbackup` | Send `sync_host_info` repeatedly with controlled `lastbackup` values (a test host, mitmproxy replay with edits): older than the stored one, equal, newer, a pass with no upload | `inherit_backup_state_info_secure` `last_backup_date_gmt` after each |
 | E8 | Extension rule samples | On the Windows client back up `FILE.TXT`, `.bashrc`, `a.b.`, `x.tar.gz` and a name with a 120-byte extension | the 5th column of the new `bz_done` lines |
+
+## 10. Upload-side analysis of captures and binary (2026-12-11)
+
+Analysis only; no traffic was sent. Inputs: `captures/wine-machine3/flows-20261211-110926.mitm`
+(399 requests, official client, 8.2 h) and `flows-20261211-201846.mitm`; `captures/wine-machine2/
+flows-20261211-062258.mitm` (official hguid first, Glaze's own from request 180) and
+`flows-20261211-201846.mitm`; the `bztransmit` logs of machines 2 and 3 (copied read-only from the
+containers); `bztransmit.exe` 10.0.4.1081 (strings and radare2 disassembly, run in Docker).
+Results and evidence levels are in [spec.md](spec.md), sections "`sync_host_info`: the progress
+fields", "`clientversion.xml` and its `bzpostinfo`", "Upload targets, retries and speed tests" and
+"Large files that move". Request numbers are 0-based flow indexes in the file.
+
+| Question | Where it was read |
+|---|---|
+| `clientversion.xml` post | machine 3 requests 9, 29, 64, 77, 121, 261, 376, 391, 394, 396 (+ request 6 of the second file), machine 2: 5 more; function `0x14008d7f0`, table at `0x140712b70`, transform `0x14021ca30`, call at `0x140092194` |
+| `curbytes`, `totfiles`, `totbytes` | `0x1400d3ae0`, `"0"` assigned at `0x1400d3fad`; 153 syncs of 4 hosts; Glaze's own values in machine 2 requests 19-75 and 202, 208 |
+| Upload-target fetches | machine 3: 63 `get_b1_upload_urls` (21 with 4 targets, 42 with 1 target for speed tests); log `DoHttpPost_ToApiServersToRefreshUploadUrls_GetMany_bz_cvt_Back` |
+| Retry and fallback | machine 3 requests 159-161 (fallback accepts), 358/361/373 (both fail, one refetch, pass ends), 382-383 (next pass); log processes 992 (`SWAP`) and 1072 (`bailing`); Glaze run machine 2 requests 186-201 (all 4 targets refused, each batch tried on 4 targets) |
+| Speed tests | machine 3 requests 140-151, 162-176, 187-192, 201-212, 221-226, 235-249, 276-288, 298-310, 324-336, 355-369; trigger at `0x1400f3edb` in `0x1400f1800` |
+| Large-file dedup | strings only (`PRE_DEDUP`, `bzlargefilechunknocopy_`); no capture has a moved large file |

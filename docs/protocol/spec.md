@@ -828,7 +828,7 @@ Per pass, `bzserv` runs three steps about 10 seconds apart:
 3. **verify:** `bz_comb_inventory` (twice, about 1 s apart), `filecheck`, `sync_host_info`.
 
 Hourly, apart from passes: `host_testimony` with no upload, then `clientversion.xml` (an update
-check; multipart with `hguid`, `version`, `bzchk=1234`, `ibs_code` and a `bzpostinfo` file named `bzdatap.zip`; answered with the version document; 7 requests in the machine 3 capture, gaps 352 s at the start, then 3620 s median, 3629 s at most, so about hourly and **not per pass**: CONFIRMED). **UNKNOWN:** what `bzpostinfo` holds. The captured 3 kB blobs share a 24-byte start, are not a zip and are not the testimony text. Glaze sends the host testimony text there once at start and then hourly, and production accepts it (P18, 2026-12-11; whether the server reads the blob is UNKNOWN); a refused check never fails a pass but prints a warning. A capture of the official client decoding that blob would settle it. At install: `sync_host_info`, the first
+check; multipart with `hguid`, `version`, `bzchk=1234`, `ibs_code` and a `bzpostinfo` file named `bzdatap.zip`; answered with the version document; 7 requests in the machine 3 capture, gaps 352 s at the start, then 3620 s median, 3629 s at most, so about hourly and **not per pass**: CONFIRMED). The `bzpostinfo` blob is decoded in [`clientversion.xml` and its `bzpostinfo`](#clientversionxml-and-its-bzpostinfo): an encoded 114-attribute `<info/>` XML, not the testimony text. Glaze sends the host testimony text there once at start and then hourly, and production accepts it (P18, 2026-12-11; whether the server reads the blob is UNKNOWN; R27); a refused check never fails a pass but prints a warning. A capture of the official client decoding that blob would settle it. At install: `sync_host_info`, the first
 extras push, `clientversion.xml`, all before the first backup. `filecheck` answered HTTP 429 to
 bursts, so a client retries it slowly. A pass with nothing to send was never seen.
 
@@ -1102,7 +1102,7 @@ Whether the new values change that label is the production check; the findings r
 The official client sends real values: `totfiles`, `curbytes`, `totbytes`, `lastbackup` (ms of the
 last completed backup, equal to `gmt_millis` in `bzstat_lastbackupcompleted.xml`),
 `last_file_uploaded_gmt` (`YYYYMMDDHHMMSS`) and `backup_stage` (`steady_state` after the first
-backup, `initial_backup` before). The relation between them and the testimony beside them is **CONFIRMED** (machine 3, 89 of 90 steady-state syncs; the last had no testimony next to it): `totfiles` = `tot_sel_for_backup_numfiles` - `tot_remaining_files_numfiles`, `totbytes` = selected bytes - remaining bytes, `curbytes` = 0 (machine 2 shows `curbytes` non-zero twice: UNKNOWN meaning). Glaze follows this from `70ef4a5` (R4). Before that it sent selected files, remaining bytes and selected bytes, and before that the install values (`totfiles=1`,
+backup, `initial_backup` before). The relation between them and the testimony beside them is **CONFIRMED** (machine 3, 89 of 90 steady-state syncs; the last had no testimony next to it): `totfiles` = `tot_sel_for_backup_numfiles` - `tot_remaining_files_numfiles`, `totbytes` = selected bytes - remaining bytes, `curbytes` = 0 (the non-zero `curbytes` on machine 2 came from Glaze's older `99916a1` binary, which the benchmark still ran; see below). Glaze follows this from `70ef4a5` (R4). Before that it sent selected files, remaining bytes and selected bytes, and before that the install values (`totfiles=1`,
 `curbytes=0`, `totbytes=1`, `lastbackup=0`, `never`, `initial_backup`) on every pass, which is
 the likely reason production listed its computer with `last_backup_date_gmt="0"`. **INFERRED**:
 on production `last_backup_date_gmt` of both captured machines equalled the `lastbackup` of a
@@ -1120,6 +1120,191 @@ sync it accepted; the "not reflected" case above is therefore more likely a Glaz
 (the sync was sent with an older `lastbackup`, because Glaze only moves it after a pass that
 uploaded data: R24) than a server rule. That reading is INFERRED; the server's own condition, if
 any, stays UNKNOWN until experiment E7 is done.
+
+**What the three counters mean (found 2026-12-11).** Static analysis of `bztransmit.exe` 10.0.4.1081
+(`DoHttpPostSyncHostInfo`, VA `0x1400d3ae0`, which calls the form writer `0x1402d8cf0`) and 153
+syncs in four captures agree:
+
+- `totfiles` and `totbytes` are **done, not selected**: the function reads
+  `bzstat_totalbackup.xml` (selected files and bytes) and `bzstat_remainingbackup.xml`, and sends
+  `selected - remaining` for each (VA `0x1400d4076`..`0x1400d40ab`). If that difference is 0 or
+  negative it sends `1` when the selected count is non-zero and `0` otherwise. That is why an
+  install that has uploaded nothing sends `totfiles=1 totbytes=1` (CONFIRMED, 9 syncs of non-Glaze hosts) and why a
+  running first backup shows rising values (machine 3: 3,346, 7,343, 15,335, 19,331, 22,328,
+  23,351 files over one backup; the bytes track `selected - remaining` to within the amount that
+  changed between the two reads). CONFIRMED by code and capture.
+- `curbytes` is the constant string `0`. The function assigns `"0"` once (VA `0x1400d3fad`) to the
+  string it later sends as `curbytes` and never changes it (no other reference to that string
+  object in the function). CONFIRMED. Of the 153 syncs, the 8 with a non-zero `curbytes` are all
+  **Glaze's own** (hguid `5632a1...`, the host Glaze registered in `flows-20261211-062258`
+  request 180; four values, each sent twice, in that capture and in `wine-machine2/flows-20261211-201846`).
+  They came from Glaze's older binary (`99916a1`), which the benchmark still ran: it sent its
+  remaining bytes there and the selected totals in `totfiles` and `totbytes`. The 134 syncs of
+  the other three hosts are all `curbytes=0`, including machine 3's syncs while 51 MB were still
+  remaining. Glaze on main sends the official form since `70ef4a5` (R4), so there is no
+  difference left.
+- `kbitspersec` is `201` until the first complete speed test run, then the result of the
+  **1 MB** test of the last run that reached it (see [speed tests](#upload-targets-retries-and-speed-tests)).
+  Six runs: next-sync values 8184, 7296, 8536, 11800, 8120 and 10784 equal the `1MB_<kbits>` field of
+  `bzperf_lastspeedtest.txt` of that run. After a run that failed before the 1 MB step it was 203,
+  not 201 (origin of the 2 UNKNOWN).
+
+### `clientversion.xml` and its `bzpostinfo`
+
+Found 2026-12-11 by static analysis of `bztransmit.exe` 10.0.4.1081 (Windows) and by decoding all 16
+`clientversion.xml` POSTs of the machine 2 and machine 3 captures. Mac build 10.0.4.1082 not
+checked: **UNKNOWN** whether it uses the same table and attribute set.
+
+| Item | Finding | Level |
+|---|---|---|
+| When | Once at install (352 s after the first sync), then hourly: 10 posts on machine 3 in 8.2 h, gaps of 3,614 to 3,632 s. Not once per pass. It is a separate `bztransmit -fetchclientversionxml` run started by `bzserv` (strings in `bztransmit.exe`: `-fetchclientversionxml`, `-getdatacenterclientversion`); the caller is `DoFetchClientVersionXml`, VA `0x14008d7f0`. | CONFIRMED (capture); mechanism from the strings |
+| Request | `POST ca<cluster>/api/clientversion.xml`, multipart, no `Authorization`. Fields in order: `hguid`, `version` (`10.0.4.1081`), `bzchk` (`1234`), `ibs_code` (`ibs_` + 24 hex, or `none`), then the file part `bzpostinfo` (filename `bzdatap.zip`, `Content-Type: binary`). | CONFIRMED (16 of 16) |
+| Reply | `200 text/xml;charset=UTF-8`, 5,504 bytes on every post (the same document the plain `GET` returns, see `api-verification.md`). The client reads self-destruct, self-heal and update fields from it. Nothing in it depended on the posted data in any capture. | CONFIRMED (reply size and content); server use of the posted data **UNKNOWN** |
+| What `bzpostinfo` is | **Not a zip** (the name is a reused constant, `bzdatap.zip` at VA `0x140741ce0`). It is one XML element, `<info attr="v" ... />`, no XML declaration, no newline, no trailer, 3,067 to 3,373 bytes, run through a fixed byte substitution. | CONFIRMED (16 of 16 decode to XML) |
+| The substitution | Byte `i` of the XML (counting from 0) is sent as `T[(byte + i) mod 256]`. `T` is a 256-byte permutation held in `.rdata` at VA `0x140712b70`; the loop is function `0x14021ca30`, called at `0x140092194` after the string is built and before the POST helper `0x1402a2bc0`. There is **no key, no IV and no compression**, so the same text always gives the same blob. That is why the captured blobs share their first 49 to 52 bytes. Decode: `plain[i] = (T_inverse[b] - i) mod 256`. | CONFIRMED (code, and the decode of every capture) |
+| The table | SHA-1 `819d8a45ee01d1ac9b3d9974753ab3e176604f4f`, 256 distinct values; hex below (read from the official binary at that address) | CONFIRMED |
+
+```text
+1d8c7d6b19f441e35aac3cdee0494caf15e908d2286e4217833622026d551882
+52c8c523ed625909d7ca2a8675d89c3b1b8db838e48a1f91a6278021a1d554fd
+4346896795e651792e5601bb0ee1263d60e568bf740f44b3885f9f2bb2d6bcb4
+69322d0aa077047ea7f1fbabc625344797dfae65eb05d300f2ffdbb6a8ad338b
+dd5b9e90a50770f36cb05df9292cfa7cfef8c9f67b306687cfcd6a857ab53953
+eef772f0a41e78370cef039658ce71eaa3e7c0cbc294e84d1cbe4e57d1a21114
+cc451312482050c7d9934f98b10d35401ada3fd48f313a3e64769aa9d0ba9d16
+b98ec1817399c44b63844af50b24bd5cdcc3fc5eb79baa6f61107fec2f06e292
+```
+
+**What goes in (114 attributes, in this order; 113 on the install post).** Attribute names are
+fixed; values are text. Shapes only, with synthetic examples:
+
+| Group | Attributes (values) |
+|---|---|
+| identity | `account` (the account e-mail address, plain), `datetime` (`YYYYMMDDHHMMSS`, UTC), `aonlinename` (the computer's online name), `version`, `plat` (`win32`), `osdetail` (`WinTen64`), `hguid`, `ahguid` (24 hex; meaning UNKNOWN, equal to `hguid` on the captured hosts), `ahguidcreated` (`YYYYMMDD`), `bzstorageid`, `rotating_host_id` (`<24 hex>_<24 hex>`), `ibs_code`, `cluster_num` |
+| selected data by type | `zz_docsnum` / `zz_docstotbytes`, then the same pair for `spreadsheets`, `presentations`, `financial`, `pict`, `music`, `video`, `email`, `zips`, `browserfavorites`, `other`, `everything` (`everything` is the selected total). Integers. |
+| backup state | `backupsummary` (`Selected_23,351_files_/_767_MB__Remaining_0_files_/_0_KB`), `backup_stage`, `last_file_uploaded_gmt`, `gmt_firstbackupend` (ms), `bigfiles1to4`, `bigfiles4to8`, `bigfiles8plus`, `bigfiles1plusSizes`, `bigfiles9plusSizes` (all `_` when none), `bzduplicates_size`, `drives` (`YesBackedUp_con,gm,t3u1,C:\\__NotBackedUp_con,gm,t3u1,Z:\\`), `drive_abuse` (`no_1_s<bytes>_v<volume bytes>`), `uploadreport_worst` / `_recent` / `_all`, `backupsched` (`continuously`), `warn_after` (`7`) |
+| speed and threads | `speedtest` (`10KB_184__100KB_1736__1MB_10784__10MB_42200`, the content of `bzperf_lastspeedtest.txt`, kbit/s; `none` before the first run), `speedtest_kbits` (the unthrottled-upload measure of `bzperf_measured_upload.xml`), `speedthrottle` (`auto_throttle`), `speedthrottle_recommend` (50 to 100), `speed_num_threads` (`4`), `speed_num_thr_before_tweak` (`0`) |
+| local health flags | `bprogs`, `blocked_network`, `bzserv_read_prob`, `bzgeo`, `bzgeoloc` (`t_backupstate_extras_sent_<time>_wifi_seen_none`), `bzgeoloc_status` (`win_enabled`), `ipaddr_local` (the LAN address), `bzdone_line_vers_4`, `history_rollback`, `history_z_numbytes`, `history_z_err`, `uilang`, `group_id`, `group_name_hex`, `family_plan`, `size_bzfileids`, `compress_saves`, `size_fileids_is64bit`, `size_ram_gb`, `sig_verify`, `silent_install`, `last_bzfileid`, `last_bzfileid_dupfound`, `last_bzfileid_bzdone_dupfound`, `last_bzcf_mem_diff_found`, `last_bz_todo_err`, `last_bz_done_consistent`, `cluster_plus_consistent`, `fossil`, `proc64bit`, `dc_millisoffset` (`ok_<ms offset to the server clock>`), `defcon_vol`, `days_since_reboot`, `bz_cvt`, `bz_cvt_podmember`, `programid`, `privencryptkey` (`f`), `lastselfheal_*` (five), `last_bloat`, `last_repair_bzfileids_dat`, `version_bzserv`, `bzlicensed_prob_start`, `aalicense_state` (`active_trial`, `licensed_current`), `bzvolumeid_prob`, `bzmax_verifymounts`, `arch`, `istranslated`, `ui_t` (`ui-win32`), `last_fix_dedupe_files`, `last_fix_invalid_hguid_files` |
+| optional | `last_fix_dedupe_files` and `last_fix_invalid_hguid_files` are missing on the install post and present (`YYYYMMDD_0_0_0_0`, or `None`) after. `upgrade_actions="[{&quot;action&quot;:...}]"` (JSON, XML-escaped) is added last, before ` />`, when the update dialog has history (3 of 16 posts). |
+
+The source of each value is a file under `bzdata` (`bzreports/*`, `bzinfo.xml`, the strings in
+`DoFetchClientVersionXml` name them: `bzstat_progs.txt`, `bzgeo_in_backupstate_extras.dat`,
+`bztrack_uilang.txt`, `bzduplicates.dat`, `bz_zlines_purge.txt` and so on). Per-attribute rules are
+**UNKNOWN** except where a value equals a file that was read (`speedtest`, `backupsummary`).
+
+Glaze does post `clientversion.xml` since `70ef4a5` (`LiveClient::clientversion`, called from
+`bzengine/src/publish.rs`; production accepted it, P18), but its `bzpostinfo` part is the plain
+host-testimony XML (as `bzdatap.zip`), not the encoded `<info/>` above. The part has the right name, file name and kind
+only. This is R27. Whether the server reads the blob, or reacts to an install that never sends
+the official form, is **UNKNOWN**. To send the official form, Glaze needs the table above, the
+encoder, and a real source for each of the 114 attributes. It must **not** invent values or send
+a partial `<info/>`: that would be a Glaze-only format on a Backblaze destination. Several
+attributes are personal (`account`, `ipaddr_local`, `drives`, `aonlinename`) and need the user's
+consent. Experiment that settles the server side: run an official install with `clientversion.xml`
+blocked at the proxy for 48 hours and watch the dashboard and `sync_host_info` replies for changes.
+
+### Upload targets, retries and speed tests
+
+All of this is from machine 3 (`flows-20261211-110926`, 399 requests over 8.2 h; its `bztransmit`
+log, 11,056 lines) and the machine 2 flows, plus static reading of `bztransmit.exe` 10.0.4.1081.
+The log is read as UTC.
+
+**When targets are fetched (CONFIRMED).**
+
+| Question | Answer | Evidence |
+|---|---|---|
+| Before every batch? | **No.** Once per transmit process (one pass), after the pass's `sync_host_info` and before its first batch. A pass sent 13 batches (`708`, 15:48:38) and another 9 over 6 minutes (`992`) on a single fetch. | log `DoHttpPost_ToApiServersToRefreshUploadUrls_GetMany_bz_cvt_Back`, 22 `cache_miss` entries; flows: 21 non-speed fetches against 51 batch POSTs |
+| Even with nothing to send? | **Yes.** Passes that sent no batch still fetched (machine 3 requests 20, 53, 68, 81). | flows |
+| How many? | `numberOfUrlsNeeded: 4` (the reply has 4 targets, all different pods). The count is the number of upload threads (`num_bzcvt_requested=4`, `speed_num_threads=4`). Up to 4 batches are in flight, one per slot. | request body; `global_numThreadsWeAreUsingToSend=4` |
+| By time or count? | **Neither.** No expiry or batch limit was seen: the oldest target list in use was 6 minutes and 13 batches old. The refetch below is the only second fetch. | logs |
+| Is a target used more than once? | **Yes, many times.** A slot keeps its target for every batch of the pass (one target took 5 batches in 6 minutes; machine 3 batches 177-180 alternate between two targets). The 4 targets of one fetch took 3 to 5 batches each. | flows 160-180, log `Using BzVaultManyUploadFormat` |
+| After a failure? | Only when **both** attempts of one batch fail (below): one more `get_b1_upload_urls` (4 new targets, without `sync_host_info`), then the pass ends. Once, in 22 passes (flow 373). One failed first attempt that the fallback fixes causes no fetch (flow 382-383). | flows 358, 361, 373; log process 1072 |
+| Speed tests | One extra `get_b1_upload_urls` per test step, 1 target each (below). They make 42 of the 63 fetches in the capture. The pilot's 28 fetches for 22 batches are consistent with about 20 passes plus the tests of one or two passes. | flows |
+
+**How a batch is retried (CONFIRMED for the order and the 2-attempt limit; the exact fallback rule is INFERRED).**
+
+1. Every batch is posted to the primary target of its slot. If it fails, **one** more POST goes to the
+   slot's fallback target, a **different** target of the same four. Which one is **UNKNOWN**: the log's
+   primary/fallback pairs fit a simple rule (next target on a different pod) in only 3 of 9
+   passes checked. There is no
+   delay between the two (flows 358 and 361: same second; flows 159 and 161: the fallback goes
+   out as soon as the first refusal arrives). Strings: `bztrans_thread_push`,
+   `failed to upload first_attempt ... about to attempt fallback`, `FAILED_BOTH_FIRST_AND_FALLBACK_attempt`.
+2. The failure is classified only for statistics (`FirstHttpsRequestReturnedNothing`, `crc_failed`,
+   `sha1_mismatch`, `web_api_error: ... is too busy`, `not enough space`, and any other reason). The
+   fallback is tried for **every** kind, unless the fallback cvt equals the first one or is not
+   well formed. A 500 `interrupted`, a 503 `tome unavailable` and a connection error are treated
+   alike.
+3. The fallback body is the same batch with the target's cvt rewritten in the fguid and in every
+   `bz_done` line of the batch (`failed to overwrite CVT in 6_6_6 many_file_batch`; the line keeps the
+   cvt of the pod that accepted it). No resealing.
+4. If the fallback accepts, the slot **swaps** primary and fallback for the rest of the pass (log
+   `BEFORE_SWAP` and `AFTER_SWAP ... failed_first_succeeded_second_so_swapping`, 14:50:00): later
+   batches of that slot go to the working target first.
+5. If both fail, the batch is not retried in this process: the log has `failed_A_pod_parcel to
+   PodParcelCompletedDelivery_ProcessResults ... bailing`, the pass stops sending, refreshes the
+   targets once, builds the comb and exits normally. The files of that batch are sent again by a
+   later pass (the same 37,211-byte batch failed on both targets at flows 358/361 and went through
+   on the fallback in the pass 33 minutes later, flows 382/383). **No delay or back-off is coded
+   between passes**: `bzserv` starts the next pass on its own schedule (about every 3 to 6 minutes
+   while a backup runs on this machine).
+6. Counts on machine 3: 4 of 51 batch POSTs got HTTP 500 with reason `interrupted` (all within
+   0.2 s of the request), 1 pass in 22 lost a batch, 0 passes gave up on more than one batch.
+7. `speed_test_to_vault` is the exception: a 503 `tome unavailable` ends the whole test run, with
+   no fallback and no retry (5 of 42 steps got 503; the log shows the run ending at each); one repost is coded for a CRC failure only
+   (`U_F_F attempting repost once because crc_failed`).
+
+What Glaze does differently (code on main, 2026-12-11; the machine 2 flows below may come from the older `99916a1` binary, but `pod_post` and the `max_failures` loop are unchanged on main): it fetches once per pass but, for each batch,
+tries **every** target in order until one accepts (`LiveClient::pod_post`), so a refused batch
+costs up to 4 POSTs and the pass goes on to the next batch, stopping only after `max_failures`
+consecutive batches. The official client makes at most 2 attempts per batch and ends the pass
+on the first batch that loses both. See R26. **Not explained by anything in the captures:** why
+production answers Glaze with HTTP 500 `interrupted` on every target after about 4 accepted
+batches (machine 2, flows 186-201: batches 1 to 4 accepted by 4 different targets, then every
+later batch refused by all 4, including the first target again). Ruled out by the capture: age of
+the fguid timestamp at POST (official batches were accepted at 1 to 217 s old, Glaze's refused ones
+were 17 to 24 s old); request headers (the same set; Glaze writes them in lower case); size (Glaze
+1.2-1.3 MB, official accepted up to 2.4 MB); the sequence of targets (official slots reuse targets
+for hours). Open: Glaze sends one batch at a time and tries targets in turn; the official client
+has 4 thread slots (4 batches in flight is INFERRED from them and the interleaved log lines, not
+measured). A target that is still "busy" with the
+previous upload of the same `bz_auth_token` or hguid, or a limit of about one accepted upload per
+target per fetch, would fit. Experiment that separates them: (1) one fetch, 4 targets, 8
+batches sequentially with **one** target per slot reused after 40 s (the shortest reuse gap seen
+in the official capture); (2) the same with 4 batches in flight; (3) log the full reply of every 500
+(reason and fguid). Do not run it against production without the user's go-ahead.
+
+**Speed tests (R10).**
+
+| Question | Finding | Level |
+|---|---|---|
+| What | A run of 5 uploads of `speed_test_to_vault` bodies of about 10 KB, 10 KB, 100 KB, 1 MB and 10 MB (request sizes 10,954; 10,954; 103,114; 1,049,290; 10,486,474 bytes), each to a different pod. Each step is: `sync_host_info` with `is_speed_test=true`, `get_b1_upload_urls` (reply: 1 target), `POST <pod>/api/speed_test_to_vault`. Multipart with the `fguid` `4_h<hguid>_f9999999999999999_d<YYYYMMDD>_m<HHMMSS>_<cvt>` (the fileId `f9999999999999999` marks a test) and the bytes; the reply is `<response result="true" reason="none"/>`. | CONFIRMED (42 requests) |
+| Result use | The client logs kbit/s per step, writes `bzperf_lastspeedtest.txt` (`10KB_184__100KB_1736__1MB_10784__10MB_42200`), copies it into the `speedtest` attribute of the `clientversion.xml` post, and sends the **1 MB** result as `kbitspersec` in later `sync_host_info` posts (6 of 6 runs; `201` before the first run). | CONFIRMED |
+| Trigger | Once per `bztransmit` process, in the success path of a batch (`PodParcelCompletedDelivery_ProcessResults`, VA `0x1400f1800`, test at `0x1400f3edb`): when the process has uploaded at least **50 files** (a counter at `0x1407f3360`, plus the file count of each accepted batch), the flag "already done" at `0x1407b6835` is clear, and the setting `allow_network_tests` of `bzinfo.xml` is on. Otherwise the log says `NOT doing speedtests because customer has specified in GUI they do not want network tests`. Runs happened in passes that sent many batches (about 10 of the 22 passes); passes of one batch or a few files had none. | Code CONFIRMED; the 50-file threshold INFERRED from the code and the log (the file counts per pass were not all listed) |
+| Not the trigger | The "unthrottled upload measure" (`WeShouldMeasureUnthrottledUploadPerf`, `bzperf_measured_upload.xml`, `recommended_auto_throttle`) is a separate thing that times the first big upload of a process; it happened with and without tests. | CONFIRMED |
+| Failures | A 503 `tome unavailable` on a step (5 of 42 steps) ends the run; the next process tries again. | CONFIRMED |
+| Server-side effect | **UNKNOWN.** The `sync_host_info` reply is the same for `is_speed_test=true` and `false` (same 33 attributes; only `bzserver_time` differs), and `get_b1_upload_urls` returned 1 target. No capture shows throttling, `choke_level` or target choice changing after a run: `choke_level="9"` and `num_bzcvt_requested="0"` in every reply. The `speedthrottle=50` field of the sync did not change either. | UNKNOWN |
+
+Glaze sends none of this, so it keeps `kbitspersec=201`; the sync field is a client report, and
+production never answered differently to the two values in the captures. To settle the server side:
+on a throw-away official account, run 3 days with `allow_network_tests=f` (`bzinfo.xml`) and 3 days
+with it on, and compare the `choke_level` and `num_bzcvt_requested` of the replies and the
+upload speed reached.
+
+### Large files that move (R7)
+
+The official client has a **chunk-level dedup for large files** (static, INFERRED): when it
+splits a file over the large-file size into 10 MiB parts it hashes each part ("about to loop
+through the 10 MByte chunks"), looks the SHA-1 up in a table built from the existing large-file
+chunk ids (`LoadExistingLargeFileBzChunkFileIds`, "building cache of SHA1") and logs `PRE_DEDUP:
+... the best kind of dedup (pre_dedup) for chunk` when it finds one; the part is then written as
+a "no copy" chunk record (`bzlargefilechunknocopy_`, with `sha1ofMyChunkInOrigFile` and
+`originalLargeFileName`) and not uploaded, and the `bz_done` line is a dedup reference (`parse_e_dedup_ref`
+and `f_dedup_ref` strings). So a large file moved to a new path should cost a **full read and
+hash but no upload**. No capture contains a moved large file, so this is not observed. Experiment: on an official install
+with a 130 MiB random file already uploaded, move it to a new folder and capture the next two
+passes; expect 0 `upload_to_vault` calls and 13 dedup lines. Glaze today re-uploads
+(R7); small and medium files are already deduplicated by SHA-1 (`=` lines, P8).
 
 ### What "Inherit Backup State" is built from (structure CONFIRMED)
 
