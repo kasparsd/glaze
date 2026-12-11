@@ -25,15 +25,17 @@ outside work (captures, accounts, Apple enrolment).
 
 | # | Item | Priority | Complexity | Status | Notes |
 |---|---|---|---|---|---|
-| B1 | Capture sprint: E1 `bz_comb`, E5 inherit, F1/F3 vault download, F7 `list_b1_computers`, E6 real `bz_done` census | P0 | XL | Open | One week on a spare Mac with a throwaway account; every Backblaze gap waits on it ([protocol-parity.md](approach/protocol-parity.md#captures-that-unblock-step-4)) |
-| B2 | Upload `bz_comb` (build the container; `record_published`) | P0 | L | Blocked on E1 | Without it Backblaze can't list, restore or age out Glaze uploads, and may clean up their chunks |
-| B3 | Takeover verification, Stage 1 then Stage 2 (+30-day version-ageing check) | P0 | M | Blocked on B2 | [backblaze-takeover-verification.md](approach/backblaze-takeover-verification.md) |
-| B4 | `inherit` Stage 2: continue an official backup (hguid, fileIds, `bz_done` byte for byte) | P0 | L | Blocked on E1, E5 | Stage 1 (`--dry-run`) is done |
-| B5 | Fix `bz_done` assumptions from the E6 census (thread `u--`, `r_h` fguid, `-`/`!` shapes) | P0 | S | Blocked on E6 | One place: `bzkit::bzdone` |
-| B6 | Recovery from the official catalog via inherit (replace the Glaze catalog on Backblaze) | P1 | L | Blocked on E5 | |
+| B1 | Capture sprint: E1 `bz_comb`, E5 inherit, F1/F3 vault download, F7 `list_b1_computers`, E6 real `bz_done` census | P0 | XL | Mostly done 2026-12-11 | Done on Docker Wine with a test account: `bz_comb`, inherit, the `bz_done` census, sizing and dedup ([results](approach/protocol-parity.md#production-results-2026-12-11)). Still open: F1/F3 vault download, F7 |
+| B2 | Upload `bz_comb` (build the container; `record_published`) | P0 | L | Done `8a91054` | Production accepted it; the web restore lists Glaze's files and restored one byte-exact |
+| B3 | Takeover verification, Stage 1 then Stage 2 (+30-day version-ageing check) | P0 | M | Stage 1 passed 2026-12-11 | Outcome A on a test account; stage 2 and the 30-day re-check (2027-01-10) remain ([backblaze-takeover-verification.md](approach/backblaze-takeover-verification.md)) |
+| B4 | `inherit` Stage 2: continue an official backup (hguid, fileIds, `bz_done` byte for byte) | P0 | L | Done `e98dd26`, `1e588e9` | Passed on production (Windows, machine 2): every inherited path matched, 0 refused |
+| B5 | Fix `bz_done` assumptions from the E6 census (thread `u--`, `r_h` fguid, `-`/`!` shapes) | P0 | S | Done `e486dd1`, `cd27c71` | Flags, thread, part size, `=` lines, daily deletion check, `!` shape |
+| B6 | Recovery from the official catalog via inherit (replace the Glaze catalog on Backblaze) | P1 | L | Open | Inherit flow captured 2026-12-11; a Glaze inherit from Backblaze needs the person's sign-in (the request carries email, password and key fields) |
 | B7 | Prepared Backblaze restores: list `restoreinfo`, download `b2_url` ZIPs in Restore Files | P1 | M | Open | Tested against production for official uploads |
 | B8 | Local decryption on restore for Backblaze (vault download) | P2 | L | Blocked on F1/F3 | The privacy gain Backblaze turned down |
 | B9 | Rolled-back state detection (Safety Freeze equivalent) | P1 | M | Open | Refuse to publish an index older than the published catalog |
+| B10 | Round trip back to the official client: a fresh official install inherits a computer Glaze backs up | P0 | M | In progress | R1 in [protocol-parity.md](approach/protocol-parity.md#production-results-2026-12-11); machine 3 is set up |
+| B11 | Dashboard details from Glaze: drive name (`Drive_Unknown`), progress after a takeover, `onlinename` format, `clientversion.xml` | P1 | M | Open | R3 to R6 in the parity results |
 
 ### Engine (Rust)
 

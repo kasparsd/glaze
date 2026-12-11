@@ -8,6 +8,20 @@ Use a **test computer slot** on the account, never the family Mac's live backup:
 registers its own host (a new "computer" in the Backblaze dashboard), so the existing backup
 is untouched. Remove the test computer from the dashboard afterwards.
 
+## Result (2026-12-11): outcome A for stage 1
+
+Run on a test account, not the family Mac's backup. After catalog publication landed
+(`8a91054`), the Glaze test computer is listed in the dashboard (4,028 files / 1,549 MB, latest
+upload today) and its files appear in View/Restore Files. A file Glaze uploaded,
+`small/catalog-check.txt`, downloaded from the web restore byte-identical to the original
+(43 B, SHA-1 `c7b72ff78c77de12c00dec0335702cd10bd73174`). The full list of production checks
+and what is still open is in
+[protocol-parity.md](protocol-parity.md#production-results-2026-12-11).
+
+Still to do before the Backblaze app can be uninstalled anywhere: the stage 2 matrix below, the
+round trip back to the official client (R1 there), the 30-day re-check (due 2027-01-10) and
+licensing.
+
 ## Steps (about 20 minutes, plus Backblaze's restore preparation time)
 
 1. Build: `cargo build --release -p bzclient`.

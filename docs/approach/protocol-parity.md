@@ -18,6 +18,59 @@ This page lists where Glaze still differs, how sure we are of the official behav
 to close the gaps. Evidence labels follow [spec.md](../protocol/spec.md): CONFIRMED (seen on the
 wire), REPORTED (the client's author said so), ASSUMED.
 
+## Production results (2026-12-11)
+
+Run against a **test account** with three Docker Wine machines running the official Windows client
+10.0.4.1081 (machine 1 `glaze-bzwine`, machine 2 `glaze-bzwine2`, machine 3 `glaze-bzwine3`), a
+macOS Glaze host, and the Windows `bzclient.exe` under Wine on machine 2. Traffic was captured
+with mitmproxy; captures and `bzdata` snapshots stay under `captures/` (git-excluded: they hold
+tokens and keys). Every result below was seen on production, not on the emulator.
+
+| # | Check | Result | Evidence | Commit |
+|---|---|---|---|---|
+| P1 | Register a Glaze host (`at_install_time_add_host`) | **Pass** after the fix. Random 24-hex hguids got HTTP 400; the official layout (millisecond time in even digits, node id in odd digits, from `bzdoinstall.exe`) is accepted | Glaze sign-in on production; both captured official hguids decode to their install times | `e486dd1` |
+| P2 | `sync_host_info` authentication | **Pass.** Host public key as the `bzpostp` part, no `Authorization`, the official 24 fields. The old form got `empty_bzpostp` | Glaze backup on production | `e486dd1` |
+| P3 | Small-file batches (`upload_batch_of_files`) | **Pass.** 0 refused across about 4,000 files | Glaze runs, `bz_done` | `e486dd1`, `cd27c71` |
+| P4 | Large-file parts (`upload_to_vault`, 10 MiB) | **Pass.** 110, 120, 130 and 200 MiB files | Glaze runs | `e486dd1` |
+| P5 | Medium files (15,000,000 B to 100 MiB, alone by `upload_to_vault`) | **Pass** after the fix. A 25 MiB file sent as a batch got HTTP 400 `content_length_greater_than_maximum` (including on retry); by vault it is accepted | Glaze run, index shows 0 rejected | `cd27c71`, `1e588e9` |
+| P6 | Inner record (file's own `+` line, NUL, bytes) | **Pass.** Accepted on upload and restored byte-exact by Backblaze's web restore (P10) | 28 official chunks decrypted to derive it | `e486dd1` |
+| P7 | Resume an interrupted upload | **Pass.** Killed 130 MiB (3 of 13 parts accepted) and 200 MiB (8 of 20) uploads resumed without resending accepted parts | Glaze runs (batch counts and bytes) | `cc3ccdf` |
+| P8 | `=` dedup lines | **Pass.** 2,008 files moved to new paths were logged `=` and not uploaded; a copy (`hello-copy.txt`) appears in the restore tree | Glaze run, web restore tree | `cd27c71` |
+| P9 | Catalog publication (`upload_bzcomb`, state extras, `host_testimony`, `bz_comb_inventory`, `filecheck`) | **Pass.** First comb accepted; the dashboard lists the Glaze computer with 4,028 files / 1,549 MB, latest upload today, 0 remaining | Glaze run, secure.backblaze.com overview | `8a91054` |
+| P10 | Web restore of a file Glaze uploaded | **Pass.** `small/catalog-check.txt` listed in View/Restore Files; its single-file download was byte-identical (43 B, SHA-1 `c7b72ff78c77de12c00dec0335702cd10bd73174`) | Browser download compared with `cmp` | `8a91054` |
+| P11 | Official inherit, official client to official client | **Pass.** Machine 2 inherited machine 1's backup (hguid `c735…0819`); machine 2's own computer shows as `old_inactive_…(Divorced)` | Captured `inherit_backup_state_info_secure`, `inherit_backup_state_download_request` (×2, a `bzib` binary of about 115 KB) and `…_commit` | n/a |
+| P12 | Glaze takes over an official install (`bzclient inherit`, machine 2, Windows) | **Pass** after the fixes. Same hguid and cluster, 3,481 log lines kept byte for byte, every inherited path matched, 2,120 mtime-only files logged `= dp-` with no upload, 29 requests (308.7 MB of changed files), 0 refused. Before the fixes: `\\?\` path spelling matched no inherited path, and `ibs_code=none` drew `incorrect_ibs_code` and HTTP 500s | Glaze run on machine 2, captured flows | `e98dd26`, `1e588e9` |
+
+**What these prove.** Official client to Glaze works (P12), and Glaze's uploads are visible in and
+restorable from Backblaze's own web restore (P9, P10). The remaining half of the round trip,
+Glaze back to the official client, is R1 below.
+
+**Learned along the way.**
+- Inheriting through Backblaze sends the account email, password and private key as hex fields
+  (`hexemailaddr`, `hexpassword`, `hexprivkey`) in `inherit_backup_state_download_request`, so a
+  Glaze inherit *from Backblaze* (not from a local install) needs the person's sign-in.
+- `inherit_backup_state_info_secure` lists each computer with `support_inherit` and
+  `reason_not_supported`. Before P9 the Glaze computer showed `support_inherit="false"`,
+  `reason_not_supported="no_bzbackup_state_extras.bzff"` and `last_backup_date_gmt="0"`.
+- The official client also re-uploads files whose mtime lost its milliseconds (1,209 files after
+  the inherited payload was copied with second-resolution times). Glaze hashes such files and logs
+  `= dp-` instead, a client-side improvement.
+- Glaze now excludes what the official client excludes, including `/private/tmp`
+  (`ca4ba03`), so test payloads must live elsewhere (we used `~/glaze-bbtest-payload`).
+
+**Open results.**
+
+| # | Check | State |
+|---|---|---|
+| R1 | Round trip back: a fresh official install (machine 3) uses Inherit Backup State on a computer Glaze backs up, continues without re-uploading, and the web restore still lists Glaze's files | Machine 3 installed, waiting for sign-in; first check whether the Glaze computers now show `support_inherit="true"` |
+| R2 | Restore through Glaze from Backblaze (prepared restore ZIP or the Restore App's download) | Needs a capture of the restore flow |
+| R3 | Dashboard shows the Glaze computer's drive as `Drive_Unknown` | Glaze doesn't report the volume the way the official client does |
+| R4 | Dashboard shows "1,219 files / 188 MB remaining" for the computer Glaze took over | Progress fields Glaze sends in `sync_host_info` are not yet right after a takeover |
+| R5 | `onlinename` is a random 12-hex id, not `<hostname>_YYYY_MM_DD` | Open |
+| R6 | `clientversion.xml` not sent | Body encoding unknown |
+| R7 | Large files moved to a new path are re-uploaded (no dedup over 100 MiB) | Official behaviour UNKNOWN |
+| R8 | 30-day re-check that Glaze-only uploads don't age out or go stale | Due 2027-01-10 |
+
 ## Gaps today (2026-12-08)
 
 Gaps 1, 2 and 3 are closed (steps 1 and 2 below). Gap 4 is built, awaiting the production check: Glaze writes the `bz_done`
