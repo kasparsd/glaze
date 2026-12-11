@@ -1,0 +1,58 @@
+# Scenario test dependencies, pinned, for any machine and for CI. See e2e/README.md.
+#
+#   docker compose -f e2e/docker-compose.yml run --rm tools                     every scenario
+#   docker compose -f e2e/docker-compose.yml run --rm tools node e2e/run.ts <name>   one scenario
+#   docker compose -f e2e/docker-compose.yml up -d toxiproxy                    only the proxy (host runner, e2e/run-native)
+#
+# The Wine capture machines (tools/capture/wine) are separate and not part of this file.
+name: glaze-e2e
+
+services:
+  # Network faults (latency, slow link, connection cut) between bzclient and the emulator.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    ports:
+      - "8474:8474"            # control API
+      - "28000-28099:28000-28099"  # listeners the runner creates, one per scenario
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # The runner: Node, Rust, cargo-insta, mitmproxy. The runner starts one emulator (BZ_DEBUG on)
+  # per scenario inside this container, so scenarios keep separate state and run in parallel;
+  # Toxiproxy reaches it by this container's address.
+  tools:
+    build:
+      context: ..
+      dockerfile: e2e/docker/Dockerfile.tools
+    depends_on: [toxiproxy]
+    entrypoint: ["/repo/e2e/docker/tools-entrypoint.sh"]
+    command: ["node", "e2e/run.ts", "all"]
+    volumes:
+      - ..:/repo
+      - node_modules:/repo/node_modules
+      - cargo_registry:/usr/local/cargo/registry
+      - cargo_target:/cache/target
+    environment:
+      E2E_JOBS: ${E2E_JOBS:-4}
+      E2E_SHAPES_OUT: /repo/target/e2e-shapes
+
+  # An emulator with the debug routes on, for poking at by hand (http://localhost:8081); the
+  # runner does not use it.
+  emulator:
+    profiles: ["manual"]
+    build:
+      context: ..
+      dockerfile: apps/emulator/Dockerfile
+    environment:
+      BZ_TIER: all
+      BZ_DEBUG: "1"
+      PORT: "8080"
+      BZ_DATA_DIR: /data
+      BZ_AUTH_MODE: owner
+      BZ_OWNER_PASSWORD: pw-1
+    ports: ["8081:8080"]
+
+volumes:
+  node_modules:
+  cargo_registry:
+  cargo_target:

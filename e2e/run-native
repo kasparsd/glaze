@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs the scenarios with a bzclient built on this machine (macOS or Linux), with Toxiproxy in
+# Docker. Usage: e2e/run-native [all | <scenario> ...]     (default: all)
+#   BZCLIENT_BIN  the bzclient to test (default: builds target/debug/bzclient)
+#   E2E_NO_PROXY=1  skip Toxiproxy (the network-faults scenario then reports itself skipped)
+set -e
+cd "$(dirname "$0")/.."
+if [ -z "$BZCLIENT_BIN" ]; then cargo build -p bzclient; fi
+if [ -z "$E2E_NO_PROXY" ]; then
+  docker compose -f e2e/docker-compose.yml up -d toxiproxy
+  export E2E_TOXIPROXY_API=http://127.0.0.1:8474
+fi
+export E2E_SHAPES_OUT="${E2E_SHAPES_OUT:-$PWD/target/e2e-shapes}"
+if [ "$#" -eq 0 ] || [ "$1" = all ]; then exec node e2e/run.ts all; fi
+if [ "$#" -eq 1 ]; then exec node e2e/run.ts "$1"; fi
+exec node e2e/run.ts all "$@"

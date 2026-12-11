@@ -47,7 +47,7 @@ function openEntry(h: live.LiveHost, rec: live.ChunkRecord): Entry | null {
     if (line.length !== 14 || line[1] !== '+' || !(line[7] ?? '').startsWith('k0_')) return null;
     return {
       fileId: rec.fileId, stamp: rec.stamp, fguid: line[4]!, sha1: line[8]!, size: Number(line[12]), path: line[13]!,
-      createMs: Number(line[9]), modMs: Number(line[10]), data: inner.subarray(8 + n + 1),
+      createMs: parseInt(line[9]!, 16), modMs: parseInt(line[10]!, 16), data: inner.subarray(8 + n + 1),
     };
   } catch { return null; }
 }

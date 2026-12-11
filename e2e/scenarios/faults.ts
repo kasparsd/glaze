@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { check, bz, journal, resetDebug, setFaults, seedSignin, seedHosts, officialStyleClient, clientForSeeded, restoreViaAccount, onPlatform, tmp, type Scenario } from '../lib/harness.ts';
+
+const scenario: Scenario = {
+  snapshotShapes: false, // which retries and catalog checks happen depends on timing under faults
+  name: 'faults',
+  about: 'scripted server faults: HTTP 500 from the first upload targets, 429 from filecheck, incorrect_ibs_code, a refused vault upload',
+  source: 'wine-machine2 flows (HTTP 500 from two pods before the third accepted, R9; incorrect_ibs_code, P12). The official client\'s retry order and delays are UNKNOWN: these checks pin what Glaze does',
+  async run() {
+    await seedSignin('default');
+    const c = await officialStyleClient();
+    const file = (name: string, body: string | Buffer): string => { const p = path.join(tmp, name); fs.writeFileSync(p, body); return p; };
+
+    // 1. HTTP 500 from the first two of three upload targets on the next batch.
+    await resetDebug();
+    await setFaults({ uploadTargets: 3, faults: [
+      { path: '/api/upload_batch_of_files', pod: 0, status: 500, times: 1 },
+      { path: '/api/upload_batch_of_files', pod: 1, status: 500, times: 1 },
+    ] });
+    const f1 = file('fault-1.txt', 'first file, through two failing pods\n');
+    let r = bz(['push', f1], {}, c.data);
+    let j = (await journal()).filter((e) => e.path === '/api/upload_batch_of_files');
+    check(r.ok && j.map((e) => `${e.pod}:${e.status}`).join(' ') === '0:500 1:500 2:200',
+      'a batch refused (500) by the first two targets is accepted by the third, each target tried once in order', `${r.out}\n${j.map((e) => `${e.pod}:${e.status}`).join(' ')}`);
+    const back = path.join(tmp, 'fault-1.back');
+    r = await restoreViaAccount(c.hguid, f1, back);
+    check(r.ok && fs.readFileSync(path.join(back, ...f1.split(path.sep).filter(Boolean)), 'utf8') === fs.readFileSync(f1, 'utf8'), 'the file the third target accepted restores through the account', r.out);
+
+    // 2. Every target refuses the batch: the pass fails, nothing is marked uploaded, the next pass sends it.
+    await resetDebug();
+    await setFaults({ uploadTargets: 2, faults: [
+      { path: '/api/upload_batch_of_files', pod: 0, status: 500, times: 2 },
+      { path: '/api/upload_batch_of_files', pod: 1, status: 500, times: 2 },
+    ] });
+    const f2 = file('fault-2.txt', 'second file, every target refuses\n');
+    r = bz(['push', f2], {}, c.data);
+    const failed = (await journal()).filter((e) => e.path === '/api/upload_batch_of_files').length;
+    check(failed >= 2 && /refused|rejected|failed|error/i.test(r.out), 'when every target answers 500 the push reports the failure', `${failed} tries\n${r.out}`);
+    await resetDebug();
+    r = bz(['push', f2], {}, c.data);
+    check(r.ok && r.out.includes('0 refused'), 'the next push sends the file once the targets accept it', r.out);
+
+    // 3. filecheck answers 429 (the filecheck follows a testimony, which needs the machine's volumes: macOS): the pass still finishes (the upload is safe); the catalog check is retried by a later pass.
+    if (onPlatform(['darwin'], 'the 429 from filecheck (the pass reaches filecheck only with a testimony)')) {
+    await resetDebug();
+    await setFaults({ faults: [{ path: '/api/filecheck', status: 429, times: 1 }] });
+    const f3 = file('fault-3.txt', 'third file, filecheck is rate limited\n');
+    r = bz(['push', f3], {}, c.data);
+    const fc = (await journal()).filter((e) => e.path === '/api/filecheck');
+    check(r.ok && r.out.includes('0 refused') && fc.length >= 1 && fc[0]!.status === 429, 'a 429 from filecheck does not fail the upload pass', `${r.out}\n${fc.map((e) => e.status).join(' ')}`);
+    }
+
+    // 4. incorrect_ibs_code: a taken-over host expects its inherit code in every sync_host_info.
+    const [h] = await seedHosts([{ name: 'seeded-inherited', ibsCode: 'ibs_0123456789abcdef01234567' }]);
+    await resetDebug();
+    const without = clientForSeeded(h!);
+    const f4 = file('fault-4.txt', 'fourth file, wrong inherit code\n');
+    r = bz(['push', f4], {}, without.data);
+    const sync = (await journal()).filter((e) => e.path === '/api/sync_host_info');
+    check(!r.ok && sync.length >= 1 && sync.every((e) => e.status === 500), 'sync_host_info with the wrong ibs_code is refused (500) and the push fails', `${r.out}\n${sync.map((e) => e.status).join(' ')}`);
+    const withCode = clientForSeeded(h!, 'ibs_0123456789abcdef01234567', path.join(tmp, 'seeded-with-code'));
+    r = bz(['push', f4], {}, withCode.data);
+    check(r.ok && r.out.includes('0 refused'), 'with the host\'s inherit code the same push succeeds', r.out);
+
+    // 5. The vault refusal, by the generic fault (the older switch is exercised in `sizes`): the file is refused
+    // once, reported as such, and a later push sends it.
+    await resetDebug();
+    await setFaults({ faults: [{ path: '/api/upload_to_vault', status: 400, reason: 'content_length_greater_than_maximum', times: 1 }] });
+    const big = file('fault-5.bin', crypto.randomBytes(20 * 1024 * 1024));
+    r = bz(['push', big], {}, c.data);
+    let v = (await journal()).filter((e) => e.path === '/api/upload_to_vault');
+    check(!r.ok || r.out.includes('1 refused'), 'a refused vault upload is reported as refused', `${r.out}\n${v.map((e) => e.status).join(' ')}`);
+    check(v.length === 1 && v[0]!.status === 400, 'the refused vault upload is tried once per pass, not in a loop', v.map((e) => e.status).join(' '));
+    r = bz(['push', big], {}, c.data);
+    v = (await journal()).filter((e) => e.path === '/api/upload_to_vault');
+    check(r.ok && v.at(-1)!.status === 200, 'the next push sends it by the vault', `${r.out}\n${v.map((e) => e.status).join(' ')}`);
+  },
+};
+export default scenario;

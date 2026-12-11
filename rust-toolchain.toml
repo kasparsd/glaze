@@ -1,0 +1,5 @@
+# The Rust toolchain every build uses (host with rustup, the e2e tools image, CI).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

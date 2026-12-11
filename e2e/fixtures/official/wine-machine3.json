@@ -1,0 +1,1146 @@
+{
+ "capture": "wine-machine3",
+ "calls": 390,
+ "endpoints": {
+  "GET /api2/get_server_time": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept"
+    ],
+    "content_type": "",
+    "user_agent": "BackblazeInstaller/10.0.4.1081",
+    "query": [],
+    "body": "empty"
+   },
+   "variants": 0
+  },
+  "POST /b2api/v1/b2_create_session": {
+   "count": 4,
+   "statuses": {
+    "200": 4
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "BackblazeInstaller/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "identity": {
+       "identityType": "enum:accountEmail",
+       "email": "email"
+      },
+      "clientInfo": {
+       "deviceName": "text",
+       "clientType": "enum:com/backblaze/backup/win"
+      }
+     }
+    }
+   },
+   "variants": 2
+  },
+  "POST /b2api/v1/b2_close_session": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "BackblazeInstaller/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "authToken": "b64"
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /b2api/v1/b2_present_credentials": {
+   "count": 6,
+   "statuses": {
+    "200": 6
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "BackblazeInstaller/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "credentials": {
+       "credentialsType": "enum:password|enum:totp",
+       "password": "text",
+       "code": "digits",
+       "enableTrustedClient": "bool",
+       "?": [
+        "code",
+        "enableTrustedClient",
+        "password"
+       ]
+      },
+      "infoRequested": [
+       "array",
+       "enum:accountProfile|enum:b2Profile|enum:legacyTreeRestore|enum:marketing"
+      ],
+      "authToken": "b64"
+     }
+    }
+   },
+   "variants": 5
+  },
+  "POST /api2/at_install_time_add_host": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "BackblazeInstaller/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "accountId": "hex",
+      "hguid": "hex24",
+      "nqhostHex": "hex",
+      "privateKey": "pem",
+      "version": "enum:10.0.4.1081"
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/sync_host_info": {
+   "count": 93,
+   "statuses": {
+    "200": 93
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "bzchk",
+       "value": "enum:1234"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "is_speed_test",
+       "value": "enum:false|enum:true"
+      },
+      {
+       "name": "recommend_server_skip_write",
+       "value": "text"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "nqhost_hex",
+       "value": "hex"
+      },
+      {
+       "name": "nqhost_dirty",
+       "value": "text"
+      },
+      {
+       "name": "try_to_use_license",
+       "value": "text"
+      },
+      {
+       "name": "try_to_use_prepaid_code",
+       "value": "text"
+      },
+      {
+       "name": "top_level_drive_name_hex",
+       "value": "text"
+      },
+      {
+       "name": "num_bzcvt_requested",
+       "value": "digits"
+      },
+      {
+       "name": "totfiles",
+       "value": "digits"
+      },
+      {
+       "name": "curbytes",
+       "value": "digits"
+      },
+      {
+       "name": "totbytes",
+       "value": "digits"
+      },
+      {
+       "name": "lastbackup",
+       "value": "digits"
+      },
+      {
+       "name": "last_file_uploaded_gmt",
+       "value": "digits14|text"
+      },
+      {
+       "name": "plat",
+       "value": "enum:win32"
+      },
+      {
+       "name": "speedthrottle",
+       "value": "digits"
+      },
+      {
+       "name": "kbitspersec",
+       "value": "digits"
+      },
+      {
+       "name": "backup_stage",
+       "value": "enum:initial_backup|enum:steady_state"
+      },
+      {
+       "name": "previous_bzstorageid",
+       "value": "text"
+      },
+      {
+       "name": "bzauthenticatemethod",
+       "value": "enum:actualkey"
+      },
+      {
+       "name": "bzpostp",
+       "filename": "bzdatap.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 91
+  },
+  "POST /api/upload_backup_state_extras": {
+   "count": 2,
+   "statuses": {
+    "200": 2
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "bzchk",
+       "value": "enum:123456789"
+      },
+      {
+       "name": "bz_auth_token",
+       "value": "b64"
+      },
+      {
+       "name": "bzdata",
+       "filename": "bzdataz.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/clientversion.xml": {
+   "count": 7,
+   "statuses": {
+    "200": 7
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "bzchk",
+       "value": "enum:1234"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "bzpostinfo",
+       "filename": "bzdatap.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/bz_comb_inventory": {
+   "count": 36,
+   "statuses": {
+    "200": 36
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "BzCombInventory/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "accountId": "hex",
+      "hguid": "hex24"
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /api2/get_b1_upload_urls": {
+   "count": 63,
+   "statuses": {
+    "200": 63
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "hguid": "hex24",
+      "numberOfUrlsNeeded": "int",
+      "authToken": "b64"
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/host_testimony": {
+   "count": 37,
+   "statuses": {
+    "200": 37
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "bzchk",
+       "value": "enum:0123456789"
+      },
+      {
+       "name": "bz_auth_token",
+       "value": "b64"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "bzpost_data_numbytes",
+       "value": "digits"
+      },
+      {
+       "name": "bzpostinfo",
+       "filename": "bzdatat.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/upload_batch_of_files": {
+   "count": 51,
+   "statuses": {
+    "200": 47,
+    "500": 4
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Type",
+     "Authorization",
+     "Content-Length"
+    ],
+    "content_type": "text/xml",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": "binary"
+   },
+   "variants": 0
+  },
+  "POST /api/upload_bzcomb": {
+   "count": 7,
+   "statuses": {
+    "200": 7
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "dstfilename",
+       "value": "text"
+      },
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "bzsanity",
+       "value": "text"
+      },
+      {
+       "name": "bz_auth_token",
+       "value": "b64"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "bzdata",
+       "filename": "bzdataz.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/filecheck": {
+   "count": 8,
+   "statuses": {
+    "200": 7,
+    "429": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "bzchk",
+       "value": "enum:1234"
+      },
+      {
+       "name": "hguid",
+       "value": "hex24"
+      },
+      {
+       "name": "bz_auth_token",
+       "value": "b64"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "bzdata",
+       "filename": "bzdataz.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/inherit_backup_state_info_secure": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "bzsanity",
+       "value": "digits"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "hexemailaddr",
+       "value": "hex"
+      },
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/inherit_backup_state_download_request": {
+   "count": 2,
+   "statuses": {
+    "200": 2
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "hexemailaddr",
+       "value": "hex"
+      },
+      {
+       "name": "hexpassword",
+       "value": "hex40"
+      },
+      {
+       "name": "hexprivkey",
+       "value": "text"
+      },
+      {
+       "name": "bzsanity",
+       "value": "digits"
+      },
+      {
+       "name": "hguid_making_request",
+       "value": "hex24"
+      },
+      {
+       "name": "hguid_to_inherit_from",
+       "value": "hex24"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "request_which_clump_number",
+       "value": "digits"
+      },
+      {
+       "name": "request_firstbyteindex",
+       "value": "digits"
+      },
+      {
+       "name": "request_max_numbytes",
+       "value": "digits"
+      },
+      {
+       "name": "bzpostp",
+       "filename": "bzdatap.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/inherit_backup_state_download_commit": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "version",
+       "value": "enum:10.0.4.1081"
+      },
+      {
+       "name": "cluster_num",
+       "value": "cluster"
+      },
+      {
+       "name": "hexemailaddr",
+       "value": "hex"
+      },
+      {
+       "name": "hexpassword",
+       "value": "hex40"
+      },
+      {
+       "name": "hexprivkey",
+       "value": "text"
+      },
+      {
+       "name": "bzsanity",
+       "value": "digits"
+      },
+      {
+       "name": "hguid_making_request",
+       "value": "hex24"
+      },
+      {
+       "name": "hguid_to_inherit_from",
+       "value": "hex24"
+      },
+      {
+       "name": "ibs_code",
+       "value": "text"
+      },
+      {
+       "name": "bzpostp",
+       "filename": "bzdatap.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  },
+  "POST /api2/list_b1_computers": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Account-Id",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [
+     "bz_device_id",
+     "bz_user_id",
+     "cluster_num"
+    ],
+    "body": {
+     "json": {}
+    }
+   },
+   "variants": 0
+  },
+  "POST /api2/user_b1_build_file_tree": {
+   "count": 23,
+   "statuses": {
+    "200": 23
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Account-Id",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "action": "b64|enum:folders_and_files|enum:load_tree|enum:update_file|enum:update_folder|enum:user_b1_candidate_list_status",
+      "beginBackupTime": "enum:begin",
+      "clusterNum": "cluster",
+      "dataType": "enum:json",
+      "folderId": "digits|text",
+      "hexTopLevelDriveName": "empty",
+      "hguid": "hex24",
+      "lastBackupTime": "enum:now",
+      "loadingNumOfFiles": "digits",
+      "reload": "bool",
+      "checked": "bool",
+      "fileId": "hex16",
+      "restoreId": "b64",
+      "?": [
+       "checked",
+       "dataType",
+       "fileId",
+       "folderId",
+       "hexTopLevelDriveName",
+       "loadingNumOfFiles",
+       "reload",
+       "restoreId"
+      ]
+     }
+    },
+    "other_header_orders": true
+   },
+   "variants": 22
+  },
+  "GET /file/*": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept"
+    ],
+    "content_type": "",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [
+     "Authorization"
+    ],
+    "body": "empty"
+   },
+   "variants": 0
+  },
+  "POST /api/download_b1_files_from_vault": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Account-Id",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "accountId": "hex",
+      "clusterNum": "cluster",
+      "hguid": "hex24",
+      "listOfFileIdsToRestore": [
+       "array",
+       {
+        "fguid": "b64",
+        "sha1": "hex40"
+       }
+      ],
+      "version": "enum:10.0.4.1081"
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /api2/upload_restore_stats": {
+   "count": 1,
+   "statuses": {
+    "200": 1
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Authorization",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "application/x-www-form-urlencoded",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "json": {
+      "accountId": "hex",
+      "restoreId": "b64",
+      "hguid": "hex24",
+      "os": "enum:win",
+      "method": "enum:app",
+      "startTimeMillis": "int",
+      "finishTimeMillis": "int",
+      "restoreSuccess": "bool",
+      "filesSelectedForRestore": "int",
+      "filesSuccessfullyRestored": "int",
+      "filesFailedToRestore": "int",
+      "bytesSelectedForRestore": "int",
+      "bytesSuccessfullyRestored": "int",
+      "bytesFailedToRestore": "int",
+      "corruptedFiles": "int",
+      "corruptedBytes": "int",
+      "missingChunks": "bool",
+      "systemInfo": {
+       "exe.arch": "text",
+       "exe.version": "text",
+       "hw.cpu.brand_string": "text",
+       "hw.memsize": "int",
+       "hw.model": "text",
+       "os.type": "text",
+       "os.version": "text",
+       "storage": [
+        "array",
+        {
+         "boot_drive": "bool",
+         "case_sensitive": "bool",
+         "filepath": "text",
+         "filesystem": "text",
+         "free_bytes": "int",
+         "readable": "bool",
+         "removable": "bool",
+         "selected_for_backup": "bool",
+         "total_bytes": "int",
+         "type": "text",
+         "user_readable_name": "text",
+         "writable": "bool"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "variants": 0
+  },
+  "POST /api/speed_test_to_vault": {
+   "count": 42,
+   "statuses": {
+    "200": 37,
+    "503": 5
+   },
+   "request": {
+    "host": "N.N.N.N",
+    "headers": [
+     "Host",
+     "User-Agent",
+     "Accept",
+     "Content-Length",
+     "Content-Type"
+    ],
+    "content_type": "multipart/form-data",
+    "user_agent": "backblaze_agent/10.0.4.1081",
+    "query": [],
+    "body": {
+     "multipart": [
+      {
+       "name": "bz_auth_token",
+       "value": "b64"
+      },
+      {
+       "name": "fguid",
+       "value": "b64"
+      },
+      {
+       "name": "bz_sha1",
+       "value": "hex40"
+      },
+      {
+       "name": "bzdata",
+       "filename": "bzdataz.zip",
+       "content_type": "binary",
+       "value": "binary"
+      }
+     ]
+    }
+   },
+   "variants": 0
+  }
+ },
+ "flows": {
+  "signin": [
+   "POST /b2api/v1/b2_create_session",
+   "POST /b2api/v1/b2_close_session",
+   "POST /b2api/v1/b2_create_session",
+   "POST /b2api/v1/b2_present_credentials",
+   "POST /api2/at_install_time_add_host"
+  ],
+  "catalog": [
+   "POST /api/host_testimony",
+   "POST /api/upload_batch_of_files",
+   "POST /api/host_testimony",
+   "POST /api/sync_host_info",
+   "POST /api/bz_comb_inventory",
+   "POST /api/sync_host_info",
+   "POST /api2/get_b1_upload_urls",
+   "POST /api/host_testimony",
+   "POST /api/upload_bzcomb",
+   "POST /api/upload_backup_state_extras",
+   "POST /api/bz_comb_inventory",
+   "POST /api/filecheck"
+  ],
+  "takeover": [
+   "POST /api/inherit_backup_state_info_secure",
+   "POST /api/inherit_backup_state_download_request",
+   "POST /api/inherit_backup_state_download_commit"
+  ],
+  "restore": [
+   "POST /api2/list_b1_computers",
+   "POST /api2/user_b1_build_file_tree",
+   "GET /file/*",
+   "POST /api/download_b1_files_from_vault",
+   "POST /api2/upload_restore_stats"
+  ]
+ },
+ "timing": {
+  "POST /api/clientversion.xml": {
+   "calls": 7,
+   "gap_s_min": 352,
+   "gap_s_median": 3620,
+   "gap_s_max": 3629
+  },
+  "POST /api/sync_host_info": {
+   "calls": 93,
+   "gap_s_min": 1,
+   "gap_s_median": 6,
+   "gap_s_max": 3588
+  },
+  "POST /api/filecheck": {
+   "calls": 8,
+   "gap_s_min": 1,
+   "gap_s_median": 2781,
+   "gap_s_max": 3622
+  },
+  "POST /api/bz_comb_inventory": {
+   "calls": 36,
+   "gap_s_min": 1,
+   "gap_s_median": 190,
+   "gap_s_max": 3601
+  },
+  "POST /api/host_testimony": {
+   "calls": 37,
+   "gap_s_min": 0,
+   "gap_s_median": 329,
+   "gap_s_max": 3247
+  }
+ },
+ "between_clientversion": [
+  {
+   "sync_host_info": 4,
+   "batches": 1
+  },
+  {
+   "sync_host_info": 7,
+   "batches": 1
+  },
+  {
+   "sync_host_info": 3,
+   "batches": 0
+  },
+  {
+   "sync_host_info": 4,
+   "batches": 0
+  },
+  {
+   "sync_host_info": 39,
+   "batches": 23
+  },
+  {
+   "sync_host_info": 31,
+   "batches": 24
+  }
+ ]
+}

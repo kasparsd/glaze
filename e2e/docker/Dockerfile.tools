@@ -1,0 +1,31 @@
+# The scenario toolbox: Node (the runner and the emulator), a Rust toolchain with cargo-insta
+# (builds a Linux bzclient, snapshots request shapes) and mitmproxy (capture-to-fixture export).
+# Versions are pinned; the Rust version matches /rust-toolchain.toml.
+#   docker compose -f e2e/docker-compose.yml build tools
+FROM node:24.11.1-bookworm-slim AS node
+
+FROM rust:1.100.1-bookworm
+ARG CARGO_INSTALL_INSTA=1.49.0
+ARG MITMPROXY=12.3.1
+ARG TARGETARCH
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+RUN case "$TARGETARCH" in arm64) A=aarch64;; *) A=x86_64;; esac \
+ && curl -fsSL "https://downloads.mitmproxy.org/${MITMPROXY}/mitmproxy-${MITMPROXY}-linux-${A}.tar.gz" | tar -xz -C /usr/local/bin mitmdump \
+ && mitmdump --version | head -1
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN cargo install cargo-insta --version "=${CARGO_INSTALL_INSTA}" --locked
+
+# The repository is bind-mounted at /repo; build output, cargo and npm caches live in named volumes.
+ENV CARGO_TARGET_DIR=/cache/target \
+    CARGO_HOME=/usr/local/cargo \
+    E2E_IN_DOCKER=1
+WORKDIR /repo
+# The entrypoint (e2e/docker/tools-entrypoint.sh) comes from the bind-mounted repo, so edits need no rebuild.
+ENTRYPOINT ["/repo/e2e/docker/tools-entrypoint.sh"]
+CMD ["node", "e2e/run.ts", "all"]

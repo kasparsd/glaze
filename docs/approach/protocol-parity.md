@@ -74,6 +74,7 @@ restorable from Backblaze's own web restore (P9, P10), and Glaze back to the off
 | R8 | 30-day re-check that Glaze-only uploads don't age out or go stale | Due 2027-01-10 |
 | R9 | One batch got HTTP 500 from two upload targets before the third accepted it (machine 2 Glaze pass with the catalog, 2026-12-11) | Glaze's retry moved on as designed; whether the official client retries the same way (target order, delays, give-up point) is not checked |
 | R10 | The official client also uploads speed tests (`speed_test_to_vault`): about 25.7 MB of 57.9 MB in the Windows benchmark pilot, 2026-12-11; Glaze sends none | A client-side behaviour, so Glaze may skip it; confirm that skipping has no server-side effect (throttling, the `is_speed_test` field in `sync_host_info`) |
+| R11 | Request shapes (e2e `official-shapes`, `restore-seeded`, fixtures made from the captures by `e2e/fixtures/make-fixtures.sh`): Glaze labels the JSON bodies of `b2_create_session`, `b2_present_credentials` and the restore calls `application/json` and writes keys alphabetically; the official clients send `application/x-www-form-urlencoded` and their own key order. Restore stats from a Mac also differ in `os` and the `systemInfo.hw` / `storage` keys | Production accepted all of it (P1, P17). Pinned by the scenarios so a change shows up; bring the labels and key order to the official form when cheap (INFERRED harmless, not tested against production) |
 
 ## Gaps today (2026-12-08)
 

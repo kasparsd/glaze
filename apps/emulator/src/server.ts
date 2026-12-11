@@ -13,6 +13,7 @@ import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
 import live, { setRefuseVault } from './routes/live.ts';
 import glaze from './routes/glaze.ts';
+import debugRoutes, { debugMiddleware, podRewrite } from './routes/debug.ts';
 import restoreApp, { debugRestoreStats } from './routes/restoreapp.ts';
 import catalog, { debugView as debugCatalog } from './routes/catalog.ts';
 import * as authStore from './auth/store.ts';
@@ -29,6 +30,7 @@ const generatedOwnerPassword = TIER === 'all' && authConfig.mode === 'owner' ? o
 const app = express();
 app.disable('x-powered-by');
 app.use(morgan(process.env.LOG_FORMAT || 'tiny'));
+if (process.env.BZ_DEBUG === '1') app.use(podRewrite);
 
 // Binary endpoints: bzcomb uploads + state blobs come as raw octet-stream.
 const RAW_PATHS = [
@@ -58,6 +60,7 @@ app.use(express.raw({ type: 'multipart/form-data', limit: '32mb' }));
 app.use(express.json({ limit: '32mb' }));
 app.use(express.urlencoded({ extended: true, limit: '32mb' }));
 
+if (process.env.BZ_DEBUG === '1') { app.use(debugMiddleware); app.use(debugRoutes); }
 app.get('/healthz', (_req: Request, res: Response) => res.json({ ok: true, tier: TIER }));
 app.get('/', (_req: Request, res: Response) => res.json({
   service: 'backblaze-backend-emulator', tier: TIER, version: '10.0.4.1082',

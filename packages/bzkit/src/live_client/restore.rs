@@ -332,7 +332,7 @@ impl LiveClient {
             s.account_id
         );
         let data = self
-            .restore_post(&url, &Value::Null, &s.auth_token, Some(&s.account_id))
+            .restore_post(&url, &json!({}), &s.auth_token, Some(&s.account_id))
             .await?;
         let j: Value = serde_json::from_slice(&data).map_err(|e| BzError::Api(e.to_string()))?;
         Ok(j.as_array()

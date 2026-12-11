@@ -28,6 +28,9 @@ import authRouter from '../auth/router.ts';
 import { accountForInstall, accountForSync } from '../auth/sessions.ts';
 import { b2Error, publicUrl } from '../lib/http.ts';
 import { noteSync } from './catalog.ts';
+import { uploadTargets, expectedIbs } from './debug.ts';
+
+const debugOn = process.env.BZ_DEBUG === '1';
 
 const r: Router = Router();
 
@@ -113,6 +116,9 @@ r.post('/api/sync_host_info', (req: Request, res: Response, next: NextFunction) 
     if (!isHostPublicKey(h, keyPem)) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
   }
   if (f.bzchk !== '1234') return xmlResponse(res, 400, { result: 'false', reason: 'bad_bzchk' });
+  // A seeded host (debug) that was taken over expects the inherit code it was given (production: `incorrect_ibs_code`, HTTP 500, CONFIRMED by status; body MODELLED).
+  const wantIbs = debugOn ? expectedIbs(h.hguid) : undefined;
+  if (wantIbs !== undefined && f.ibs_code !== wantIbs) return xmlResponse(res, 500, { result: 'false', reason: 'none', ibs_err: 'incorrect_ibs_code' });
 
   live.touchHost(h.hguid);
   noteSync(h.hguid, f);
@@ -132,7 +138,7 @@ r.post('/api2/get_b1_upload_urls', (req: Request, res: Response) => {
   const t = live.writeToken(b.authToken);
   if (!t || t.hguid !== b.hguid) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired bz_auth_token');
   // One pod: this server. The protocol allows several; the client rotates through them.
-  res.json({ uploadTargets: [{ cvt: t.cvt, url: publicUrl(req) }] });
+  res.json({ uploadTargets: debugOn ? uploadTargets(t.cvt, publicUrl(req)) : [{ cvt: t.cvt, url: publicUrl(req) }] });
 });
 
 // ---------------------------------------------------------------------------

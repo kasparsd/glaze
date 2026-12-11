@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/bzclient", "packages/bzkit", "packages/bzengine"]
+members = ["apps/bzclient", "packages/bzkit", "packages/bzengine", "e2e/request-shapes"]
 resolver = "2"
 
 [workspace.package]

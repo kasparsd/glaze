@@ -277,7 +277,9 @@ export function hostPublicKeyPem(privateKey: string): string | null {
   try { return createPublicKey(createPrivateKey(privateKey)).export({ type: 'spki', format: 'pem' }).toString(); }
   catch { return null; }
 }
-export function touchHost(hguid: string): void { conn().st.touchHost.run(Date.now(), hguid); }
+export function touchHost(hguid: string, at = Date.now()): void { conn().st.touchHost.run(at, hguid); }
+/** Test aid (seeds): set a host's license state. */
+export function setLicense(hguid: string, license: string): void { conn().db.prepare('UPDATE hosts SET license = ? WHERE hguid = ?').run(license, hguid); }
 
 export function hostsForAccount(accountId: string): LiveHost[] {
   return (conn().st.hostsForAccount.all(accountId) as unknown as HostRow[]).map(toHost);

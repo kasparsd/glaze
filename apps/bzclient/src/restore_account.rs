@@ -228,7 +228,10 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
                         .open(&dest)
                         .and_then(|f| f.set_modified(t))
                     {
-                        eprintln!("warning: {}: modification time not set ({e})", dest.display());
+                        eprintln!(
+                            "warning: {}: modification time not set ({e})",
+                            dest.display()
+                        );
                     }
                 }
                 st.restored_files += 1;
