@@ -40,10 +40,11 @@ tokens and keys). Every result below was seen on production, not on the emulator
 | P10 | Web restore of a file Glaze uploaded | **Pass.** `small/catalog-check.txt` listed in View/Restore Files; its single-file download was byte-identical (43 B, SHA-1 `c7b72ff78c77de12c00dec0335702cd10bd73174`) | Browser download compared with `cmp` | `8a91054` |
 | P11 | Official inherit, official client to official client | **Pass.** Machine 2 inherited machine 1's backup (hguid `c735…0819`); machine 2's own computer shows as `old_inactive_…(Divorced)` | Captured `inherit_backup_state_info_secure`, `inherit_backup_state_download_request` (×2, a `bzib` binary of about 115 KB) and `…_commit` | n/a |
 | P12 | Glaze takes over an official install (`bzclient inherit`, machine 2, Windows) | **Pass** after the fixes. Same hguid and cluster, 3,481 log lines kept byte for byte, every inherited path matched, 2,120 mtime-only files logged `= dp-` with no upload, 29 requests (308.7 MB of changed files), 0 refused. Before the fixes: `\\?\` path spelling matched no inherited path, and `ibs_code=none` drew `incorrect_ibs_code` and HTTP 500s | Glaze run on machine 2, captured flows | `e98dd26`, `1e588e9` |
+| P13 | Round trip back: an official install inherits a computer Glaze backed up (Inherit Backup State, machine 3) | **Pass.** `inherit_backup_state_info_secure` showed the Glaze-backed computer and the Glaze Mac computer with `support_inherit="true"` and today's `last_backup_date_gmt`. After inheriting, machine 3's log held Glaze's lines (including Glaze's `+` line for `roundtrip-from-glaze.txt`, thread `u00`), and its first full scan of `C:` with the payload in place (3,342 files, timestamps identical to what Glaze logged) logged nothing for them and uploaded nothing; its only uploads were its own new files (2 batches). Nothing more in the next 25 minutes. The official client writes `#` bloat lines into its local `bz_done`; Glaze puts them only in the comb, and the official client accepted Glaze's log either way | Captured flows and `bz_done` on machine 3 | `8a91054` |
 
-**What these prove.** Official client to Glaze works (P12), and Glaze's uploads are visible in and
-restorable from Backblaze's own web restore (P9, P10). The remaining half of the round trip,
-Glaze back to the official client, is R1 below.
+**What these prove.** Switching works both ways: official client to Glaze (P12), Glaze's uploads visible in and
+restorable from Backblaze's own web restore (P9, P10), and Glaze back to the official client
+(P13).
 
 **Learned along the way.**
 - Inheriting through Backblaze sends the account email, password and private key as hex fields
@@ -62,7 +63,6 @@ Glaze back to the official client, is R1 below.
 
 | # | Check | State |
 |---|---|---|
-| R1 | Round trip back: a fresh official install (machine 3) uses Inherit Backup State on a computer Glaze backs up, continues without re-uploading, and the web restore still lists Glaze's files | Machine 3 installed, waiting for sign-in; first check whether the Glaze computers now show `support_inherit="true"` |
 | R2 | Restore through Glaze from Backblaze (prepared restore ZIP or the Restore App's download) | Needs a capture of the restore flow |
 | R3 | Dashboard shows the Glaze computer's drive as `Drive_Unknown` | **Built, to check on production.** Glaze now reports volumes by the official client's code (spec §9, "Volumes"): guid `v` + short id + hguid-style id kept once per volume (boot `000`); `top_level_drive_name_hex` = hex of the boot volume's name in the testimony and in `sync_host_info` (Mac); `<mountpoint>` with the volume's name, real filesystem and Internal/External/Network; one `<bzvolume>` per drive a backed-up path lives on, detached drives kept with last-seen frozen. All of it is CONFIRMED in the client's code and ASSUMED on the wire (no Mac capture). If the label stays `Drive_Unknown`, capture an official Mac client (testimony, `bzvolumes.xml`, one external-drive `bz_done` path, `clientversion.xml` `drives=`). Not built: `em`/`tm`/`bc` type codes, `Drive_<n>` for private-key users, per-volume filelists, the `.bzvol` folder on the drive (a deliberate difference: Glaze writes nothing into the user's drives) |
 | R4 | Dashboard shows "1,219 files / 188 MB remaining" for the computer Glaze took over | Progress fields Glaze sends in `sync_host_info` are not yet right after a takeover |
