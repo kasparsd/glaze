@@ -73,7 +73,7 @@ public enum Strings {
 
     public static let saveKeyBeforeRemovingDetail = "Save it before removing this backup: without it you may not be able to get the uploaded files back. Choose Show Recovery Key… in the Glaze menu."
     public static let recoveryKeyNotSavedTitle = "Your recovery key hasn't been saved yet"
-    public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
+    public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. Cancel to go back to the key, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
     public static let newRecoveryKeyTitle = "Create a new recovery key?"
     public static let newRecoveryKeyDetail = "Your current recovery key will stop working as soon as the new one is created. The new key is shown once, so have somewhere ready to save it."
     public static let newRecoveryKeyDetailFirst = "This backup has no recovery key yet. The new key is shown once, so have somewhere ready to save it."
@@ -197,6 +197,25 @@ public enum Strings {
         return "\(f.string(from: NSNumber(value: value)) ?? String(Int(value))) \(units[unit])"
     }
 
+    /// A menu item is one line: break long text into a few, ending in "…" if it still doesn't fit.
+    public static func menuLines(_ text: String, width: Int = 56, maxLines: Int = 4) -> [String] {
+        var lines: [String] = []
+        for paragraph in text.split(whereSeparator: \.isNewline) {
+            var line = ""
+            for word in paragraph.split(separator: " ") {
+                if line.isEmpty { line = String(word) }
+                else if line.count + 1 + word.count <= width { line += " " + word }
+                else { lines.append(line); line = String(word) }
+            }
+            if !line.isEmpty { lines.append(line) }
+        }
+        lines = lines.map { $0.count > width * 2 ? String($0.prefix(width * 2)) + "…" : $0 }
+        guard lines.count > maxLines else { return lines }
+        var kept = Array(lines.prefix(maxLines))
+        kept[maxLines - 1] += "…"
+        return kept
+    }
+
     public static func filesLeft(_ n: Int) -> String { plural(n, "file", "files") + " left" }
 
     /// "~/Documents" style for display; the home folder shows as "Home folder".
@@ -284,8 +303,10 @@ public extension BackupStatus {
             .map(Strings.driveNotConnected)
     }
 
-    var problemTexts: [String] { problems.map(\.text) }
-    func problemTexts(daemonWorking: Bool) -> [String] { activeProblems(daemonWorking: daemonWorking).map(\.text) }
+    var problemTexts: [String] { problems.map { $0.text(backblaze: isBackblaze) } }
+    func problemTexts(daemonWorking: Bool) -> [String] {
+        activeProblems(daemonWorking: daemonWorking).map { $0.text(backblaze: isBackblaze) }
+    }
 
     /// Shown only for Backblaze destinations. Never suggests quitting Backblaze.
     var destinationNote: String? { isBackblaze ? Strings.backblazeNote : nil }

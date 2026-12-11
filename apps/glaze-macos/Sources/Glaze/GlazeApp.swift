@@ -5,6 +5,7 @@ import GlazeUI
 
 @main
 struct GlazeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store: StatusStore
     private let actions: MenuActions
 
@@ -22,7 +23,7 @@ struct GlazeApp: App {
         } label: {
             MenuBarLabelHost(store: store)
         }
-        .menuBarExtraStyle(.window)
+        .menuBarExtraStyle(.menu)
 
         Settings {
             SettingsView(store: store) { SetupCoordinator.live(store: store) }
@@ -33,6 +34,20 @@ struct GlazeApp: App {
             RestoreWindow(store: store)
         }
         .defaultSize(width: 860, height: 560)
+    }
+}
+
+/// Opening Glaze again while it runs shows Settings: there is no Dock icon, and the menu bar extra
+/// may be hidden for lack of room (HIG: The menu bar).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the menu bar label, which has SwiftUI's way to open Settings.
+    @MainActor static var openSettings: (() -> Void)?
+
+    @MainActor
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard let open = Self.openSettings else { return true }
+        open()
+        return false
     }
 }
 
@@ -136,7 +151,15 @@ struct MenuBarLabel: View {
         Image(systemName: store.overall.symbolName)
             .glazeActivityPulse(isBackingUp, reduceMotion: reduceMotion)
             .accessibilityLabel(store.overall.accessibilityLabel)
+            // Poll faster while a menu is open. A system menu has no window to watch.
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                store.setMenuVisible(true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                store.setMenuVisible(false)
+            }
             .task {
+                AppDelegate.openSettings = openSettings
                 await store.refresh()
                 // Nothing set up, or setup was interrupted: open setup.
                 var open = store.overall == .notSetUp

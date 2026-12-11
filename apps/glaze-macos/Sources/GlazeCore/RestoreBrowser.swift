@@ -141,6 +141,14 @@ public final class RestoreBrowserModel: ObservableObject {
         public var isDeleted: Bool
         public var isFolder: Bool { if case .folder = kind { return true } else { return false } }
         public var file: RestorableFile? { if case .file(let f) = kind { return f } else { return nil } }
+        /// For sorting by column. Folders have no date and sort by how much is in them.
+        public var sortDate: Date { file?.modified ?? .distantPast }
+        public var sortSize: Int64 {
+            switch kind {
+            case .folder(let n): return Int64(n)
+            case .file(let f): return f.size
+            }
+        }
     }
 
     public struct Outcome: Equatable {
@@ -163,6 +171,9 @@ public final class RestoreBrowserModel: ObservableObject {
     @Published public private(set) var folder: String?
     @Published public var search = "" { didSet { if search != oldValue { searchChanged() } } }
     @Published public private(set) var rows: [Row] = []
+    /// The column headings clicked. Empty: folders first, then files, by name.
+    @Published public var sortOrder: [KeyPathComparator<Row>] = []
+    public var sortedRows: [Row] { sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder) }
     @Published public var selection: String? { didSet { if selection != oldValue { selectedVersion = nil } } }
     /// nil means the latest.
     @Published public var selectedVersion: Double?
@@ -233,7 +244,8 @@ public final class RestoreBrowserModel: ObservableObject {
 
     /// Back to the start of the current backup: one backed-up folder opens straight away, several show a list.
     private func restart(load: Bool) {
-        cache = [:]; selection = nil; search = ""; outcome = nil; loadError = nil; forwardStack = []
+        cache = [:]; selection = nil; search = ""; outcome = nil; loadError = nil
+        backStack = []; forwardStack = []
         folder = roots.count == 1 ? roots[0] : nil
         rebuild()
         if load { loadIfNeeded() }
@@ -241,47 +253,49 @@ public final class RestoreBrowserModel: ObservableObject {
 
     // MARK: Navigation
 
-    public var canGoUp: Bool {
-        guard let folder else { return false }
-        return !(roots.count <= 1 && roots.contains(folder)) && folder != "/"
-    }
-
     /// What to call the current place.
     public var title: String {
         guard let folder else { return "Restore Files" }
         return displayName(folder)
     }
 
-    public func open(_ path: String) {
-        folder = path; search = ""; selection = nil; outcome = nil
-        forwardStack = []
-        rebuild(); loadIfNeeded()
-    }
-
-    public func goUp() {
-        guard let folder, canGoUp else { return }
-        let parent = (folder as NSString).deletingLastPathComponent
-        forwardStack.append(folder)
-        self.folder = roots.contains(folder) ? nil : parent
-        search = ""; selection = nil
-        rebuild(); loadIfNeeded()
-    }
+    public func open(_ path: String) { visit(path) }
 
     /// The list of backed-up folders (several folders only).
     public func openTop() {
         guard roots.count > 1 else { return }
-        folder = nil; search = ""; selection = nil; outcome = nil
-        forwardStack = []
-        rebuild(); loadIfNeeded()
+        visit(nil)
     }
 
-    /// Places left with Back, most recent last: Forward returns to them.
-    private var forwardStack: [String] = []
+    /// Places visited before this one and left with Back, most recent last. nil is the top.
+    private var backStack: [String?] = []
+    private var forwardStack: [String?] = []
+    public var canGoBack: Bool { !backStack.isEmpty }
     public var canGoForward: Bool { !forwardStack.isEmpty }
+
+    private func visit(_ place: String?) {
+        if place != folder {
+            backStack.append(folder)
+            forwardStack = []
+        }
+        show(place)
+    }
+
+    /// Back retraces the person's steps (HIG: Toolbars), wherever they came from.
+    public func goBack() {
+        guard let previous = backStack.popLast() else { return }
+        forwardStack.append(folder)
+        show(previous)
+    }
 
     public func goForward() {
         guard let next = forwardStack.popLast() else { return }
-        folder = next; search = ""; selection = nil
+        backStack.append(folder)
+        show(next)
+    }
+
+    private func show(_ place: String?) {
+        folder = place; search = ""; selection = nil; outcome = nil
         rebuild(); loadIfNeeded()
     }
 

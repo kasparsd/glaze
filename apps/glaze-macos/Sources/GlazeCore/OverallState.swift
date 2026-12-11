@@ -45,7 +45,7 @@ public enum OverallState: Equatable {
         // With several backups, say which one has the problem.
         let problems = active.flatMap { b -> [String] in
             let texts = b.hasNoSources ? ["No folders chosen yet"]
-                                       : b.activeProblems(daemonWorking: working).map(\.text)
+                                       : b.problemTexts(daemonWorking: working)
             return active.count > 1 ? texts.map { "\(b.displayName): \($0)" } : texts
         }
         if let first = problems.first {

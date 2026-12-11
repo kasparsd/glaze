@@ -185,5 +185,18 @@ final class StoreBehaviourTests: XCTestCase {
         XCTAssertEqual(HealthProblem(condition: "unreadable", detail: "1,204 files can't be read").text, "1,204 files couldn't be read")
         XCTAssertEqual(HealthProblem(condition: "unreadable", detail: "1 file can't be read").text, "1 file couldn't be read")
         XCTAssertEqual(HealthProblem(condition: "unreadable", detail: "nope").text, "Some files couldn't be read")
+
+        func stale(_ detail: String, backblaze: Bool = false) -> String {
+            HealthProblem(condition: "stale", detail: detail).text(backblaze: backblaze)
+        }
+        XCTAssertEqual(stale("last complete backup 2d0h ago >24h"), "No backup for 2 days")
+        XCTAssertEqual(stale("last complete backup 1d3h ago >26h"), "No backup for 27 hours")
+        XCTAssertEqual(stale("last complete backup 30h05 ago >26h", backblaze: true), "No upload for 30 hours")
+        XCTAssertEqual(stale("no completed backup in 3d4h since registration"), "No backup for 3 days")
+        XCTAssertEqual(stale("no completed backup recorded", backblaze: true), "No completed upload yet")
+        XCTAssertEqual(stale("something else"), "No recent backup")
+        XCTAssertEqual(HealthProblem(condition: "rejected", detail: "3 file(s) rejected").text, "3 files couldn’t be uploaded")
+        XCTAssertEqual(HealthProblem(condition: "rejected", detail: "1 file(s) rejected").text, "1 file couldn’t be uploaded")
+        XCTAssertEqual(Strings.menuLines("one two three four", width: 9, maxLines: 2), ["one two", "three…"])
     }
 }

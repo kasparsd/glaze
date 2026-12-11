@@ -1,0 +1,13 @@
+  This backup belongs to another Mac  (dimmed)
+  Take over this backup to back up this Mac  (dimmed)
+----
+  Mum's MacBook  (dimmed)
+  Backed up 9 days ago  (dimmed)
+  This backup belongs to another Mac  (dimmed)
+----
+  Take Over Backup…
+  Restore Files…
+  Open Logs…
+----
+  Settings…  ⌘,
+  Quit Glaze  ⌘Q

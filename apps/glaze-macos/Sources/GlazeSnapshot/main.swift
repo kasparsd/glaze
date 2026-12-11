@@ -3,7 +3,7 @@ import AppKit
 import GlazeCore
 import GlazeUI
 
-// Renders the menu panel, Settings, the setup sheet and the restore window for fixture states to PNGs:
+// Renders Settings, the setup sheet and the restore window for fixture states to PNGs, and the menu to text:
 //   swift run GlazeSnapshot [outdir]                    (default: snapshots)
 //   GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy
 // Every scenario is hosted in a real offscreen NSWindow (NSHostingView / NSHostingController) and captured
@@ -195,40 +195,25 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
 
 @MainActor func appearance(dark: Bool) -> NSAppearance? { NSAppearance(named: dark ? .darkAqua : .aqua) }
 
-/// The menu bar panel: the system draws it around the content, so it is hosted in a real glass
-/// (macOS 26+) or popover-material effect view here, standing in for `MenuBarExtra`'s own panel.
-@MainActor func captureMenu<V: View>(_ view: V, name: String, dark: Bool) {
-    let host = NSHostingView(rootView: view.environment(\.glazeLegacyStyle, legacy))
-    host.appearance = appearance(dark: dark)
-    let size = host.fittingSize
-    host.frame = NSRect(origin: .zero, size: size)
-    let chrome: NSView
-    // Dark: adaptive glass picks its text colour from what is behind it (nothing, offscreen), so dark uses the material.
-    if #available(macOS 26, *), !legacy, !dark {
-        let g = NSGlassEffectView()
-        g.cornerRadius = 22
-        g.contentView = host
-        chrome = g
-    } else {
-        let v = NSVisualEffectView()
-        v.material = .popover; v.state = .active; v.blendingMode = .behindWindow
-        v.wantsLayer = true; v.layer?.cornerRadius = 12; v.layer?.masksToBounds = true
-        host.translatesAutoresizingMaskIntoConstraints = false
-        v.addSubview(host)
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: v.leadingAnchor), host.trailingAnchor.constraint(equalTo: v.trailingAnchor),
-            host.topAnchor.constraint(equalTo: v.topAnchor), host.bottomAnchor.constraint(equalTo: v.bottomAnchor)])
-        chrome = v
+/// The menu bar extra is a system menu, which can't be drawn without opening it on screen (and taking
+/// focus). So it is written as text instead: the items AppKit builds from the view, in order.
+/// "(dimmed)" is a disabled item, "✓" a checked one, "[name]" an item's symbol is not recorded.
+@MainActor func writeMenu(_ view: MenuView, name: String) {
+    guard #available(macOS 14.4, *) else { print("skipped (needs macOS 14.4): \(name)"); return }
+    let menu = NSHostingMenu(rootView: view)
+    menu.update()
+    spin(0.2)
+    var lines: [String] = []
+    for item in menu.items {
+        if item.isSeparatorItem { lines.append("----"); continue }
+        var line = (item.state == .on ? "✓ " : "  ") + item.title
+        if !item.keyEquivalent.isEmpty { line += "  ⌘" + item.keyEquivalent.uppercased() }
+        if !item.isEnabled { line += "  (dimmed)" }
+        lines.append(line)
     }
-    chrome.frame = host.frame
-    let w = OffscreenWindow(contentRect: chrome.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    w.appearance = appearance(dark: dark)
-    w.isOpaque = false; w.backgroundColor = .clear
-    w.contentView = chrome
-    w.showOffscreen()
-    spin()
-    write(snapshot(of: chrome), name: name)
-    w.orderOut(nil)
+    let url = outDir.appendingPathComponent("\(name).txt")
+    try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    print("wrote \(url.path)")
 }
 
 /// A titled window with a real title bar and toolbar (SwiftUI toolbar items bridge to NSToolbar through the hosting controller).
@@ -255,9 +240,7 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
     for (name, rep, err) in fixtures {
         let store = StatusStore(report: rep, fetchError: err,
                                 pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
-        for dark in (name == "backed-up" ? [false, true] : [false]) {
-            captureMenu(MenuView(store: store, actions: .none, observesWindow: false), name: name + (dark ? "-dark" : ""), dark: dark)
-        }
+        writeMenu(MenuView(store: store, actions: .none), name: "menu-" + name)
     }
     for (name, selected, backups, pending) in [("settings-backups", "Home-NAS", several, false),
                                                ("settings-photos", "Photos-offsite", several, false),

@@ -1,0 +1,9 @@
+  Glaze isn't set up yet  (dimmed)
+  Sign in to start your first backup  (dimmed)
+----
+  Set Up Glaze…
+  Restore Files…  (dimmed)
+  Open Logs…
+----
+  Settings…  ⌘,
+  Quit Glaze  ⌘Q

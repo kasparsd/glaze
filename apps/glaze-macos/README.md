@@ -11,7 +11,7 @@ Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../
 - `GlazeCore`: models, `BZClientRunner`, `StatusStore`, wording. No UI, unit tested.
 - `GlazeUI`: SwiftUI menu, settings, setup and restore views built from standard components, plus actions (open panels, logs, quit) and availability gates.
 - `Glaze`: the `MenuBarExtra` app (accessory app, no Dock icon).
-- `GlazeSnapshot`: hosts each fixture state in a real offscreen window and writes `snapshots/*.png` (`GLAZE_SNAPSHOT_LEGACY=1` for `snapshots/legacy`).
+- `GlazeSnapshot`: hosts each window fixture offscreen and writes `snapshots/*.png`, and each menu state as `snapshots/menu-*.txt` (`GLAZE_SNAPSHOT_LEGACY=1` for `snapshots/legacy`).
 
 ## Build and run
 

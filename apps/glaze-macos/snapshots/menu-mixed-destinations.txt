@@ -1,0 +1,20 @@
+  Backed up to your server  (dimmed)
+  Backed up 5 minutes ago · Uploaded to Backblaze 25  (dimmed)
+  minutes ago  (dimmed)
+----
+  Mum's MacBook — Glaze server
+  Backed up 5 minutes ago  (dimmed)
+----
+  Backblaze — Backblaze
+  Uploaded 25 minutes ago  (dimmed)
+----
+  Back Up Now
+  Pause Backups
+  Restore Files…
+  Open Logs…
+----
+  Add Backup…
+  Manage Backups…
+----
+  Settings…  ⌘,
+  Quit Glaze  ⌘Q

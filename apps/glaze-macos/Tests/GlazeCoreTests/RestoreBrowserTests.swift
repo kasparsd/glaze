@@ -65,7 +65,7 @@ final class RestoreBrowserTests: XCTestCase {
         XCTAssertEqual(m.title, "Home folder")
         XCTAssertEqual(m.rows.map(\.name), ["Documents", "Pictures", "new.txt", "readme.md"], "folders first, then files, by name")
         XCTAssertEqual(m.rows[0].kind, .folder(fileCount: 3))
-        XCTAssertFalse(m.canGoUp, "the only backed-up folder is the top")
+        XCTAssertFalse(m.canGoBack, "nowhere visited yet")
     }
 
     func testOpeningASubfolderReusesTheListingAlreadyLoaded() async {
@@ -76,12 +76,15 @@ final class RestoreBrowserTests: XCTestCase {
         await m.waitForLoad()
         XCTAssertEqual(cat.calls, ["Mac:/Users/me"], "one `ls`: the parent's listing already covers the child")
         XCTAssertEqual(m.rows.map(\.name), ["Taxes", "a.txt"])
-        XCTAssertTrue(m.canGoUp)
+        XCTAssertTrue(m.canGoBack)
         m.open("/Users/me/Documents/Taxes")
         XCTAssertEqual(m.rows.map(\.name), ["2024.pdf", "2025.pdf"])
-        m.goUp(); m.goUp()
+        m.goBack(); m.goBack()
         XCTAssertEqual(m.folder, "/Users/me")
-        XCTAssertFalse(m.canGoUp)
+        XCTAssertFalse(m.canGoBack)
+        m.goForward()
+        XCTAssertEqual(m.folder, "/Users/me/Documents")
+        XCTAssertTrue(m.canGoForward)
     }
 
     func testDeletedFilesAreFlaggedAndAFolderOfOnlyDeletedFilesToo() async {
@@ -107,9 +110,32 @@ final class RestoreBrowserTests: XCTestCase {
         await m.waitForLoad()
         XCTAssertEqual(cat.calls, ["Mac:/Volumes/Photos SSD"])
         XCTAssertEqual(m.rows.map(\.name), ["trip"])
-        XCTAssertTrue(m.canGoUp)
-        m.goUp()
+        XCTAssertTrue(m.canGoBack)
+        m.goBack()
         XCTAssertNil(m.folder, "back to the list of folders")
+    }
+
+    func testBackRetracesStepsRatherThanGoingUp() async {
+        let cat = FakeCatalog(["Mac": tree])
+        let m = model(cat)
+        await m.waitForLoad()
+        m.open("/Users/me/Documents/Taxes")
+        m.open("/Users/me/Pictures")
+        m.goBack()
+        XCTAssertEqual(m.folder, "/Users/me/Documents/Taxes", "where they came from, not the enclosing folder")
+        m.open("/Users/me/Documents")
+        XCTAssertFalse(m.canGoForward, "going somewhere new forgets the way forward")
+    }
+
+    func testClickingAColumnHeadingSorts() async {
+        let cat = FakeCatalog(["Mac": tree])
+        let m = model(cat)
+        await m.waitForLoad()
+        XCTAssertEqual(m.sortedRows.map(\.name), ["Documents", "Pictures", "new.txt", "readme.md"], "unsorted: folders first")
+        m.sortOrder = [KeyPathComparator(\RestoreBrowserModel.Row.name, order: .reverse)]
+        XCTAssertEqual(m.sortedRows.map(\.name), ["readme.md", "Pictures", "new.txt", "Documents"])
+        m.sortOrder = [KeyPathComparator(\RestoreBrowserModel.Row.sortSize)]
+        XCTAssertEqual(m.sortedRows.map(\.sortSize), m.rows.map(\.sortSize).sorted())
     }
 
     // MARK: Search

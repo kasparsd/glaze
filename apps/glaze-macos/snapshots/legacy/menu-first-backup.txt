@@ -1,0 +1,17 @@
+  First backup in progress  (dimmed)
+  45,345 files left  (dimmed)
+----
+  Mum's MacBook  (dimmed)
+  Not backed up yet · 45,345 files waiting  (dimmed)
+  62% done  (dimmed)
+----
+  Back Up Now
+  Pause Backups
+  Restore Files…
+  Open Logs…
+----
+  Choose Folders…
+  New Recovery Key…
+----
+  Settings…  ⌘,
+  Quit Glaze  ⌘Q

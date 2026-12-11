@@ -118,7 +118,38 @@ public struct HealthProblem: Codable, Equatable {
         return d.contains("operation not permitted") || d.contains("eperm")
     }
 
+    /// The words to show. `backblaze`: an upload there is never called a backup.
+    public func text(backblaze: Bool) -> String {
+        if condition == "stale" {
+            let noun = backblaze ? "upload" : "backup"
+            if isNoCompletedBackup { return "No completed \(noun) yet" }
+            guard let hours = Self.ageInHours(detail) else { return "No recent \(noun)" }
+            let age = hours < 48 ? Strings.plural(hours, "hour", "hours") : Strings.plural(hours / 24, "day", "days")
+            return "No \(noun) for \(age)"
+        }
+        if condition == "rejected" {
+            if let n = Self.leadingCount(detail) { return "\(Strings.plural(n, "file", "files")) couldn’t be uploaded" }
+            return "Some files couldn’t be uploaded"
+        }
+        return text
+    }
+
+    /// The engine's age ("2d0h" or "27h05") in "last complete backup 2d0h ago >24h" and
+    /// "no completed backup in 2d0h since registration", as whole hours.
+    static func ageInHours(_ detail: String?) -> Int? {
+        for word in (detail ?? "").split(separator: " ") {
+            let parts = word.split(separator: "d", omittingEmptySubsequences: false)
+            if parts.count == 2, let days = Int(parts[0]), parts[1].hasSuffix("h"), let h = Int(parts[1].dropLast()) {
+                return days * 24 + h
+            }
+            let hm = word.split(separator: "h", omittingEmptySubsequences: false)
+            if hm.count == 2, let h = Int(hm[0]), hm[1].count == 2, Int(hm[1]) != nil { return h }
+        }
+        return nil
+    }
+
     public var text: String {
+        if condition == "stale" || condition == "rejected" { return text(backblaze: false) }
         if condition == "recovery" { return "Recovery key not set up" }
         if condition == "catalog", (detail ?? "").isEmpty { return "Recovery catalog not published" }
         if isMoved { return "This backup belongs to another Mac" }

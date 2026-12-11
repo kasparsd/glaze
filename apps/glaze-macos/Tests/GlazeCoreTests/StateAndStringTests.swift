@@ -70,8 +70,8 @@ final class StateAndStringTests: XCTestCase {
     }
 
     func testStaleIsAProblem() {
-        let b = BackupStatus.fx(name: "a", health: [HealthProblem(condition: "stale", detail: "last backup 2d0h ago >24h")])
-        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("last backup 2d0h ago >24h"))
+        let b = BackupStatus.fx(name: "a", health: [HealthProblem(condition: "stale", detail: "last complete backup 2d0h ago >24h")])
+        XCTAssertEqual(OverallState.derive(report: report([b])), .needsAttention("No backup for 2 days"))
     }
 
     func testRecoveryHasASpecificMessage() {
@@ -178,7 +178,7 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(state(HealthProblem(condition: "other", detail: "Operation not permitted")), .needsAttention("Operation not permitted"))
         XCTAssertEqual(state(HealthProblem(condition: "other", detail: "Permission denied")), .needsAttention("Permission denied"))
         XCTAssertEqual(OverallState.needsFullDiskAccess.headline, "Glaze needs Full Disk Access")
-        XCTAssertEqual(state(HealthProblem(condition: "stale", detail: "No backup for 9 days")), .needsAttention("No backup for 9 days"))
+        XCTAssertEqual(state(HealthProblem(condition: "stale", detail: "last complete backup 9d0h ago >24h")), .needsAttention("No backup for 9 days"))
         XCTAssertEqual(Strings.privacySettingsURL.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
 
@@ -209,11 +209,11 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(BackupStatus.fx(name: "a", health: [stale]).problemTexts(daemonWorking: true), [])
         // idle, nothing pending: it really is stuck, so it stays a problem
         let stuck = BackupStatus.fx(name: "a", health: [stale])
-        XCTAssertEqual(OverallState.derive(report: report([stuck])), .needsAttention("no completed backup recorded"))
+        XCTAssertEqual(OverallState.derive(report: report([stuck])), .needsAttention("No completed backup yet"))
         // a stale line for a backup that HAS completed before is a real problem
         let old = BackupStatus.fx(name: "a", pending: 3, lastBackupAt: ago(9 * 86400),
-                                  health: [HealthProblem(condition: "stale", detail: "last backup 9d ago >24h")])
-        XCTAssertEqual(OverallState.derive(report: report([old])), .needsAttention("last backup 9d ago >24h"))
+                                  health: [HealthProblem(condition: "stale", detail: "last complete backup 9d0h ago >24h")])
+        XCTAssertEqual(OverallState.derive(report: report([old])), .needsAttention("No backup for 9 days"))
     }
 
     func testMovedAndFullDiskAccessConditionsAreProblems() {
@@ -240,7 +240,7 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(mixed.detail(now: now), "Backed up 1 minute ago · Uploaded to Backblaze 2 minutes ago")
         // an unhealthy Glaze backup beside a Backblaze one is a problem, not a mix
         let sick = BackupStatus.fx(name: "g", lastBackupAt: ago(60), health: [HealthProblem(condition: "rejected", detail: "3 files rejected")])
-        XCTAssertEqual(OverallState.derive(report: report([sick, bb])), .needsAttention("g: 3 files rejected"))
+        XCTAssertEqual(OverallState.derive(report: report([sick, bb])), .needsAttention("g: 3 files couldn’t be uploaded"))
     }
 
     func testBackUpNowWordingNeverSaysBackupForBackblaze() {

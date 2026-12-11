@@ -1,7 +1,8 @@
 import SwiftUI
 import GlazeCore
 
-/// Settings: a sidebar with each backup, + and − under it, and the selected one beside it
+/// Settings: a sidebar with each backup and the selected one beside it. Add Backup is in the toolbar;
+/// Remove Backup is in the backup's form and its row's context menu, not at the bottom of the sidebar
 /// (HIG: Settings, Sidebars). Setup runs in a sheet over this window.
 public struct SettingsView: View {
     @ObservedObject var store: StatusStore
@@ -23,7 +24,15 @@ public struct SettingsView: View {
             sidebar
         } detail: {
             if let backup = selected {
-                BackupPage(store: store, backup: backup)
+                BackupPage(store: store, backup: backup) { removing = backup }
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: {
+                                Label("Add Backup", systemImage: "plus")
+                            }
+                            .help("Add Backup…")
+                        }
+                    }
             } else {
                 empty
             }
@@ -98,21 +107,12 @@ public struct SettingsView: View {
                         }
                     }
                     .tag(backup.name)
+                    .contextMenu {
+                        Button("Remove Backup…", role: .destructive) { removing = backup }
+                            .disabled(store.isWorking)
+                    }
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 4) {
-                Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: { Image(systemName: "plus").frame(width: 16, height: 16) }
-                    .help("Add Backup…").accessibilityLabel("Add Backup")
-                Button { removing = selected } label: { Image(systemName: "minus").frame(width: 16, height: 16) }
-                    .help("Remove Backup…").accessibilityLabel("Remove Backup")
-                    .disabled(selected == nil || store.isWorking)
-                Spacer(minLength: 0)
-                if store.isWorking { ProgressView().controlSize(.small) }
-            }
-            .buttonStyle(.borderless)
-            .padding(10)
         }
         .navigationSplitViewColumnWidth(200)
         .glazeNoSidebarToggle()
@@ -145,6 +145,7 @@ public struct SettingsView: View {
 struct BackupPage: View {
     @ObservedObject var store: StatusStore
     let backup: BackupStatus
+    let remove: () -> Void
 
     var body: some View {
         Form {
@@ -173,6 +174,14 @@ struct BackupPage: View {
             folders
             if let m = store.message, m.isError {
                 Section { MessageLine(message: m) }
+            }
+            Section {
+                HStack {
+                    Button("Remove Backup…", role: .destructive, action: remove)
+                        .disabled(store.isWorking)
+                    Spacer(minLength: 0)
+                    if store.isWorking { ProgressView().controlSize(.small) }
+                }
             }
         }
         .formStyle(.grouped)

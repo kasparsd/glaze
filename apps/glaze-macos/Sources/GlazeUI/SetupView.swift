@@ -52,7 +52,7 @@ public struct SetupView: View {
         }
         .onChange(of: setup.errorMessage) { _ in moveFocus() }
         .alert(Strings.recoveryKeyNotSavedTitle, isPresented: $askingAboutKey) {
-            Button("Show Key Again") { setup.showRecoveryKey() }
+            Button("Cancel", role: .cancel) { setup.showRecoveryKey() }
             Button("Close Anyway", role: .destructive, action: onClose)
         } message: {
             Text(Strings.recoveryKeyNotSavedDetail)
@@ -350,7 +350,9 @@ public struct SetupView: View {
             case .recoveryKey:
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canContinueRecovery) { setup.continueFromRecoveryKey() }
             case .newKeyIntro:
-                SetupButton(title: "Create New Key", kind: .primary, enabled: !setup.isBusy, action: setup.createNewRecoveryKey)
+                // Stops the old key working at once, so it is neither prominent nor what Return does
+                // (HIG: Buttons).
+                SetupButton(title: "Create New Key", kind: .destructive, enabled: !setup.isBusy, action: setup.createNewRecoveryKey)
             }
         }
     }
@@ -384,7 +386,7 @@ struct BusyLine: View {
 /// A standard bordered button: prominent (and the Return key) for the primary action, Escape for cancel.
 /// The system draws it as glass on macOS 26.
 struct SetupButton: View {
-    enum Kind { case primary, secondary, cancel }
+    enum Kind { case primary, secondary, cancel, destructive }
     let title: String
     let kind: Kind
     var enabled = true
@@ -399,6 +401,9 @@ struct SetupButton: View {
         case .cancel:
             Button(title, action: action).buttonStyle(.bordered).glazeButtonShape(legacy: legacy)
                 .controlSize(.large).keyboardShortcut(.cancelAction).disabled(!enabled)
+        case .destructive:
+            Button(title, role: .destructive, action: action).buttonStyle(.bordered).glazeButtonShape(legacy: legacy)
+                .controlSize(.large).disabled(!enabled)
         case .secondary:
             Button(title, action: action).buttonStyle(.bordered).glazeButtonShape(legacy: legacy)
                 .controlSize(.large).disabled(!enabled)

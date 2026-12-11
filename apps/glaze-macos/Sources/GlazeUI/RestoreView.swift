@@ -69,8 +69,8 @@ public struct RestoreBrowserView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Button { model.goUp() } label: { Label("Back", systemImage: "chevron.backward") }
-                .disabled(!model.canGoUp).help("Go to the enclosing folder")
+            Button { model.goBack() } label: { Label("Back", systemImage: "chevron.backward") }
+                .disabled(!model.canGoBack).help("Go back")
             Button { model.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
                 .disabled(!model.canGoForward).help("Go forward")
         }
@@ -119,13 +119,13 @@ public struct RestoreBrowserView: View {
                 GlazeEmptyState(title: "Nothing here", symbol: "tray", detail: "This folder has no backed-up files.")
             }
         } else {
-            Table(model.rows, selection: $model.selection) {
-                TableColumn("Name") { row in RestoreNameCell(row: row) }
-                TableColumn("Date Modified") { row in
+            Table(model.sortedRows, selection: $model.selection, sortOrder: $model.sortOrder) {
+                TableColumn("Name", value: \.name) { row in RestoreNameCell(row: row) }
+                TableColumn("Date Modified", value: \.sortDate) { row in
                     if let m = row.file?.modified { Text(Strings.dateOnly(m)).foregroundStyle(.secondary) }
                 }
                 .width(min: 90, ideal: 110, max: 140)
-                TableColumn("Size") { row in
+                TableColumn("Size", value: \.sortSize) { row in
                     switch row.kind {
                     case .folder(let n): Text(Strings.plural(n, "file", "files")).foregroundStyle(.secondary)
                     case .file(let f): Text(Strings.fileSize(f.size)).foregroundStyle(.secondary)
@@ -134,11 +134,27 @@ public struct RestoreBrowserView: View {
                 .width(min: 70, ideal: 80, max: 110)
             }
             // Double-click or Return opens a folder, like Finder's list view; a file just stays selected.
-            .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
-                if let id = ids.first, let row = model.rows.first(where: { $0.id == id }), row.isFolder { model.open(row.path) }
+            .contextMenu(forSelectionType: String.self) { ids in
+                if let row = row(in: ids) {
+                    if let file = row.file {
+                        Button("Restore") {
+                            model.selection = row.id
+                            Task { await model.restoreSelected() }
+                        }
+                        .disabled(!file.canRestore || model.isRestoring)
+                    } else {
+                        Button("Open") { model.open(row.path) }
+                    }
+                }
+            } primaryAction: { ids in
+                if let row = row(in: ids), row.isFolder { model.open(row.path) }
             }
             .overlay(alignment: .top) { if model.isLoading { ProgressView().controlSize(.small).padding(8) } }
         }
+    }
+
+    private func row(in ids: Set<String>) -> RestoreBrowserModel.Row? {
+        ids.first.flatMap { id in model.rows.first { $0.id == id } }
     }
 }
 
