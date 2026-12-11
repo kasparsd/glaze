@@ -149,7 +149,7 @@ final class SetupFlowTests: XCTestCase {
             echo '{"event":"challenge","type":"password"}'
             read -r pw; echo "stdin:$pw" >> "$FAKE_LOG"
             if [ "$pw" != "secret" ]; then
-              echo '{"event":"error","message":"credential problem: bad_password","retryable":true}'
+              echo '{"event":"error","message":"credential problem: {\"type\":\"bad_password\"}","retryable":true}'
               echo '{"event":"challenge","type":"password"}'
               read -r pw; echo "stdin:$pw" >> "$FAKE_LOG"
             fi
@@ -298,6 +298,26 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertFalse(try logLines().contains("service install"), "the service is not installed after a failed scan")
     }
 
+    func testCancellingWhileTheCodeIsCheckedStillKeepsTheKey() async throws {
+        let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/h")
+        var held: [PendingRecoveryKey] = []
+        c.onRecoveryKeyHeld = { held.append($0) }
+        c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
+        c.signIn()
+        try await waitUntil("code") { c.step == .code("totp") }
+        c.answer = "123456"; c.submitAnswer()
+        c.reset() // Cancel, before `registered` arrives
+        try await waitUntil("the key") { !held.isEmpty }
+        XCTAssertEqual(held.first?.backup, "Test-Mac")
+        XCTAssertEqual(c.step, .signIn)
+    }
+
+    func testRejectedCredentialsAreWorded() {
+        XCTAssertEqual(Strings.friendlySigninError(#"credential problem: {"type":"bad_password"}"#), Strings.badPassword)
+        XCTAssertEqual(Strings.friendlySigninError(#"credential problem: {"code":"bad_code","message":"incorrect code"}"#), Strings.badCode)
+        XCTAssertEqual(Strings.friendlySigninError("server unreachable"), "server unreachable")
+    }
+
     func testBackAndResendFromTheCodeStep() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/h")
         c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
@@ -309,6 +329,7 @@ final class SetupFlowTests: XCTestCase {
         c.back()
         XCTAssertEqual(c.step, .signIn)
         XCTAssertFalse(c.isBusy)
+        XCTAssertFalse(c.codeResent)
         XCTAssertEqual(c.password, "secret", "Back keeps what was typed")
         XCTAssertEqual(try logLines().filter { $0.contains("signin") }.count, 2, "resending signs in again")
     }

@@ -111,10 +111,18 @@ public enum Strings {
         }
     }
 
-    /// Strips the engine's prefix noise from error text, e.g. "credential problem: bad_password".
+    public static let badPassword = "That password didn't work. Please try again."
+    public static let badCode = "That code didn't work. Please try again."
+    public static let badTextedCode = "That code didn't work. Enter the new one we just texted you."
+
+    /// Words for a rejected credential. The engine sends the server's JSON, e.g.
+    /// `credential problem: {"type":"bad_password"}`.
     public static func friendlySigninError(_ message: String) -> String {
         let m = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        if m.hasSuffix("bad_password") { return "That password didn't work. Please try again." }
+        if m.hasPrefix("credential problem") {
+            if m.contains("bad_password") { return badPassword }
+            if m.contains("bad_code") { return badCode }
+        }
         return m.isEmpty ? "Sign-in failed" : m
     }
 

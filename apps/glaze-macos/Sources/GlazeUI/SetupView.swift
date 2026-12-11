@@ -101,7 +101,7 @@ public struct SetupView: View {
                         : "Glaze backs up these folders. Changes apply to your next backup.")
             }
             if setup.purpose == .addBackup {
-                return ("folder.fill", "What should go in “\(setup.displayName)”?", "A folder can be in more than one backup, so you have a second copy somewhere else.")
+                return ("folder.fill", "What should go in “\(setup.effectiveName)”?", "A folder can be in more than one backup, so you have a second copy somewhere else.")
             }
             if case .finishSetup = setup.purpose {
                 return ("folder.fill", what, "Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.")
@@ -295,13 +295,15 @@ public struct SetupView: View {
             } footer: {
                 if isStarting {
                     BusyLine(text: setup.finishStatus.isEmpty ? "Working…" : setup.finishStatus)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else if !isEditingFolders {
                     Text(setup.isBackblaze ? Strings.setupDoneDetailBackblaze : Strings.backgroundHint)
                         .font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .disabled(setup.step == .finishing)
+            // After a failure the list can be changed before trying again.
+            .disabled(isStarting)
         }
     }
 
@@ -341,7 +343,7 @@ public struct SetupView: View {
                             kind: .primary, enabled: !setup.folders.isEmpty, action: setup.continueFromFolders)
             case .finishing:
                 if setup.errorMessage != nil {
-                    SetupButton(title: "Try Again", kind: .primary, action: setup.retryFinish)
+                    SetupButton(title: "Try Again", kind: .primary, enabled: !setup.folders.isEmpty, action: setup.retryFinish)
                 } else {
                     SetupButton(title: "Starting…", kind: .primary, enabled: false) {}
                 }

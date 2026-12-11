@@ -196,7 +196,10 @@ struct BackupPage: View {
         } header: {
             Text("Destination")
         } footer: {
-            if let note = backup.destinationNote { Text(note).font(.callout).foregroundStyle(.secondary) }
+            if let note = backup.destinationNote {
+                Text(note).font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 

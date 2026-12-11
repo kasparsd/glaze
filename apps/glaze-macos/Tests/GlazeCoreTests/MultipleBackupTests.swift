@@ -55,6 +55,13 @@ final class MultipleBackupTests: XCTestCase {
         c.serverURL = "https://nas.local"
         XCTAssertEqual(c.defaultDisplayName, "nas.local", "an empty name takes the destination's")
         c.email = "me@example.com"; c.password = "secret"
+        c.signIn()
+        XCTAssertEqual(c.backupName, "nas.local")
+        XCTAssertEqual(c.displayName, "", "the default isn't written in: it follows the destination")
+        c.choice = .backblaze
+        XCTAssertEqual(c.effectiveName, "Backblaze")
+        c.choice = .glazeServer
+        c.email = "me@example.com"; c.password = "secret"
         XCTAssertTrue(c.canSignIn)
         c.displayName = "home nas"
         XCTAssertTrue(c.isNameTaken)

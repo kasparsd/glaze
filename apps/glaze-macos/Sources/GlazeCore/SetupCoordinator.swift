@@ -144,6 +144,9 @@ public final class SetupCoordinator: ObservableObject {
         return name
     }
 
+    /// The new backup's name: what was typed, else where it goes.
+    public var effectiveName: String { trimmedDisplayName.isEmpty ? defaultDisplayName : trimmedDisplayName }
+
     /// Another backup already goes by this name.
     public var isNameTaken: Bool {
         purpose == .addBackup
@@ -198,8 +201,7 @@ public final class SetupCoordinator: ObservableObject {
     public func signIn() {
         guard step == .signIn, canSignIn, let server = serverArgument else { return }
         if purpose == .addBackup {
-            if trimmedDisplayName.isEmpty { displayName = defaultDisplayName }
-            backupName = Self.newBackupID(trimmedDisplayName, taken: existingBackups.map(\.name))
+            backupName = Self.newBackupID(effectiveName, taken: existingBackups.map(\.name))
         }
         if awaitingPassword, let session, sessionArguments == arguments(server: server) {
             errorMessage = nil
@@ -212,7 +214,7 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var label: String? { purpose == .addBackup ? trimmedDisplayName : nil }
+    private var label: String? { purpose == .addBackup ? effectiveName : nil }
     private func arguments(server: String) -> [String] {
         SigninSession.arguments(backup: backupName, server: server, email: trimmedEmail, label: label)
     }
@@ -221,6 +223,7 @@ public final class SetupCoordinator: ObservableObject {
         guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
         abortSession()
         errorMessage = nil
+        codeResent = false
         isBusy = true
         let s = SigninSession(binary: runner.binary, dataDirectory: runner.dataDirectory,
                               environment: runner.baseEnvironment,
@@ -233,8 +236,20 @@ public final class SetupCoordinator: ObservableObject {
         session = s
         sessionArguments = arguments(server: server)
         passwordToSend = password
-        sessionTask = Task { [weak self] in
-            for await ev in s.events { self?.handle(ev, from: s) }
+        // The callbacks are captured so that a key still arrives after the sheet is gone.
+        let name = backupName
+        sessionTask = Task { [weak self, hold = onRecoveryKeyHeld, finished = onFinished] in
+            for await ev in s.events {
+                if let self, self.session === s {
+                    self.handle(ev, from: s)
+                } else if case .registered(let reg) = ev {
+                    // Cancelled too late: the backup exists, so its key must not be lost.
+                    if reg.recovery == "ready", let key = reg.recoveryKey {
+                        hold(PendingRecoveryKey(key: key, backup: reg.backup ?? name, origin: .setup))
+                    }
+                    finished()
+                }
+            }
         }
     }
 
@@ -281,6 +296,8 @@ public final class SetupCoordinator: ObservableObject {
         case .error(let message, let retryable):
             isBusy = false
             errorMessage = Strings.friendlySigninError(message)
+            // The engine texts a new code before asking again.
+            if retryable, step == .code("sms"), errorMessage == Strings.badCode { errorMessage = Strings.badTextedCode }
             if !retryable {
                 // Fatal: the process is gone. Back to the details to try again.
                 session = nil
@@ -310,9 +327,15 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     private func abortSession() {
-        session?.cancel()
+        // Busy with nothing left to send means the engine is working on an answer, and may be
+        // registering: don't kill it.
+        if isBusy, passwordToSend == nil {
+            session?.abandon()
+        } else {
+            session?.cancel()
+            sessionTask?.cancel()
+        }
         session = nil
-        sessionTask?.cancel()
         passwordToSend = nil
         awaitingPassword = false
         isBusy = false

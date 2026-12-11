@@ -148,6 +148,14 @@ public final class SigninSession: @unchecked Sendable {
         try? stdinPipe.fileHandleForWriting.write(contentsOf: Data(line.utf8))
     }
 
+    /// Stop answering but let the process finish. For a sign-in whose last answer is already sent:
+    /// it may have registered the backup, and `registered` carries the only copy of the recovery key.
+    /// If it needs another answer, the closed stdin ends it.
+    public func abandon() {
+        lock.lock(); finished = true; lock.unlock()
+        try? stdinPipe.fileHandleForWriting.close()
+    }
+
     public func cancel() {
         lock.lock(); finished = true; lock.unlock()
         try? stdinPipe.fileHandleForWriting.close()

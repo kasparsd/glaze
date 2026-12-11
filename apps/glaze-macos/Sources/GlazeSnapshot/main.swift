@@ -102,7 +102,7 @@ typealias SetupFixture = (String, SetupCoordinator)
         ("setup-code", .fixture(step: .code("totp"), serverURL: "https://backup.example.com", email: "mum@example.com",
                                 password: "hunter22", answer: "482")),
         ("setup-code-sms-error", .fixture(step: .code("sms"), choice: .backblaze, email: "mum@example.com", password: "hunter22",
-                                          errorMessage: "That code didn't work. Please try again.")),
+                                          errorMessage: Strings.badTextedCode)),
         ("setup-folders", .fixture(step: .folders, folders: ["/Users/me", "/Volumes/Photos/Family"])),
         // The key arrives at registration and is shown first, before the folders.
         ("setup-recovery-key-after-signin", .fixture(step: .recoveryKey, recoveryKey: key)),
@@ -290,6 +290,10 @@ NSApplication.shared.finishLaunching()
 // The renderer isn't an app bundle, so give it the icon Glaze.app would have.
 let iconFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../mocks/public/icons/caramel/Default-512.webp").standardized
-guard let appIcon = NSImage(contentsOf: iconFile) else { fatalError("missing app icon at \(iconFile.path)") }
-NSApplication.shared.applicationIconImage = appIcon
+guard let tile = NSImage(contentsOf: iconFile) else { fatalError("missing app icon at \(iconFile.path)") }
+// The rendered tile fills its square; a macOS app icon leaves a margin (an 824 pt tile on a 1024 pt canvas).
+NSApplication.shared.applicationIconImage = NSImage(size: NSSize(width: 1024, height: 1024), flipped: false) { canvas in
+    tile.draw(in: canvas.insetBy(dx: 100, dy: 100))
+    return true
+}
 MainActor.assumeIsolated { renderAll() }

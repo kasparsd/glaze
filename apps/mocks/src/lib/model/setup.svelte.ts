@@ -132,7 +132,12 @@ class SetupStore {
     this.busy = true;
     this.later(700, () => {
       this.busy = false;
-      if (this.answer === '000000') { this.answer = ''; this.error = badCodeMessage; return; }
+      if (this.answer === '000000') {
+        this.answer = '';
+        // By text message, a new code is sent before asking again.
+        this.error = this.codeType === 'sms' ? 'That code didn’t work. Enter the new one we just texted you.' : badCodeMessage;
+        return;
+      }
       this.answer = '';
       this.password = '';
       this.registered(viewer);
