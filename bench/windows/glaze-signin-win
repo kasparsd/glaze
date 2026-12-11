@@ -1,0 +1,42 @@
+#!/bin/bash
+# Sign the benchmark's Windows Glaze client (bzclient.exe under Wine, container glaze-bzwine2) in
+# to the Backblaze TEST account as a NEW computer, without prompts. The account owner runs this.
+#
+#   bench/windows/glaze-signin-win [env-file]      (default ~/.config/glaze/bbtest.env)
+#
+# The env file is the same one tools/capture/glaze-signin-env reads (chmod 600, outside the repo):
+#   BZ_EMAIL=test-account@example.com
+#   BZ_PASSWORD=...
+#   BZ_TOTP_SECRET=BASE32SECRET
+# Nothing is echoed. The password and the one-time code reach the container as environment
+# variables (docker exec -e NAME, so the values never appear in a command line). Registers a new
+# computer named after BENCH_HOST (default glaze-win-bench) in C:\glaze-bench inside the container;
+# it does NOT touch any existing computer or profile (the old profile in C:\glaze-data stays).
+# Note: the container's mitmproxy capture records the sign-in request, as for every earlier run;
+# the capture folder (captures/wine-machine2) is git-excluded and holds secrets.
+set -euo pipefail
+ENV_FILE=${1:-$HOME/.config/glaze/bbtest.env}
+C=${BENCH_GLAZE:-glaze-bzwine2}
+HOST=${BENCH_HOST:-glaze-win-bench}
+DATA=${BENCH_GLAZE_DATA:-C:\\glaze-bench}
+
+[ -f "$ENV_FILE" ] || { echo "no env file at $ENV_FILE (see the header of $0)" >&2; exit 1; }
+perm=$(stat -f %Lp "$ENV_FILE" 2>/dev/null || stat -c %a "$ENV_FILE")
+case "$perm" in 600|400) ;; *) echo "$ENV_FILE is mode $perm; run: chmod 600 $ENV_FILE" >&2; exit 1;; esac
+docker exec "$C" test -f /opt/bzclient-bench.exe || { echo "container $C has no /opt/bzclient-bench.exe" >&2; exit 1; }
+
+set -a; . "$ENV_FILE"; set +a
+: "${BZ_EMAIL:?BZ_EMAIL missing in $ENV_FILE}" "${BZ_PASSWORD:?BZ_PASSWORD missing}" "${BZ_TOTP_SECRET:?BZ_TOTP_SECRET missing}"
+
+# RFC 6238 (HMAC-SHA1, 30 s, 6 digits); waits for a fresh step when under 5 s are left.
+BZ_CODE=$(BZ_TOTP_SECRET="$BZ_TOTP_SECRET" python3 -c '
+import base64,hmac,hashlib,os,struct,time
+s=os.environ["BZ_TOTP_SECRET"].replace(" ","").upper(); s+="="*(-len(s)%8)
+if 30-time.time()%30<5: time.sleep(30-time.time()%30+0.5)
+h=hmac.new(base64.b32decode(s),struct.pack(">Q",int(time.time())//30),hashlib.sha1).digest()
+o=h[-1]&15; print("%06d"%((struct.unpack(">I",h[o:o+4])[0]&0x7fffffff)%1000000))')
+export BZ_CODE
+
+docker exec -u wine -e DISPLAY=:0 -e BZ_PASSWORD -e BZ_CODE "$C" \
+  wine /opt/bzclient-bench.exe --data "$DATA" signin --server production --email "$BZ_EMAIL" --host "$HOST"
+docker exec -u wine -e DISPLAY=:0 "$C" wine /opt/bzclient-bench.exe --data "$DATA" status
