@@ -364,6 +364,30 @@ export type StoreResult =
   | { ok: true; stored: number; duplicates: number }
   | { ok: false; conflicts: Array<{ fileId: string; stamp: string; reason: string }> };
 
+/**
+ * The fguids this pod has accepted, with the SHA-1 of the body each arrived in. Production refuses
+ * a batch whose fguid (the batch's time plus the target's cvt) it already accepted with HTTP 500
+ * `interrupted, version: <v>, fguid: <fguid>`: CONFIRMED on Glaze's own uploads, where every batch
+ * of a pass carried one time, so each target took the first batch and refused the rest (machine 2
+ * flows, 2026-12-11). A byte-identical resend is accepted again (CONFIRMED once: the official
+ * client's same body twice, 3 s apart, both 200), so the refusal is modelled on a different body
+ * (INFERRED: the pod may key on the body, not only the fguid). Kept in memory; the fguid carries
+ * the cvt, which is the target, so this is "per target".
+ */
+const acceptedFguids = new Map<string, string>();
+
+/** True when the pod already accepted this fguid with a different body: it answers 500 `interrupted`. */
+export function fguidTaken(hguid: string, fguid: string, bodySha1: string): boolean {
+  const seen = acceptedFguids.get(`${hguid}|${fguid}`);
+  return seen !== undefined && seen !== bodySha1;
+}
+
+export function noteAcceptedFguid(hguid: string, fguid: string, bodySha1: string): void {
+  acceptedFguids.set(`${hguid}|${fguid}`, bodySha1);
+}
+
+export function forgetAcceptedFguids(): void { acceptedFguids.clear(); }
+
 /** One chunk of a batch: its fileId, the header's 14-digit timestamp, its bytes and whole-chunk SHA-1. */
 export interface IncomingChunk { fileId: string; stamp: string; bytes: Buffer; sha1: string }
 

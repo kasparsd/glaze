@@ -6,9 +6,11 @@
 //!   chunks into batches. Both destinations plan the same way: every path keeps one fileId for
 //!   life, plus a chunk-specific id per part of a large file (`Index::path_file_ids`), so every
 //!   version of a path reuses its ids. Each file version has a fresh AES-128 key and a random
-//!   opaque version tag for the index. The job stamps its chunk headers with one timestamp,
-//!   different from every earlier pass of the index; a self-hosted server keys a stored chunk
-//!   by fileId plus that timestamp. **Resume:** a large file whose stat is unchanged since an
+//!   opaque version tag for the index. Every batch is stamped with its own timestamp (chunk
+//!   headers, batch fguid, `bz_done` lines), as the official client does ([`StampClock`]): unique
+//!   and strictly increasing within a pass and across passes, because a pod refuses an fguid
+//!   it already accepted and a self-hosted server keys a stored chunk by fileId plus that
+//!   timestamp. A fallback target gets the same batch with the same stamp (only the cvt changes). **Resume:** a large file whose stat is unchanged since an
 //!   interrupted upload skips the parts already accepted ([`crate::resume`]) and uploads the rest
 //!   under the same version tag, with a fresh stamp. Before its first remaining part is sealed,
 //!   the skipped prefix is read again to check each part against the SHA-1 saved when it was
@@ -285,6 +287,47 @@ fn plan_batches(
 /// tests). A real upload always does: [`UploadJob::set_targets`].
 pub const PLACEHOLDER_CVT: &str = "c000_v0000000_t0000";
 
+/// Issues the timestamp of each batch (`YYYYMMDDHHMMSS`, UTC), as the official client does: its
+/// batch fguid and chunk headers carry the time the batch was put together, so every batch has
+/// its own `m<time>` (CONFIRMED, docs/protocol/spec.md §upload timestamps). Stamps are unique and
+/// strictly increasing: a stamp is the job's clock (the time it was planned plus the seconds
+/// since), or one second past the last one issued when that is later. A pod refuses a batch
+/// whose fguid it already accepted (`500 interrupted`), and the fguid is the time plus the
+/// target's cvt, so two batches to one target must never share a time.
+struct StampClock {
+    /// The next second a stamp may carry.
+    floor: i64,
+    /// Unix seconds when the job was planned (the first stamp, or later), and its instant.
+    start: i64,
+    began: std::time::Instant,
+}
+
+impl StampClock {
+    /// `first`: the pass's first stamp, from [`Index::next_upload_stamp`], which is already past
+    /// every stamp of earlier passes.
+    fn start(first: String) -> Result<Self> {
+        let at = livewire::stamp_time(&first)
+            .ok_or_else(|| Error::Other("upload stamp is not a time".into()))?
+            .timestamp();
+        Ok(Self {
+            floor: at,
+            start: at,
+            began: std::time::Instant::now(),
+        })
+    }
+
+    /// The stamp of the next batch.
+    fn issue(&mut self) -> String {
+        let elapsed = i64::try_from(self.began.elapsed().as_secs()).unwrap_or(0);
+        let at = (self.start + elapsed).max(self.floor);
+        self.floor = at + 1;
+        chrono::DateTime::from_timestamp(at, 0)
+            .unwrap_or_default()
+            .format("%Y%m%d%H%M%S")
+            .to_string()
+    }
+}
+
 pub struct UploadJob {
     files: Vec<PendingFile>,
     plan: Vec<BatchPlan>,
@@ -301,7 +344,8 @@ pub struct UploadJob {
     /// Opaque random tags, one per file version. They name the version in the index.
     version_keys: Vec<Vec<u8>>,
     hguid: String,
-    timestamp: String,
+    /// Where chunk-header timestamps start: the pass's first stamp, and when the job was planned.
+    stamps: StampClock,
     hashers: HashMap<usize, Sha1>,
     changed: HashSet<usize>,
     reader: Option<(usize, std::fs::File)>,
@@ -454,7 +498,7 @@ impl UploadJob {
             }
             plan.retain(|b| !b.chunks.is_empty());
         }
-        let timestamp = index.next_upload_stamp(now)?;
+        let stamps = StampClock::start(index.next_upload_stamp(now)?)?;
         let keys: Vec<_> = files.iter().map(|_| crypto::random_aes128_key()).collect();
         Ok(Some(UploadJob {
             files,
@@ -467,7 +511,7 @@ impl UploadJob {
             keys,
             version_keys,
             hguid: hguid.to_string(),
-            timestamp,
+            stamps,
             hashers: HashMap::new(),
             changed: HashSet::new(),
             reader: None,
@@ -702,7 +746,7 @@ impl UploadJob {
             batch,
             vault,
             thread,
-            stamp: self.timestamp.clone(),
+            stamp: self.stamps.issue(),
             hguid: self.hguid.clone(),
             public_key: self.public_key.clone(),
             catalog: self.catalog,
@@ -911,6 +955,7 @@ pub fn commit_batch(
     // The bz_done log (src/bzdone.rs) is written in this transaction, so a crash can't leave a
     // file uploaded without its lines or the lines without the file.
     let stamp = b.stamp.as_str();
+    index.note_upload_stamp(stamp)?;
     // The day of the chunk header's time (the fguid's date, when there is an fguid).
     let day = stamp.get(..8).map_or_else(
         || bzdone::day_of(&bzdone::file_fguid(fguid, 0, stamp)),
@@ -1063,6 +1108,8 @@ pub fn commit_batch(
 /// On an index error.
 pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<HashSet<usize>> {
     let tx = index.begin()?;
+    // The pod saw this stamp, accepted or not: the next pass starts past it.
+    index.note_upload_stamp(&b.stamp)?;
     let mut seen = HashSet::new();
     for (s, r) in b.sources.iter().zip(&b.records) {
         if seen.insert(*s) {

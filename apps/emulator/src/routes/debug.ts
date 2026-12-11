@@ -152,7 +152,7 @@ debugMiddleware.use(record, inject);
 
 r.get('/debug/requests', (_req: Request, res: Response) => res.json(journal));
 r.post('/debug/reset', (_req: Request, res: Response) => {
-  faults = []; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; res.json({ ok: true });
+  faults = []; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
 });
 
 /**

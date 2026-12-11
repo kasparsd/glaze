@@ -44,6 +44,11 @@ function xmlResponse(res: Response, status: number, attrs: Record<string, string
   res.status(status).type('text/xml').send(`<?xml version="1.0" encoding="UTF-8" ?><content><response ${a}/></content>`);
 }
 
+/** What production answers a batch whose fguid it already accepted (CONFIRMED: HTTP 500, this reason). */
+function refuseReusedFguid(res: Response, fguid: string): void {
+  xmlResponse(res, 500, { result: 'false', reason: `interrupted, version: 10.0.4.1081, fguid: ${fguid}` });
+}
+
 // 1–2. auth
 r.use(authRouter);
 
@@ -262,6 +267,9 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
     // says which check failed (an extension the client surfaces when present).
     return xmlResponse(res, 400, { result: 'false', reason: 'interrupted', glaze_detail: v.reason });
   }
+  // The pod refuses an fguid it already accepted (HTTP 500, CONFIRMED; see livestore.fguidTaken).
+  const bodySha1 = sha1(body).toString('hex');
+  if (live.fguidTaken(t.hguid, v.fguid, bodySha1)) return refuseReusedFguid(res, v.fguid);
   const stored = live.storeChunks(t.hguid, v.fguid, v.chunks);
   if (!stored.ok) {
     // A (fileId, timestamp) that already holds different content is refused, whole batch,
@@ -273,6 +281,7 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
     return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
   }
+  live.noteAcceptedFguid(t.hguid, v.fguid, bodySha1);
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
 });
 
@@ -310,11 +319,14 @@ r.post('/api/upload_to_vault', (req: Request, res: Response, next: NextFunction)
   if (bad) return fail(bad);
   if (!hasBzffPayloadTerminator(c.payload)) return fail('payload missing the 0x71 terminator');
   if (!/^[0-9]{14}$/.test(c.timestamp)) return fail('header timestamp is not 14 digits');
-  const stored = live.storeChunks(t.hguid, fguid, [{ fileId, stamp: c.timestamp, bytes: Buffer.from(chunk), sha1: sha1(chunk).toString('hex') }]);
+  const chunkSha1 = sha1(chunk).toString('hex');
+  if (live.fguidTaken(t.hguid, fguid, chunkSha1)) return refuseReusedFguid(res, fguid);
+  const stored = live.storeChunks(t.hguid, fguid, [{ fileId, stamp: c.timestamp, bytes: Buffer.from(chunk), sha1: chunkSha1 }]);
   if (!stored.ok) {
     const detail = stored.conflicts.map((x) => `chunk ${x.fileId} at ${x.stamp}: ${x.reason}`).join('; ');
     return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: detail });
   }
+  live.noteAcceptedFguid(t.hguid, fguid, chunkSha1);
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
 });
 

@@ -20,6 +20,9 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
 - **fguid** — 83 ASCII chars:
   `4_h<hguid:24>_f<fileId:16hex>_d<YYYYMMDD>_m<HHMMSS>_c<cluster>_v<vault>_t<target>`.
   The batch header uses fileId `0`. No content hash is embedded.
+  The date and time are the batch's own (each batch, each large-file part): a pod refuses an fguid
+  it already accepted with other bytes, so two batches to one target never share one (CONFIRMED,
+  [Batch timestamps](#upload-targets-retries-and-speed-tests)).
 - **cvt** — `c<cluster>_v<vault>_t<target>`, from `sync_host_info` / `get_b1_upload_urls`.
   The client's author calls the last part the **tome**: the physical location
   inside a vault. `ca` hosts are "cluster authorities". Clusters 000–002 are US-West
@@ -103,7 +106,7 @@ account id is recorded here.
 |---|---|
 | `sync_host_info` (`ca`) | multipart, no `Authorization`. 24 fields in order: hguid, version, bzchk=1234, cluster_num, is_speed_test, recommend_server_skip_write, ibs_code, nqhost_hex, nqhost_dirty, try_to_use_license, try_to_use_prepaid_code, top_level_drive_name_hex, num_bzcvt_requested, totfiles, curbytes, totbytes, lastbackup, last_file_uploaded_gmt, plat, speedthrottle, kbitspersec, backup_stage, previous_bzstorageid, bzauthenticatemethod=actualkey; then the file `bzpostp` (`bzdatap.zip`, host public key as SPKI PEM). Production rejects the older form (token, no key) with `empty_bzpostp`. |
 | `get_b1_upload_urls` (`api`) | no `Authorization`. Body is JSON laid out as `{\n  "hguid": "…", \n  "numberOfUrlsNeeded": 4, \n  "authToken": "…"\n}\n` (note the space before each newline) under `Content-Type: application/x-www-form-urlencoded` (sic). Reply: `uploadTargets` of `{cvt, url}`, four of them, on different vaults. |
-| `upload_batch_of_files` (pod) | raw `bz_many_files_2`, `Content-Type: text/xml`, `Authorization: <bz_auth_token>`. The batch fguid's date and time equal the chunk headers' timestamp (6 of 6 batches). |
+| `upload_batch_of_files` (pod) | raw `bz_many_files_2`, `Content-Type: text/xml`, `Authorization: <bz_auth_token>`. The batch fguid's date and time equal the chunk headers' timestamp (51 of 51 batches), and every batch has its own (see "Batch timestamps" under upload targets). |
 | `upload_to_vault` (pod) | one 10 MiB part per POST, multipart, no `Authorization`. Fields in order: `bz_auth_token`, `fguid`, `bz_sha1` (SHA-1 of `bzdata`, hex), then the file `bzdata` (`bzdataz.zip`). `bzdata` is one bare `bzff32x` chunk, not a `bz_many_files_2` batch. The fguid carries the chunk's own fileId and its date and time equal the header timestamp (12 of 12). The reply is the usual `<response result="true" reason="none"/>`. Every part of a file may use a different target: the cvt differed between parts. |
 | every file part | `Content-Type: binary` |
 | hguid | even characters: Unix ms timestamp, low 6 bytes little-endian, high nibble first; odd characters: 12-digit node id (MAC, or the installer's decimal fallback); character 1 random. Production returns HTTP 400 at `at_install_time_add_host` for a random hguid. |
@@ -398,9 +401,9 @@ nowhere else):
   between requests; what NN counts is unknown, Glaze writes `batch % 20`); `+ k5` and `!` are
   `---` / `u--`; `=` is `d--` or `dp-` with `u--`; `-` is `---` / `u--`. A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
   column, `0123456789abcdef` in the fileId column) also exists; Glaze neither writes nor parses it.
-- timestamp: for small files the official line's time is the batch's upload time (the same as the
-  fguid's `m` time); Glaze writes the chunk header's time, which the pass chooses once for all its
-  batches. Not changed.
+- timestamp: the official line's time is the fguid's `m` time, which is the batch's own time
+  (below). Glaze writes the chunk header's time, which is the batch's own (R9, 2026-12-11; until
+  then one time per pass, which production refused).
 - the filler of a column that doesn't apply: dashes to the column's width (83 for the fguid, 40
   for a SHA-1, 16 for a time), as `k-_n-----` and the `-` chunkFileRef suggest
 - timestamp: `YYYYMMDDHHMMSS` in UTC; chunk numbers: lowercase hex, counted from 0
@@ -1266,21 +1269,56 @@ the fallback (next target with another URL) and the slot rule (round robin, one 
 official client has up to four) are ASSUMED. A fallback is skipped when its cvt equals the first
 one, as officially. Diagnostics: `BZCLIENT_UPLOAD_TRACE=1` prints one stderr line per attempt
 (batch, slot, attempt, the target's host, files, bytes, seconds since the fetch, sealing and send times,
-accepted or refused) and one per pod answer (status and body, token-like runs replaced). **Not explained by anything in the captures:** why
-production answers Glaze with HTTP 500 `interrupted` on every target after about 4 accepted
-batches (machine 2, flows 186-201: batches 1 to 4 accepted by 4 different targets, then every
-later batch refused by all 4, including the first target again). Ruled out by the capture: age of
-the fguid timestamp at POST (official batches were accepted at 1 to 217 s old, Glaze's refused ones
-were 17 to 24 s old); request headers (the same set; Glaze writes them in lower case); size (Glaze
-1.2-1.3 MB, official accepted up to 2.4 MB); the sequence of targets (official slots reuse targets
-for hours). Open: Glaze sends one batch at a time and tries targets in turn; the official client
-has 4 thread slots (4 batches in flight is INFERRED from them and the interleaved log lines, not
-measured). A target that is still "busy" with the
-previous upload of the same `bz_auth_token` or hguid, or a limit of about one accepted upload per
-target per fetch, would fit. Experiment that separates them: (1) one fetch, 4 targets, 8
-batches sequentially with **one** target per slot reused after 40 s (the shortest reuse gap seen
-in the official capture); (2) the same with 4 batches in flight; (3) log the full reply of every 500
-(reason and fguid). Do not run it against production without the user's go-ahead.
+accepted or refused) and one per pod answer (status and body, token-like runs replaced).
+
+**Cause of the production refusals (R9, found 2026-12-11).** Glaze gave every batch of a pass the
+same time (one `next_upload_stamp` per pass), so every batch to one target had the same fguid
+(`..._m<time>_c<cluster>_v<vault>_t<tome>`), and a pod answers HTTP 500 `interrupted, version:
+10.0.4.1081, fguid: <fguid>` to an fguid it already accepted. Evidence, Glaze flows on machine 2
+(`flows-20261211-062258` 117-132 and 187-202, `flows-20261211-201846` 5-43): in each pass all
+batches carry one `m` time; every target accepted its first batch and refused every later one,
+and the refused fguid in the reply is the one it accepted before. The official
+client never repeats it (below). Glaze now stamps every batch itself. A byte-identical
+resend of an accepted fguid is accepted again (official, flows 123 and 124 of
+`flows-20261210-233013`: one body, 3 s apart, both 200; three vault parts too, same fguid twice, bodies not compared), so the pod may key
+on the body, not only the fguid (INFERRED); a different body under a taken fguid is refused (CONFIRMED).
+
+**One first send is not explained by this.** A batch whose first send went to a target that had
+never been used was refused with `interrupted`, and the fguid in the reply was its own, which no
+target had accepted: machine 2 `flows-20261211-201846` flow 8 (the 4th target of a pass, after
+three accepted), and the production trace of the 6,000-file run (pod `2034-13`, batch 1). The
+official client gets the same on first sends: all 4 of its 500s in machine 3 (flows 160, 359, 362,
+383, 4 of 51 batch POSTs) went to a target that had not been used before in the capture, and the
+fallback took the batch. So a pod can refuse a first batch for a reason unrelated to the fguid.
+The cause is **UNKNOWN** (a busy or unhealthy pod, or a vault-level check; nothing in the
+captures separates them). The retry policy above (one fallback, then end the pass) handles it as
+the official client does. To find out: `BZCLIENT_UPLOAD_TRACE=1` on a clean run with unique times,
+and note which pods refuse a first send and whether they refuse again after a pause.
+
+**Batch timestamps (CONFIRMED, machine 3 flows `flows-20261211-110926`, 51 `upload_batch_of_files`
+requests; machine 2 and 3 official flows for `upload_to_vault`).**
+
+| Question | Answer | Level |
+|---|---|---|
+| Does each batch have its own `m<time>`? | **Yes.** The batch fguid's `d<date>_m<time>` equals the time in every chunk header of that batch (51 of 51, one distinct header time per batch). The 48 distinct batches (51 requests) carry 48 distinct times, to 1 s. The only repeats are the same batch sent again to its fallback target (3 pairs: flows 160/162, 359/362, 383/384). | CONFIRMED |
+| Unique and increasing? | **Unique per batch, not ordered by send time.** No two distinct batches share a time (nor an (`m`, cvt) pair) in the capture; times at least 9 s apart. In send order the time goes down twice in 50 steps, because up to four batches are in flight and a batch is stamped when it is built, not sent. | CONFIRMED (this capture); a rule that forbids two batches built in one second is **UNKNOWN** (two official batches in one second could not occur at 9 s apart; a 1 s resolution suggests the official client cannot tell them apart either) |
+| Relation to send time | The time is when the batch was put together, before it waited for a free upload slot: the POST came 1 to 216 s later (median 30 s), so a batch sent well into a pass can carry a time from before it waited. | CONFIRMED for the lag; "built" is INFERRED |
+| On the fallback | The same batch, the same `m` time, the cvt rewritten (flows 160/162, 359/362, 383/384: same time, other cvt, same size). A later pass re-sends the files in a new batch with a new time (383 is 33 min after 359). | CONFIRMED |
+| `_t<nnnn>` | The tome: the last part of the target's cvt (`c<cluster>_v<vault>_t<tome>`) exactly as `get_b1_upload_urls` returned it. All 51 batch cvts are in the replies (120 targets). It does not vary by batch, only by target. | CONFIRMED |
+| Large-file parts | Each `upload_to_vault` part has its own time (the part's header time equals its fguid's). Parts sealed one after the other have different times (3 s apart in flows 10-18 of `flows-20261210-233013`); parts sealed together share one (the parts of one file, 12 in flows 138-150 of machine 2's `flows-20261211-062258`, one time, 12 different chunk ids). Their fguids differ by fileId. | CONFIRMED |
+
+What Glaze does (R9): `bzengine::upload::StampClock`. Each batch is stamped when it is built
+(`UploadJob::prepare`): the time (the job's start time plus the seconds since), or one second
+past the previous batch's stamp when that is later, so stamps are unique and strictly increasing
+within a pass. The first stamp of a pass comes from `Index::next_upload_stamp` (past every
+earlier pass), and each committed or rejected batch raises the saved mark
+(`Index::note_upload_stamp`), so a pass whose batches ran ahead of the clock does not collide with the
+next. The stamp goes into the chunk headers, the batch fguid, every file's own fguid, the
+`bz_done` lines and the index records, all from the one batch stamp. A large file's parts are
+batches of their own, each with its own stamp; the reassembly (`!`) line has the time of the part
+that finished the file. A fallback keeps the batch's stamp (as officially). A resumed upload
+takes new stamps like any other batch. A self-hosted server also keys chunks by (fileId,
+timestamp), so it sees fewer clashes than before.
 
 **Speed tests (R10).**
 

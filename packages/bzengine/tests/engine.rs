@@ -543,7 +543,9 @@ fn versions_of_a_path_reuse_its_file_ids_on_both_destinations() {
             .chain(&ix.chunks_of_version(&key(&path), &versions[0].key).unwrap())
             .map(|c| c.stamp.clone())
             .collect();
-        assert_eq!(stamps.len(), 2, "each version has its own timestamp");
+        // Each batch has its own timestamp, so no two chunks of either version share one (here
+        // every chunk is a batch of its own: 2 for the first version, 3 for the second).
+        assert_eq!(stamps.len(), 5, "each batch has its own timestamp");
         assert_eq!(ix.latest_version(&key(&path)).unwrap().len(), 3);
         // Both versions restore from a store keyed by fileId and timestamp.
         assert_eq!(restore(&ix, &pod, &path), vec![2u8; 40]);

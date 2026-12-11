@@ -1181,6 +1181,25 @@ impl Index {
             .to_string())
     }
 
+    /// Note that a batch went out stamped `stamp` (`YYYYMMDDHHMMSS`): later passes start past it,
+    /// so a batch stamped ahead of the clock (a burst of small batches, one stamp per second)
+    /// is never matched by the next pass's first stamp. Never lowers the mark.
+    ///
+    /// # Errors
+    /// On a database error, or when `stamp` is not a time.
+    pub fn note_upload_stamp(&self, stamp: &str) -> Result<()> {
+        let at = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d%H%M%S")
+            .map_err(|_| Error::Other("upload stamp is not a time".into()))?
+            .and_utc()
+            .timestamp();
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES ('last_upload_stamp', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)",
+            [at],
+        )?;
+        Ok(())
+    }
+
     /// Record an accepted chunk.
     ///
     /// # Errors

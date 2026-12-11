@@ -211,10 +211,11 @@ fn a_large_file_gets_a_line_per_part_then_the_reassembly_record() {
         format!("r_h{HGUID}_f----------------_d--------_m------_c000_v-------_t----")
     );
     assert_eq!(last.thread, "u--");
-    assert_eq!(
-        last.timestamp, all[0].timestamp,
-        "the record keeps the upload's time"
-    );
+    // Every part is its own batch with its own time; the record has the time the last part
+    // finished (CONFIRMED, capture).
+    let times: HashSet<&str> = all[..4].iter().map(|l| l.timestamp.as_str()).collect();
+    assert_eq!(times.len(), 4, "each part has its own time");
+    assert_eq!(last.timestamp, all[3].timestamp);
     // The part ids are the ones the chunks were uploaded under.
     let chunks = e.ix.latest_version(p.to_str().unwrap()).unwrap();
     let uploaded: HashSet<u64> = chunks.iter().map(|c| c.file_id).collect();
@@ -245,7 +246,11 @@ fn a_refused_large_file_logs_no_parts_until_a_later_pass_finishes_it() {
     for l in &all {
         match (l.chunk_file_id, l.chunk) {
             (Some(id), ChunkInfo::Part(0)) => assert_eq!(l.fguid, file_fguid(id, WHEN)),
-            (Some(id), _) => assert_eq!(l.fguid, file_fguid(id, WHEN + 60)),
+            // The later pass seals each remaining part as a batch of its own, a second apart.
+            (Some(id), ChunkInfo::Part(n)) => {
+                assert_eq!(l.fguid, file_fguid(id, WHEN + 60 + i64::from(n) - 1));
+            }
+            (Some(_), _) => unreachable!("a part line"),
             (None, _) => assert!(l.fguid.starts_with("r_h"), "{}", l.fguid),
         }
     }

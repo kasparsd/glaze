@@ -660,7 +660,7 @@ async fn look_ahead(
 
 /// The date and time a batch's chunks and records carry.
 fn batch_time(sealed: &SealedBatch) -> Result<chrono::DateTime<chrono::Utc>> {
-    Ok(livewire::stamp_time(&sealed.records[0].stamp).unwrap_or_else(chrono::Utc::now))
+    Ok(livewire::stamp_time(&sealed.stamp).unwrap_or_else(chrono::Utc::now))
 }
 
 /// Per-attempt diagnostics for finding why production refuses batches: with
