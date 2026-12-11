@@ -108,6 +108,14 @@ pub struct LiveIdentity {
     #[serde(default)]
     pub license: Option<String>,
     pub endpoints: LiveEndpoints,
+    /// The public half of the key the host registered (SPKI PEM). `sync_host_info`
+    /// authenticates with it (the `bzpostp` file, `bzauthenticatemethod=actualkey`), not with a
+    /// token. On production that key is also the data key; on a self-hosted destination the
+    /// registered key is the escrow key, which differs from the data key, so it is stored.
+    /// `None` (an identity saved before this field existed): `sync_host_info` falls back to the
+    /// older Glaze form, which a Glaze server still accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_public_key_pem: Option<String>,
 }
 
 impl std::fmt::Debug for LiveIdentity {
@@ -554,6 +562,14 @@ impl LiveClient {
             client_token: s.client_token.clone(),
             license: lic["license"].as_str().map(str::to_string),
             endpoints: eps.clone(),
+            host_public_key_pem: {
+                use rsa::pkcs1::DecodeRsaPrivateKey;
+                rsa::RsaPrivateKey::from_pkcs1_pem(private_key_pkcs1_pem)
+                    .ok()
+                    .and_then(|k| {
+                        crate::crypto::export_public_key_spki_pem(&rsa::RsaPublicKey::from(&k)).ok()
+                    })
+            },
         };
         self.endpoints = eps;
         self.identity = Some(id.clone());
@@ -602,19 +618,58 @@ impl LiveClient {
         let id = self.require_identity()?;
         let nqhost_hex = livewire::hex_ascii(&id.nqhost);
         let try_lic = if try_to_use_license { "true" } else { "false" };
+        // Field order and values as the official 10.0.4.1081 client sends them on a first
+        // backup (CONFIRMED, capture 2026-12-10). The progress fields (totfiles … backup_stage)
+        // are reported, not acted on, as far as we know; Glaze sends the fresh-install values.
         let fields: Vec<(&str, &str)> = vec![
             ("hguid", &id.hguid),
             ("version", &self.version),
-            ("cluster_num", &id.cluster_num),
             ("bzchk", bzchk),
+            ("cluster_num", &id.cluster_num),
             ("is_speed_test", "false"),
             ("recommend_server_skip_write", "false"),
             ("ibs_code", ibs_code),
             ("nqhost_hex", &nqhost_hex),
             ("nqhost_dirty", "false"),
             ("try_to_use_license", try_lic),
+            ("try_to_use_prepaid_code", "none"),
+            ("top_level_drive_name_hex", "none"),
+            ("num_bzcvt_requested", "4"),
+            ("totfiles", "1"),
+            ("curbytes", "0"),
+            ("totbytes", "1"),
+            ("lastbackup", "0"),
+            ("last_file_uploaded_gmt", "never"),
+            ("plat", livewire::PLATFORM),
+            ("speedthrottle", "50"),
+            ("kbitspersec", "201"),
+            ("backup_stage", "initial_backup"),
+            ("previous_bzstorageid", "none"),
+            ("bzauthenticatemethod", "actualkey"),
         ];
-        let (status, a, text) = self.control_post("api/sync_host_info", &fields).await?;
+        let files: Vec<livewire::MultipartFile> = id
+            .host_public_key_pem
+            .iter()
+            .map(|key| livewire::MultipartFile {
+                name: "bzpostp".into(),
+                filename: "bzdatap.zip".into(),
+                data: key.clone().into_bytes(),
+            })
+            .collect();
+        let mp = livewire::multipart(&fields, &files);
+        let url = join(&id.endpoints.ca_base_url, "api/sync_host_info");
+        // The official client sends no Authorization header here. Without a stored host key
+        // (an older self-hosted identity) the session token stands in, as older Glaze did.
+        let mut headers = vec![
+            ("User-Agent", livewire::user_agent_agent()),
+            ("Content-Type", mp.content_type),
+        ];
+        if files.is_empty() {
+            headers.push(("Authorization", id.auth_token.clone()));
+        }
+        let (status, data) = self.send(&url, mp.body, &headers).await?;
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let a = livewire::response_attributes(&text);
         let ok = status == 200 && a.get("result").map(String::as_str) == Some("true");
         match (ok, a.get("bz_auth_token"), a.get("bz_upload_url")) {
             (true, Some(tok), Some(url)) => Ok(HostSession {
@@ -641,13 +696,28 @@ impl LiveClient {
     ) -> Result<Vec<UploadTarget>> {
         let id = self.require_identity()?;
         let url = join(&id.endpoints.b2_api_url, "api2/get_b1_upload_urls");
-        let (status, j, text) = self
-            .post_json(
+        // Body and headers as the official client sends them (CONFIRMED, 10.0.4.1081 capture):
+        // pretty-printed JSON with a `, ` + newline between members, labelled
+        // application/x-www-form-urlencoded (sic), no Authorization header; the token travels
+        // in the body.
+        let js = |v: &str| serde_json::to_string(v).unwrap_or_default();
+        let body = format!(
+            "{{\n  \"hguid\": {}, \n  \"numberOfUrlsNeeded\": {count}, \n  \"authToken\": {}\n}}\n",
+            js(&id.hguid),
+            js(&hs.bz_auth_token)
+        );
+        let (status, data) = self
+            .send(
                 &url,
-                json!({"hguid": id.hguid, "numberOfUrlsNeeded": count, "authToken": hs.bz_auth_token}),
-                &livewire::user_agent_agent(),
+                body.into_bytes(),
+                &[
+                    ("User-Agent", livewire::user_agent_agent()),
+                    ("Content-Type", "application/x-www-form-urlencoded".into()),
+                ],
             )
             .await?;
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let j: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
         let arr = j["uploadTargets"]
             .as_array()
             .filter(|_| status == 200)
@@ -879,28 +949,79 @@ impl LiveClient {
         targets: &[UploadTarget],
         mut body: impl FnMut(&UploadTarget) -> Result<Vec<u8>>,
     ) -> Result<UploadTarget> {
+        let token = hs.bz_auth_token.clone();
+        self.pod_post("upload_batch_of_files", targets, |t| {
+            Ok((
+                "api/upload_batch_of_files",
+                body(t)?,
+                vec![
+                    ("Content-Type", "text/xml".to_string()),
+                    ("Authorization", token.clone()),
+                ],
+            ))
+        })
+        .await
+    }
+
+    /// POST <pod>/api/upload_to_vault: one 10 MiB part of a large file, as the official client
+    /// sends it (CONFIRMED, 10.0.4.1081 capture). Multipart, fields in this order:
+    /// `bz_auth_token`, `fguid`, `bz_sha1` (SHA-1 of the chunk, hex), then the bare bzff32x
+    /// chunk as the `bzdata` file (`bzdataz.zip`, `Content-Type: binary`). No Authorization
+    /// header. `part` returns the fguid and the chunk for a target (the fguid carries the
+    /// target's cvt).
+    pub async fn upload_to_vault(
+        &self,
+        hs: &HostSession,
+        targets: &[UploadTarget],
+        mut part: impl FnMut(&UploadTarget) -> Result<(String, Vec<u8>)>,
+    ) -> Result<UploadTarget> {
+        let token = hs.bz_auth_token.clone();
+        self.pod_post("upload_to_vault", targets, |t| {
+            let (fguid, chunk) = part(t)?;
+            let sha1 = livewire::sha1_hex(&chunk);
+            let mp = livewire::multipart(
+                &[
+                    ("bz_auth_token", token.as_str()),
+                    ("fguid", fguid.as_str()),
+                    ("bz_sha1", sha1.as_str()),
+                ],
+                &[livewire::MultipartFile {
+                    name: "bzdata".into(),
+                    filename: "bzdataz.zip".into(),
+                    data: chunk,
+                }],
+            );
+            Ok((
+                "api/upload_to_vault",
+                mp.body,
+                vec![("Content-Type", mp.content_type)],
+            ))
+        })
+        .await
+    }
+
+    /// Try each target in order until one accepts (`result="true"`).
+    async fn pod_post(
+        &self,
+        what: &str,
+        targets: &[UploadTarget],
+        mut request: impl FnMut(
+            &UploadTarget,
+        ) -> Result<(&'static str, Vec<u8>, Vec<(&'static str, String)>)>,
+    ) -> Result<UploadTarget> {
         let mut errors: Vec<String> = Vec::new();
         for t in targets {
-            let b = match body(t) {
-                Ok(b) => b,
+            let (path, b, extra) = match request(t) {
+                Ok(r) => r,
                 Err(e) => {
                     errors.push(format!("{}: {e}", t.url));
                     continue;
                 }
             };
-            let url = join(&t.url, "api/upload_batch_of_files");
-            match self
-                .send(
-                    &url,
-                    b,
-                    &[
-                        ("User-Agent", livewire::user_agent_agent()),
-                        ("Content-Type", "text/xml".into()),
-                        ("Authorization", hs.bz_auth_token.clone()),
-                    ],
-                )
-                .await
-            {
+            let url = join(&t.url, path);
+            let mut headers = vec![("User-Agent", livewire::user_agent_agent())];
+            headers.extend(extra);
+            match self.send(&url, b, &headers).await {
                 Ok((status, data)) => {
                     let text = String::from_utf8_lossy(&data).into_owned();
                     let a = livewire::response_attributes(&text);
@@ -922,7 +1043,7 @@ impl LiveClient {
             }
         }
         Err(BzError::Api(format!(
-            "upload_batch_of_files failed on all {} targets: {}",
+            "{what} failed on all {} targets: {}",
             targets.len(),
             errors.join("; ")
         )))

@@ -118,7 +118,11 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
     // 4. control plane: sync_host_info (multipart, constant bzchk) + upload targets.
     Mock::given(method("POST"))
         .and(path("/api/sync_host_info"))
-        .and(header("Authorization", SESSION_TOKEN))
+        // As the official client (capture 2026-12-10): no Authorization header; the host's
+        // public key travels as the `bzpostp` file instead.
+        .and(NoHeader("authorization"))
+        .and(body_string_contains("name=\"bzauthenticatemethod\"\r\n\r\nactualkey\r\n"))
+        .and(body_string_contains("name=\"bzpostp\"; filename=\"bzdatap.zip\"\r\nContent-Type: binary\r\n\r\n-----BEGIN PUBLIC KEY-----\n"))
         .and(body_string_contains("name=\"bzchk\"\r\n\r\n1234\r\n"))
         .and(body_string_contains("name=\"nqhost_dirty\"\r\n\r\nfalse\r\n"))
         .respond_with(ResponseTemplate::new(200).set_body_string(format!(
@@ -129,7 +133,13 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api2/get_b1_upload_urls"))
-        .and(body_string_contains(format!("\"authToken\":\"{BZ_AUTH}\"")))
+        // As the official client (capture 2026-12-10): JSON labelled form-urlencoded, members
+        // in this order and layout, no Authorization header.
+        .and(NoHeader("authorization"))
+        .and(header("Content-Type", "application/x-www-form-urlencoded"))
+        .and(body_string_contains(format!(
+            "\"numberOfUrlsNeeded\": 4, \n  \"authToken\": \"{BZ_AUTH}\"\n}}\n"
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "uploadTargets": [{"cvt": CVT, "url": format!("{uri}/primary")}, {"cvt": CVT, "url": uri}]
         })))
@@ -155,6 +165,21 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
             r#"<?xml version="1.0" encoding="UTF-8" ?><content><response result="true" reason="none"/></content>"#,
         ))
         .expect(1..)
+        .mount(&server)
+        .await;
+
+    // Large-file parts: upload_to_vault, multipart, no Authorization header.
+    Mock::given(method("POST"))
+        .and(path("/api/upload_to_vault"))
+        .and(NoHeader("authorization"))
+        .and(body_string_contains("name=\"bz_auth_token\"\r\n\r\n"))
+        .and(body_string_contains("name=\"fguid\"\r\n\r\n4_h"))
+        .and(body_string_contains("name=\"bz_sha1\"\r\n\r\n"))
+        .and(body_string_contains("name=\"bzdata\"; filename=\"bzdataz.zip\"\r\nContent-Type: binary\r\n\r\nPART"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<?xml version="1.0" encoding="UTF-8" ?><content><response result="true" reason="none"/></content>"#,
+        ))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -230,6 +255,19 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
         .await
         .unwrap();
     assert_eq!(chosen.url, uri, "fallback pod should have accepted");
+
+    // One large-file part goes to upload_to_vault (the primary pod has no such mock: 404, so the
+    // fallback is used again).
+    let part = live
+        .upload_to_vault(&hs, &targets, |t| {
+            Ok((
+                livewire::fguid(&hguid, 0x15, &t.cvt, chrono::Utc::now())?,
+                b"PARTchunk".to_vec(),
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(part.url, uri);
 }
 
 #[tokio::test]
@@ -243,6 +281,7 @@ async fn upload_reports_every_target_failure() {
         .await;
     let uri = server.uri();
     let id = bzkit::live_client::LiveIdentity {
+        host_public_key_pem: None,
         account_id: "a".into(),
         cluster_num: "000".into(),
         hguid: "0123456789abcdef01234567".into(),
@@ -397,4 +436,12 @@ async fn client_token_with_pending_challenge_does_not_end_sign_in_early() {
         .unwrap();
     assert!(session.is_authenticated);
     assert_eq!(seen_challenges, vec!["password", "sms"]);
+}
+
+/// Matches a request that does not carry the header.
+struct NoHeader(&'static str);
+impl Match for NoHeader {
+    fn matches(&self, request: &Request) -> bool {
+        !request.headers.contains_key(self.0)
+    }
 }

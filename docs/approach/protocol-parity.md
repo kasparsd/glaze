@@ -37,6 +37,73 @@ Gap 6 is about who holds the private key, not about the bytes uploaded. Keeping 
 the client is allowed as long as chunks are sealed exactly as gap 1 describes: the self-hosted
 server stores the public key and never needs the private one.
 
+## Capture 2026-12-10: what it confirmed and what it left open
+
+Source: the official Windows 10.0.4.1081 client behind mitmproxy (full bodies), plus snapshots of
+its `bzdata` folder, two machines. Request shapes are in
+[spec §3](../protocol/spec.md#requests-as-the-official-client-sends-them-confirmed-10041081-capture-2026-12-1011).
+Nothing here was sent to production by the change that follows from it.
+
+**Closed by this change** (Backblaze and `backblaze`-mode self-hosted):
+
+| Item | Official (CONFIRMED) | Glaze now |
+|---|---|---|
+| `sync_host_info` | no `Authorization`, 24 fields, host public key as `bzpostp` | same. A self-hosted host registers an escrow key that is not its data key, so the identity stores the registered key's public half; an identity saved without it falls back to the older token form, which the server still accepts |
+| hguid | timestamp and node id layout | same |
+| `get_b1_upload_urls` | no `Authorization`; JSON body with the official layout, labelled form-urlencoded | same body and label (it already sent no `Authorization`; the old body was compact JSON labelled `application/json`) |
+| large-file parts | `upload_to_vault`, multipart `bz_auth_token`, `fguid`, `bz_sha1`, `bzdata`; one bare chunk; fguid has the part's id and the header's time | same (`LiveClient::upload_to_vault`); the part's fguid time is its header timestamp |
+| `bz_done` `+` whole file | flags `m--`, thread `u<NN>` | `m--`, `u08` (the NN is unexplained) |
+| `bz_done` `+` part | flags `---`, `u--`, size = part size | same; the size was the whole file's |
+| `-` lines | none in the pass after a deletion | written 24 h after the scan found the file gone (index tombstone and restore unchanged) |
+| inner record | `<len>_<own bz_done + line>`, NUL, file bytes | same, built after the fguid and time are chosen; legacy raw chunks still restore |
+| type digit | `1` zlib, `0` stored; rule not found | `0` or `1` by size (ASSUMED rule, spec §3); the emulator accepts both at any position |
+
+The local server (`apps/emulator`) accepts and checks the official `sync_host_info` (the `bzpostp`
+key must be the public half of the host's registered key), `get_b1_upload_urls` and
+`upload_to_vault` forms, and still accepts the older Glaze forms.
+
+**Still open, in the order that matters:**
+
+1. **Medium files, 2.5 to 100 MiB.** Production refused a 25 MiB file Glaze sent whole in one
+   `upload_batch_of_files` (HTTP 400, `content_length_greater_than_maximum`, length 26219065). The
+   official rule is NOT known and is not guessed; a capture of 5, 25, 60 and 99 MiB files is
+   under way. Until then such files are marked rejected in the index and retried every pass.
+2. **Type digit.** Both forms are CONFIRMED; Glaze's size rule is ASSUMED (spec §3). Capture small
+   random files of 1, 100 and 1000 bytes and a 1 MiB text file to separate ratio from threshold.
+   (The inner record is closed: spec §3.)
+3. **`=` lines and dedup.** Three cases confirmed (re-created identical file `dp-`, rename `d--`,
+   empty file `d--`; spec §4). Not built: Glaze must first be able to record a version that
+   points at another path's chunk, and look a chunk up by content SHA-1. Unknown: eligible sizes,
+   intra-pass duplicates, whether size is in the key. Until then a rename or copy is uploaded
+   again as `+` (the scenario run: a copy to a new path uploads in full).
+4. **Deletion timing.** The interval of the official "check for deleted files" is unknown; 24 h is
+   Glaze's choice. Capture: delete a file, then snapshot `bz_done` and
+   `bzlastcheckfordeletedfiles.dat` every few hours for 3 days.
+5. **Large file edited in place.** Glaze re-sends all 12 parts for a 1 MiB change (scenario run).
+   Whether the official client sends only the changed part is not captured.
+6. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze
+   writes the pass's start time on all lines of a pass (scenario run). Not changed.
+7. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
+   per path, parts take the following ids). Glaze: a counter seeded at `unix_ms * 1000`. Both
+   are accepted by production; nothing shows that the size matters. Left as is. Evidence that
+   would settle it: a Glaze backup that fails or is pruned oddly because of the ids, or the
+   server-side consumer's documentation.
+8. **Backblaze cannot inherit a Glaze backup (REPORTED by the coordinator, from production
+   `inherit_backup_state_info_secure`).** The reply lists each computer with `hguid`,
+   `onlinename`, `bzlicense`, `has_private_encryption_key`, `last_backup_date_gmt`, `plat`,
+   `support_inherit`, `reason_not_supported`. The official hosts say `support_inherit="true"`;
+   Glaze's says `plat="mac"`, `last_backup_date_gmt="0"` and `support_inherit="false"`,
+   `reason_not_supported="no_bzbackup_state_extras.bzff"`. So (a) Glaze must upload
+   `upload_backup_state_extras` (`bzdata`/`bzdataz.zip`; the official client sends it right after
+   `sync_host_info`) and its `bzbackup_state_extras.bzff` content is not documented; (b) the last
+   backup date stays 0 although data was accepted, so some request Glaze doesn't send (probably
+   `host_testimony`, `clientversion.xml` or `bz_comb`) is what sets it; (c) `onlinename` is the
+   plain `nqhost`, official `<hostname>_YYYY_MM_DD`, Glaze a random 12-hex id. Not built: each
+   needs its body captured (`bzbackup_state_extras.zip` is in the snapshots, unread).
+9. **Requests Glaze does not send at all** (endpoint map): `upload_backup_state_extras`,
+   `clientversion.xml`, `host_testimony`, `bz_comb_inventory`, `filecheck`, `upload_bzcomb`
+   (gated).
+
 ## Order to close them
 
 Each step lands on its own and keeps both destinations restorable.
@@ -65,9 +132,8 @@ Each step lands on its own and keeps both destinations restorable.
      constants in one place if it differs.
    - **fileIds.** The `file_ids` table maps a path and a slot to an id for life. Slot 0 is the
      path's fileId and every whole-file chunk uses it. Part `i` of a large file uses slot `i + 1`.
-     ASSUMED: no capture shows whether a part's chunk header carries the file's id or its own
-     `cf` id. The own-id reading is the conservative one (two parts never share a key). It is
-     decided in `ChunkSpec::id_slot`, in one place.
+     CONFIRMED (capture 2026-12-10): a part's chunk header, its `upload_to_vault` fguid and its
+     `bz_done` `cf` column carry the part's own id. `ChunkSpec::id_slot` decides it, in one place.
    - **Server keying.** The self-hosted server stores a chunk by `(hguid, fileId, stamp)`, where
      the stamp is the 14-digit timestamp in the chunk header. A new version of a path reuses its
      fileId under a new stamp, so nothing is refused or overwritten. `get_chunk` takes a

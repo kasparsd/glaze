@@ -234,9 +234,11 @@ fn an_interrupted_upload_resumes_after_the_last_accepted_part() {
         .collect();
     assert_eq!(part_lines(&e), expected);
     assert_eq!(reassembly_lines(&e), 1);
+    assert!(lines(&e).iter().all(|l| l.file_id == ids[0]));
     assert!(lines(&e)
         .iter()
-        .all(|l| l.file_id == ids[0] && l.size == SIZE as u64));
+        .filter(|l| l.action == bzkit::bzdone::Action::Reassembled)
+        .all(|l| l.size == SIZE as u64));
 
     // One version, one chunk per part, and a byte-exact restore.
     let versions = e.ix.versions(key(&p)).unwrap();

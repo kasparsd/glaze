@@ -7,6 +7,7 @@
 //   POST /api/sync_host_info                  multipart → <content><response bz_auth_token …/>
 //   POST /api2/get_b1_upload_urls             JSON   → uploadTargets [{cvt,url}]
 //   POST /api/upload_batch_of_files           raw bz_many_files_2, validated like the real pod
+//   POST /api/upload_to_vault                multipart: one part of a large file (bare bzff chunk)
 //   POST /api/upload_bzcomb                   multipart bzdata + dstfilename: stored opaque (MODELLED)
 //   POST /glaze/v1/get_chunk                  glaze extension (not Backblaze): raw chunk bytes (TRANSITIONAL)
 //
@@ -17,7 +18,8 @@
 
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { createHash } from 'node:crypto';
+import { createDecipheriv, createHash, createPrivateKey, createPublicKey, privateDecrypt, constants as cryptoConstants } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import {
   decodeBzmany2, decodeBzffChunk, verifyBzffTrailer, hasBzffPayloadTerminator,
 } from '@glaze/protocol-ts/src/bzmany2.ts';
@@ -71,31 +73,44 @@ r.post('/api2/at_install_time_add_host', (req: Request, res: Response) => {
 // 4. control plane
 // ---------------------------------------------------------------------------
 
-/** Minimal multipart/form-data parser for text fields (all the control plane sends). */
-function multipartFields(body: Buffer, contentType: string): Record<string, string> | null {
-  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
-  const boundary = m?.[1] ?? m?.[2];
-  if (!boundary) return null;
-  const out: Record<string, string> = {};
-  for (const part of body.toString('latin1').split(`--${boundary}`)) {
-    const sep = part.indexOf('\r\n\r\n');
-    if (sep < 0) continue;
-    const name = /name="([^"]*)"/.exec(part.slice(0, sep))?.[1];
-    if (name === undefined) continue;
-    out[name] = Buffer.from(part.slice(sep + 4).replace(/\r\n$/, ''), 'latin1').toString('utf8');
-  }
-  return out;
+/**
+ * True when `pem` (SPKI, as the official client sends it) is the public half of the host's
+ * escrowed private key. This is what `bzauthenticatemethod=actualkey` proves: the caller holds
+ * the key the host registered. MODELLED check; production's own is not observable.
+ */
+function isHostPublicKey(h: live.LiveHost, pem: Buffer | undefined): boolean {
+  if (!pem || pem.length === 0 || pem.length > 4096) return false;
+  try {
+    const sent = createPublicKey(pem).export({ type: 'spki', format: 'der' });
+    const own = live.hostPublicKeyPem(h.privateKey);
+    return own !== null && Buffer.from(sent).equals(Buffer.from(createPublicKey(own).export({ type: 'spki', format: 'der' })));
+  } catch { return false; }
 }
 
+// Official form (CONFIRMED, 10.0.4.1081 capture): no Authorization header; the host public key
+// travels as the `bzpostp` file (SPKI PEM). Older Glaze clients sent the account's authToken in
+// Authorization and no key; that form is still accepted.
 r.post('/api/sync_host_info', (req: Request, res: Response, next: NextFunction) => {
   const ct = req.get('content-type') ?? '';
   if (!ct.startsWith('multipart/form-data')) return next(); // legacy stand-in surface
-  const f = Buffer.isBuffer(req.body) ? multipartFields(req.body, ct) : null;
-  if (!f) return xmlResponse(res, 400, { result: 'false', reason: 'bad_request' });
-  const account = accountForSync(req.get('authorization'));
-  if (!account) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+  const parts = Buffer.isBuffer(req.body) ? multipartParts(req.body, ct) : null;
+  if (!parts) return xmlResponse(res, 400, { result: 'false', reason: 'bad_request' });
+  const f: Record<string, string> = {};
+  for (const p of parts) if (p.name !== 'bzpostp') f[p.name] = p.data.toString('utf8');
+  const keyPem = parts.find((p) => p.name === 'bzpostp')?.data;
   const h = f.hguid ? live.host(f.hguid) : null;
-  if (!h || h.accountId !== account) return xmlResponse(res, 403, { result: 'false', reason: 'unknown_host' });
+  const authz = req.get('authorization');
+  if (authz) {
+    // Older Glaze form: the session's authToken identifies the account.
+    const account = accountForSync(authz);
+    if (!account) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+    if (!h || h.accountId !== account) return xmlResponse(res, 403, { result: 'false', reason: 'unknown_host' });
+  } else {
+    if (!keyPem) return xmlResponse(res, 400, { result: 'false', reason: 'empty_bzpostp' });
+    if (!h) return xmlResponse(res, 403, { result: 'false', reason: 'unknown_host' });
+    if (f.bzauthenticatemethod !== 'actualkey') return xmlResponse(res, 400, { result: 'false', reason: 'bad_request' });
+    if (!isHostPublicKey(h, keyPem)) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+  }
   if (f.bzchk !== '1234') return xmlResponse(res, 400, { result: 'false', reason: 'bad_bzchk' });
 
   live.touchHost(h.hguid);
@@ -107,7 +122,11 @@ r.post('/api/sync_host_info', (req: Request, res: Response, next: NextFunction) 
 });
 
 r.post('/api2/get_b1_upload_urls', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { hguid?: string; numberOfUrlsNeeded?: number; authToken?: string };
+  // The official client sends JSON labelled application/x-www-form-urlencoded (sic, CONFIRMED),
+  // which server.ts reads as text; older clients send application/json.
+  let b: { hguid?: string; numberOfUrlsNeeded?: number; authToken?: string } = {};
+  try { b = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body ?? {}) as typeof b; }
+  catch { return b2Error(res, 400, 'bad_request', 'body must be JSON'); }
   const t = live.writeToken(b.authToken);
   if (!t || t.hguid !== b.hguid) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired bz_auth_token');
   // One pod: this server. The protocol allows several; the client rotates through them.
@@ -119,6 +138,53 @@ r.post('/api2/get_b1_upload_urls', (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 
 const sha1 = (b: Buffer): Buffer => createHash('sha1').update(b).digest();
+
+
+/**
+ * Checks the inner record of an official-form chunk, when this host's registered key opens it
+ * (on a self-hosted server the data key may differ from the registered one; then nothing can
+ * be checked and the chunk is accepted as framed). Official chunks (CONFIRMED, 10.0.4.1081
+ * capture) hold `<8 hex: length of the rest>_<the file's bz_done "+" line>`, a 0x00, then the
+ * file bytes, as zlib (type digit 1) or stored (0). Chunks from older Glaze clients hold the
+ * file bytes alone, always zlib; those carry no record and stay accepted.
+ */
+function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | number; payload: Buffer }): string | null {
+  const h = live.host(hguid);
+  if (!h) return null;
+  let body: Buffer;
+  try {
+    const kv = privateDecrypt({ key: createPrivateKey(h.privateKey), padding: cryptoConstants.RSA_PKCS1_PADDING }, c.payload.subarray(0, 256));
+    if (kv.length !== 32) return null;
+    const d = createDecipheriv('aes-128-cbc', kv.subarray(0, 16), kv.subarray(16));
+    body = Buffer.concat([d.update(c.payload.subarray(256, c.payload.length - 1)), d.final()]);
+  } catch { return null; } // sealed to another key: nothing to check
+  let inner: Buffer | null = null;
+  if (c.typeDigit === 1) {
+    try { inner = inflateSync(body); } catch { return 'type 1 payload is not a zlib stream'; }
+  } else {
+    inner = body;
+  }
+  const looksLikeRecord = (b: Buffer): boolean => b.length > 10 && /^[0-9a-f]{8}_5\t/.test(b.subarray(0, 11).toString('latin1'));
+  if (c.typeDigit === 0 && !looksLikeRecord(inner)) {
+    // Older Glaze chunks are zlib under either digit.
+    try { inner = inflateSync(body); } catch { return 'type 0 payload is neither a stored record nor a zlib stream'; }
+  }
+  if (!looksLikeRecord(inner)) return null; // older Glaze: the file bytes alone
+  const n = parseInt(inner.subarray(0, 8).toString('latin1'), 16);
+  if (inner.length < 8 + n + 1 || inner[8 + n] !== 0) return 'record length prefix does not end at a NUL';
+  const cols = inner.subarray(9, 8 + n).toString('utf8').split('\t'); // after "xxxxxxxx_"; col 0 is the version
+  const line = ['5', ...cols.slice(1)];
+  if (cols[0] !== '5' || line.length !== 14) return `record has ${cols.length} columns, want 14`;
+  if (line[1] !== '+') return 'record is not a + line';
+  const data = inner.subarray(8 + n + 1);
+  if (line[8] !== createHash('sha1').update(data).digest('hex')) return 'record SHA-1 does not match the file bytes';
+  if (line[12] !== String(data.length)) return 'record size does not match the file bytes';
+  const fid = BigInt(c.fileId).toString(16).padStart(16, '0');
+  const fg = (line[4] ?? '').split('_');
+  if (fg.length !== 8 || fg[2] !== `f${fid}`) return 'record fguid fileId differs from the chunk header';
+  if (line[6] !== fid && line[11] !== `cf${fid}`) return 'record names neither this fileId nor this part id';
+  return null;
+}
 
 /** Returns why a batch would be refused, or null if the pod would accept it. */
 function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
@@ -133,7 +199,7 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
 
   let end = 0;
   const chunks: live.IncomingChunk[] = [];
-  for (const [pos, e] of dec.entries.entries()) {
+  for (const e of dec.entries) {
     end += e.chunk.length;
     const fileId = e.fileId.toString(16).padStart(16, '0');
     if (e.chunk.length < 80 + 9) return { reason: `chunk ${fileId}: truncated` };
@@ -141,8 +207,12 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
     try { c = decodeBzffChunk(e.chunk); } catch (err) { return { reason: `chunk ${fileId}: ${(err as Error).message}` }; }
     if (c.hguid !== t.hguid) return { reason: `chunk ${fileId}: hguid does not match the token` };
     if (c.fileId !== e.fileId) return { reason: `chunk ${fileId}: header fileId differs from the index` };
-    if (c.typeDigit !== (pos === 0 ? 0 : 1)) return { reason: `chunk ${fileId}: wrong type digit` };
+    // Official batches (CONFIRMED, 10.0.4.1081 capture) carry 0 or 1 at any position: the digit
+    // is not "first entry". Older Glaze clients put 0 first.
+    if (c.typeDigit !== 0 && c.typeDigit !== 1) return { reason: `chunk ${fileId}: wrong type digit` };
     if (!verifyBzffTrailer(e.chunk)) return { reason: `chunk ${fileId}: JAMCRC trailer mismatch` };
+    const bad = innerProblem(t.hguid, c);
+    if (bad) return { reason: `chunk ${fileId}: ${bad}` };
     if (!sha1(e.chunk).equals(e.contentSha1)) return { reason: `chunk ${fileId}: content SHA-1 mismatch` };
     // Both native and Glaze uploads use this terminator. The pod stores the body as supplied.
     if (!hasBzffPayloadTerminator(c.payload)) {
@@ -180,6 +250,45 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
     const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId} at ${c.stamp}: ${c.reason}`).join('; ')
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
     return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
+  }
+  xmlResponse(res, 200, { result: 'true', reason: 'none' });
+});
+
+/**
+ * One part of a large file, as the official client sends it (CONFIRMED, 10.0.4.1081 capture):
+ * multipart `bz_auth_token`, `fguid`, `bz_sha1`, then the bare bzff32x chunk as `bzdata`
+ * (`bzdataz.zip`). The fguid carries the chunk's own fileId. No Authorization header.
+ */
+r.post('/api/upload_to_vault', (req: Request, res: Response, next: NextFunction) => {
+  const ct = req.get('content-type') ?? '';
+  if (!ct.startsWith('multipart/form-data')) return next(); // legacy stand-in surface
+  const parts = Buffer.isBuffer(req.body) ? multipartParts(req.body, ct) : null;
+  const text = (n: string): string | undefined => parts?.find((p) => p.name === n)?.data.toString('latin1');
+  const t = live.writeToken(text('bz_auth_token'));
+  if (!t) return xmlResponse(res, 401, { result: 'false', reason: 'not_authorized' });
+  const fguid = text('fguid') ?? '';
+  const chunk = parts?.find((p) => p.name === 'bzdata')?.data;
+  const fail = (why: string): void => xmlResponse(res, 400, { result: 'false', reason: 'interrupted', glaze_detail: why });
+  if (!chunk || chunk.length < 80 + 9) return fail('missing or short bzdata');
+  if (!/^4_h[0-9a-f]{24}_f[0-9a-f]{16}_d[0-9]{8}_m[0-9]{6}_c[0-9]{3}_v[0-9]{7}_t[0-9]{4}$/.test(fguid)) return fail('bad fguid');
+  if (!fguid.endsWith('_' + t.cvt)) return fail('fguid does not carry the issued cvt');
+  if (!fguid.startsWith(`4_h${t.hguid}_`)) return fail('fguid hguid does not match the token');
+  if (text('bz_sha1') !== sha1(chunk).toString('hex')) return fail('bz_sha1 mismatch');
+  let c;
+  try { c = decodeBzffChunk(chunk); } catch (e) { return fail((e as Error).message); }
+  if (c.hguid !== t.hguid) return fail('chunk hguid does not match the token');
+  const fileId = c.fileId.toString(16).padStart(16, '0');
+  if (fguid.slice(29, 45) !== fileId) return fail('fguid fileId differs from the chunk header');
+  if (c.typeDigit !== 0 && c.typeDigit !== 1) return fail('wrong type digit');
+  if (!verifyBzffTrailer(chunk)) return fail('JAMCRC trailer mismatch');
+  const bad = innerProblem(t.hguid, c);
+  if (bad) return fail(bad);
+  if (!hasBzffPayloadTerminator(c.payload)) return fail('payload missing the 0x71 terminator');
+  if (!/^[0-9]{14}$/.test(c.timestamp)) return fail('header timestamp is not 14 digits');
+  const stored = live.storeChunks(t.hguid, fguid, [{ fileId, stamp: c.timestamp, bytes: Buffer.from(chunk), sha1: sha1(chunk).toString('hex') }]);
+  if (!stored.ok) {
+    const detail = stored.conflicts.map((x) => `chunk ${x.fileId} at ${x.stamp}: ${x.reason}`).join('; ');
+    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: detail });
   }
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
 });

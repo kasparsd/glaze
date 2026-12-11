@@ -182,7 +182,10 @@ async function checkNativeUpload(): Promise<void> {
   fs.mkdirSync(path.join(prefix, 'keys'), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(prefix, 'keys', 'pek_private.der'), privateKey.export({ format: 'der', type: 'pkcs1' }), { mode: 0o600 });
   // Select the production encoder while keeping every endpoint on loopback.
-  const id = { ...current, hguid, endpoints: { ...current.endpoints, cluster_hosts: true } };
+  // As on production, the registered host key is the data key; sync_host_info proves it with the
+  // public half (`bzpostp`), so the identity carries it.
+  const hostPublicKey = crypto.createPublicKey(privateKey).export({ format: 'pem', type: 'spki' }).toString();
+  const id = { ...current, hguid, host_public_key_pem: hostPublicKey, endpoints: { ...current.endpoints, cluster_hosts: true } };
   fs.writeFileSync(path.join(prefix, 'live-identity.json'), JSON.stringify(id), { mode: 0o600 });
   const source = path.join(tmp, 'native-multichunk.bin');
   // 3 MiB is a medium file: one chunk, one batch (small files are below 2.5 MiB, large above 100 MiB).
@@ -222,7 +225,17 @@ async function checkNativeUpload(): Promise<void> {
     keys.add(key.toString('hex'));
     ivs.add(iv.toString('hex'));
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
-    slices.push(inflateSync(Buffer.concat([decipher.update(chunk.subarray(336, -10)), decipher.final()])));
+    const body = Buffer.concat([decipher.update(chunk.subarray(336, -10)), decipher.final()]);
+    // Official form: type digit 1 is zlib, 0 stored; the inner bytes are the file's own bz_done
+    // line (8 hex length, '_', 14 tab columns), a NUL, then the file bytes.
+    const inner = chunk.subarray(6, 7).toString('ascii') === '1' ? inflateSync(body) : body;
+    const n = parseInt(inner.subarray(0, 8).toString('latin1'), 16);
+    check(inner[8] === 0x5f && inner[8 + n] === 0, 'native chunk starts with the length-prefixed bz_done record and a NUL');
+    const line = inner.subarray(9, 8 + n).toString('utf8').split('\t');
+    const data = inner.subarray(8 + n + 1);
+    check(line.length === 14 && line[1] === '+' && line[8] === crypto.createHash('sha1').update(data).digest('hex') && line[12] === String(data.length),
+      'the record is the file\'s own + line with its SHA-1 and size');
+    slices.push(Buffer.from(data));
   }
   check(keys.size === 1 && ivs.size === 1 && Buffer.concat(slices).equals(input),
     'Node decrypts the Rust chunk byte-exact');
@@ -651,6 +664,26 @@ try {
   // --- isolation + refusals -------------------------------------------------
   const tokA = await writeToken(identity('default'));
   check(tokA.startsWith('1_'), 'sync_host_info mints a write token');
+  // The official form (capture 2026-12-10): no Authorization header, the host public key as the
+  // `bzpostp` file. The client stores that key at registration.
+  const officialSync = async (hguid: string, key: string | undefined) => {
+    const form = new FormData();
+    form.set('hguid', hguid);
+    form.set('bzchk', '1234');
+    form.set('bzauthenticatemethod', 'actualkey');
+    if (key !== undefined) form.set('bzpostp', new Blob([key], { type: 'binary' }), 'bzdatap.zip');
+    const res = await fetch(`${URL_}/api/sync_host_info`, { method: 'POST', body: form });
+    return { status: res.status, text: await res.text() };
+  };
+  const keyA = (JSON.parse(fs.readFileSync(path.join(state, 'prefixes', 'default', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
+  const keyB = (JSON.parse(fs.readFileSync(path.join(state, 'prefixes', 'photos', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
+  check(!!keyA && !!keyB && keyA !== keyB, 'each registered host stores its own host public key');
+  const okSync = await officialSync(identity('default').hguid, keyA);
+  check(okSync.status === 200 && okSync.text.includes('bz_auth_token='), 'official sync_host_info (no Authorization, bzpostp) mints a write token', okSync.text);
+  const wrongKey = await officialSync(identity('default').hguid, keyB);
+  check(wrongKey.status === 401 && wrongKey.text.includes('reason="not_authorized"'), "official sync_host_info with another host's key is refused", wrongKey.text);
+  const noKey = await officialSync(identity('default').hguid, undefined);
+  check(noKey.status === 400 && noKey.text.includes('reason="empty_bzpostp"'), 'official sync_host_info without bzpostp is refused as empty_bzpostp', noKey.text);
   const st = await (await fetch(`${URL_}/debug/state`)).json() as { live: { chunks: Array<{ hguid: string; fileId: string; stamp: string }> } };
   const photoChunk = st.live.chunks.find((c) => c.hguid === identity('photos').hguid)!;
   const cross = await fetch(`${URL_}/glaze/v1/get_chunk`, {

@@ -145,7 +145,9 @@ fn a_small_file_gets_one_whole_file_line() {
         "the file's own fguid, not the batch's"
     );
     assert_eq!(l.timestamp, "20261207225836");
-    assert_eq!(l.thread, bzkit::bzdone::THREAD_UPLOAD);
+    // As the official client's small-file lines (CONFIRMED, capture): flags `m--`, `u<NN>`.
+    assert_eq!(l.flags, bzkit::bzdone::FLAGS_WHOLE);
+    assert_eq!(l.thread, bzkit::bzdone::THREAD_BATCH);
     let mtime_ms = std::fs::metadata(&p)
         .unwrap()
         .modified()
@@ -183,7 +185,12 @@ fn a_large_file_gets_a_line_per_part_then_the_reassembly_record() {
         assert_eq!(l.file_id, own, "the file's own id");
         let part = &data[i * 1024..(i * 1024 + 1024).min(data.len())];
         assert_eq!(l.sha1, Some(sha(part)), "part {i} plaintext SHA-1");
-        assert_eq!(l.size, 3500, "the whole file's size");
+        let part_len = (3500 - i * 1024).min(1024) as u64;
+        assert_eq!(
+            l.size, part_len,
+            "the part's size, as the official line carries"
+        );
+        assert_eq!((l.flags.as_str(), l.thread.as_str()), ("---", "u--"));
         assert!(part_ids.insert(l.chunk_file_id.unwrap()));
         assert_ne!(l.chunk_file_id, Some(own));
     }

@@ -40,6 +40,11 @@ pub fn log_dir(profile_root: &Path) -> PathBuf {
         .join("bzdatacenter")
 }
 
+/// How long a deletion waits before its `-` line is written. OPEN: the official interval is
+/// unknown (see [`Index::log_due_deletions`]); 24 hours is Glaze's choice, longer than the
+/// 8 hours the capture shows without a line.
+pub const DELETION_LOG_GRACE_SECS: i64 = 24 * 3600;
+
 /// The sidecar that remembers what was published, outside the index.
 const PUBLISHED_FILE: &str = "bz_published.json";
 
@@ -86,6 +91,8 @@ fn base(f: &FileFacts<'_>, action: Action, fguid: &str) -> Line {
 #[must_use]
 pub fn added_whole(f: &FileFacts<'_>, sha1: [u8; 20], fguid: &str) -> Line {
     Line {
+        flags: bzdone::FLAGS_WHOLE.into(),
+        thread: bzdone::THREAD_BATCH.into(),
         chunk: ChunkInfo::Whole,
         sha1: Some(sha1),
         ..base(f, Action::Added, fguid)
@@ -93,7 +100,8 @@ pub fn added_whole(f: &FileFacts<'_>, sha1: [u8; 20], fguid: &str) -> Line {
 }
 
 /// `+` for one 10 MiB part of a large file: `k5_nXXXXX`, the part's plaintext SHA-1 and its
-/// own `cf<16hex>` id. `size` is the whole file's size.
+/// own `cf<16hex>` id. `f.size` must be the PART's size (10,485,760 for all but the last part):
+/// the official line carries the part size, not the file's (CONFIRMED, capture).
 #[must_use]
 pub fn added_part(
     f: &FileFacts<'_>,
@@ -128,6 +136,30 @@ pub fn reassembled(f: &FileFacts<'_>, parts: u32, fguid: &str) -> Line {
         chunk: ChunkInfo::Reassembly(parts),
         fguid: r_fguid,
         ..base(f, Action::Reassembled, fguid)
+    }
+}
+
+/// `=` for a file whose bytes were already uploaded, so nothing was sent (CONFIRMED, capture).
+/// `target_fguid` locates the earlier upload; the fileId is the path's own. `same_path` is a
+/// re-created file at the same path (flags `dp-`, the same fileId as the earlier version), as
+/// opposed to another path with the same content (flags `d--`, a rename or an empty file).
+#[must_use]
+pub fn deduplicated(
+    f: &FileFacts<'_>,
+    sha1: [u8; 20],
+    target_fguid: &str,
+    same_path: bool,
+) -> Line {
+    Line {
+        flags: if same_path {
+            bzdone::FLAGS_DEDUP_SAME_PATH
+        } else {
+            bzdone::FLAGS_DEDUP
+        }
+        .into(),
+        chunk: ChunkInfo::Whole,
+        sha1: Some(sha1),
+        ..base(f, Action::Deduplicated, target_fguid)
     }
 }
 
@@ -674,12 +706,48 @@ impl Index {
         Ok(())
     }
 
+    /// Write the `-` lines of files that have been gone for at least `grace_secs`, once per
+    /// deletion. Returns how many were written.
+    ///
+    /// The official client wrote no `-` line in the pass after a deletion (CONFIRMED, capture:
+    /// a deleted file and a renamed file's old name, still unlogged hours later), and its
+    /// "last check for deleted files" marker did not move between install and 8 hours on.
+    /// So deletions are logged late, not at the scan that sees them. The interval is OPEN:
+    /// [`DELETION_LOG_GRACE_SECS`] is Glaze's own choice. The index keeps the tombstone from
+    /// the moment of the scan, so a deleted file stays listed and restorable meanwhile; a file
+    /// that comes back before its line is written never gets one.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn log_due_deletions(&self, now: i64, grace_secs: i64) -> Result<usize> {
+        let due: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT path FROM files WHERE deleted_at IS NOT NULL AND deleted_at <= ?1 ORDER BY deleted_at, path",
+            )?
+            .query_map([now - grace_secs], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if due.is_empty() {
+            return Ok(0);
+        }
+        let stamp = chrono::DateTime::from_timestamp(now, 0)
+            .unwrap_or_default()
+            .format("%Y%m%d%H%M%S")
+            .to_string();
+        let tx = self.begin()?;
+        let mut written = 0;
+        for path in &due {
+            written += usize::from(self.log_deleted(path, &stamp)?);
+        }
+        tx.commit()?;
+        Ok(written)
+    }
+
     /// Log that `path` was deleted locally (a `-` line), once per upload. Returns whether a line
     /// was written: nothing is written for a path that was never uploaded, or already logged as
     /// deleted since its last upload.
     ///
-    /// Scans call it through [`Index::tombstone`], inside the transaction that marks the file
-    /// deleted, after the safety rules in `scan` passed.
+    /// [`Index::log_due_deletions`] calls it for tombstoned files, after the grace period.
     ///
     /// # Errors
     /// On a database error.

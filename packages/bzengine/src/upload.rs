@@ -50,7 +50,7 @@ use crate::error::{Error, Result};
 use crate::index::{ChunkRecord, Index, Stat, NATIVE_VERSION_TAG_SIZE};
 use crate::resume::Resumable;
 use bzkit::crypto;
-use bzkit::livewire::{Bzmany2Entry, AES_BLOCK};
+use bzkit::livewire::{self, Bzmany2Entry, AES_BLOCK};
 use bzkit::native;
 use bzkit::pack::{self, BatchPlan, ChunkSpec, Sizing};
 use rayon::prelude::*;
@@ -109,6 +109,10 @@ pub struct PartFacts {
 #[derive(Clone, Debug)]
 pub struct SealedBatch {
     pub batch: usize,
+    /// Index of the upload target this batch was sealed for; upload it there.
+    pub target: usize,
+    /// That target's cvt, the one its records name.
+    pub cvt: String,
     /// Completed files of this batch belong in the encrypted catalog. True for a self-hosted
     /// destination, false for Backblaze: the job's destination decides it.
     pub catalog: bool,
@@ -166,7 +170,11 @@ pub fn preview_backblaze(index: &Index, opts: &UploadOptions) -> Result<Preview>
 fn preview_format(index: &Index, opts: &UploadOptions, backblaze: bool) -> Result<Preview> {
     let pending = pending_files(index, backblaze)?;
     let sizes: Vec<u64> = pending.iter().map(|(_, s)| s.size).collect();
-    let plan = plan_batches(&sizes, opts)?;
+    let record_extra: Vec<usize> = pending
+        .iter()
+        .map(|(path, _)| native::RECORD_FIXED_MAX + path.len())
+        .collect();
+    let plan = plan_batches(&sizes, &record_extra, opts)?;
     Ok(Preview {
         files: pending.len(),
         chunks: plan.iter().map(|b| b.chunks.len()).sum(),
@@ -218,9 +226,17 @@ fn pending_files(index: &Index, backblaze: bool) -> Result<Vec<(String, Stat)>> 
 }
 
 /// Chunks are compressed, so batches are planned against the writer's worst-case size.
-fn plan_batches(sizes: &[u64], opts: &UploadOptions) -> Result<Vec<BatchPlan>> {
-    Ok(pack::plan_official(sizes, opts)?)
+fn plan_batches(
+    sizes: &[u64],
+    record_extra: &[usize],
+    opts: &UploadOptions,
+) -> Result<Vec<BatchPlan>> {
+    Ok(pack::plan_official_records(sizes, record_extra, opts)?)
 }
+
+/// The cvt a job seals its records with when nobody gave it upload targets (previews and
+/// tests). A real upload always does: [`UploadJob::set_targets`].
+pub const PLACEHOLDER_CVT: &str = "c000_v0000000_t0000";
 
 pub struct UploadJob {
     files: Vec<PendingFile>,
@@ -246,9 +262,20 @@ pub struct UploadJob {
     resuming: HashMap<usize, Resumable>,
     /// Plaintext bytes per part of a large file.
     part_bytes: usize,
+    /// The cvt of each upload target; batch `b` goes to target `b % len`. Its record names it.
+    cvts: Vec<String>,
 }
 
 impl UploadJob {
+    /// Say which upload targets the job's batches go to: batch `b` is sealed for, and must be
+    /// uploaded to, target `b % cvts.len()` (see [`SealedBatch::target`]). The official client's
+    /// chunks hold their own `bz_done` line, whose fguid carries the target's cvt, so a chunk
+    /// is tied to the target it was sealed for. The round-robin order is ASSUMED: the capture
+    /// shows parts of one file going to different targets, not the rule.
+    pub fn set_targets(&mut self, cvts: Vec<String>) {
+        self.cvts = cvts;
+    }
+
     /// Plan an upload of every pending file. Returns `None` when nothing is pending.
     ///
     /// # Errors
@@ -318,7 +345,12 @@ impl UploadJob {
             return Ok(None);
         }
         let sizes: Vec<u64> = files.iter().map(|f| f.stat.size).collect();
-        let mut plan = plan_batches(&sizes, opts)?;
+        // Each chunk starts with a record (the file's own bz_done line), so plan for its size.
+        let record_extra: Vec<usize> = files
+            .iter()
+            .map(|f| native::RECORD_FIXED_MAX + f.path.len())
+            .collect();
+        let mut plan = plan_batches(&sizes, &record_extra, opts)?;
         let n_chunks: Vec<u64> = sizes.iter().map(|&size| opts.chunk_count(size)).collect();
         // One fileId per path for life on both destinations, plus a chunk id per large-file
         // part. Backblaze builds version history from the shared fileId; a self-hosted server
@@ -387,6 +419,7 @@ impl UploadJob {
             reader: None,
             resuming,
             part_bytes: opts.part_bytes,
+            cvts: Vec::new(),
         }))
     }
 
@@ -507,18 +540,67 @@ impl UploadJob {
             }
         }
 
-        // CPU-bound: encrypt + frame every kept chunk in parallel. Position decides type digit.
+        // Each chunk's plaintext starts with the file's own `bz_done` line (CONFIRMED, official
+        // client), which names the target's cvt and the chunk header's time. It is the line
+        // `commit_batch` logs once the batch is accepted.
+        let target = if self.cvts.is_empty() {
+            0
+        } else {
+            batch % self.cvts.len()
+        };
+        let cvt = self
+            .cvts
+            .get(target)
+            .map_or(PLACEHOLDER_CVT, String::as_str)
+            .to_string();
+        let at = livewire::stamp_time(&self.timestamp)
+            .ok_or_else(|| Error::Other("upload stamp is not a time".into()))?;
+        let batch_fguid = livewire::fguid(&self.hguid, 0, &cvt, at)?;
+        let sha1s: Vec<[u8; 20]> = kept
+            .par_iter()
+            .map(|(_, buf)| Sha1::digest(buf).into())
+            .collect();
+        let mut texts = Vec::with_capacity(kept.len());
+        for ((spec, _), sha1) in kept.iter().zip(&sha1s) {
+            let file = &self.files[spec.source];
+            // A tab or newline in a path can't be written in a line. How the official client
+            // writes one is unknown (ASSUMED rare); the record, which production never reads,
+            // carries the path with each such character as a space. The log still counts the
+            // file as not written (commit_batch).
+            let path = file.path.replace(['\t', '\r', '\n'], " ");
+            let facts = bzdone::FileFacts {
+                path: &path,
+                file_id: self.path_ids[spec.source],
+                size: if spec.large {
+                    spec.len as u64
+                } else {
+                    file.stat.size
+                },
+                create_ms: self.created_ms.get(&spec.source).copied().flatten(),
+                mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
+            };
+            let fguid = bzdone::file_fguid(&batch_fguid, spec.file_id, &self.timestamp);
+            let line = if spec.large {
+                bzdone::added_part(&facts, spec.chunk_index, spec.file_id, *sha1, &fguid)
+            } else {
+                bzdone::added_whole(&facts, *sha1, &fguid)
+            };
+            texts.push(line.encode()?);
+        }
+        let plain_sha1s = sha1s;
+
+        // CPU-bound: encrypt + frame every kept chunk in parallel.
         let (hguid, ts, public_key, keys) =
             (&self.hguid, &self.timestamp, &self.public_key, &self.keys);
         let entries: Vec<Bzmany2Entry> = kept
             .par_iter()
-            .enumerate()
-            .map(|(pos, (spec, buf))| {
-                native::build_bzff_chunk_with_key(
-                    u8::from(pos != 0),
+            .zip(&texts)
+            .map(|((spec, buf), line)| {
+                native::build_official_chunk(
                     hguid,
                     spec.file_id,
                     ts,
+                    line,
                     buf,
                     &keys[spec.source],
                     public_key,
@@ -526,10 +608,6 @@ impl UploadJob {
             })
             .collect::<bzkit::Result<_>>()?;
 
-        let plain_sha1s: Vec<[u8; 20]> = kept
-            .par_iter()
-            .map(|(_, buf)| Sha1::digest(buf).into())
-            .collect();
         let mut records = Vec::with_capacity(kept.len());
         let mut parts = Vec::with_capacity(kept.len());
         let mut sources = Vec::with_capacity(kept.len());
@@ -582,6 +660,8 @@ impl UploadJob {
         }
         let sealed = SealedBatch {
             batch,
+            target,
+            cvt,
             catalog: self.catalog,
             entries,
             sources,
@@ -636,7 +716,8 @@ pub fn commit_batch(
             let facts = bzdone::FileFacts {
                 path: &r.path,
                 file_id: part.path_file_id,
-                size: part.size,
+                // The part's own size, as the official line carries (CONFIRMED, capture).
+                size: r.len as u64,
                 create_ms: part.created_ms,
                 mod_ms: part.mod_ms,
             };
@@ -803,7 +884,7 @@ fn restore_chunks(
         }
         let plain = match &legacy_key {
             Some(key) => pack::open_chunk(&bytes, key)?,
-            None => native::open_bzff_chunk(&bytes, keys, c.len)
+            None => native::open_bzff_chunk(&bytes, keys, c.len + native::RECORD_FIXED_MAX + 8192)
                 .map_err(|e| Error::Other(format!("{path}: chunk {:x}: {e}", c.file_id)))?,
         };
         if plain.len() != c.len {

@@ -101,6 +101,15 @@ pub fn export_private_key_pkcs1_pem(priv_key: &RsaPrivateKey) -> Result<String> 
         .map_err(|e| BzError::Crypto(format!("export privkey failed: {e}")))
 }
 
+/// Export a public key as SPKI PEM ("BEGIN PUBLIC KEY", LF line endings): the form the official
+/// client sends as the `bzpostp` file of `sync_host_info` (CONFIRMED, 10.0.4.1081 capture).
+pub fn export_public_key_spki_pem(pub_key: &RsaPublicKey) -> Result<String> {
+    use rsa::pkcs8::EncodePublicKey;
+    pub_key
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| BzError::Crypto(format!("export pubkey failed: {e}")))
+}
+
 /// Export a public key as PKCS#1 PEM ("BEGIN RSA PUBLIC KEY") — for the emulator's `/api/set_pek`.
 pub fn export_public_key_pkcs1_pem(pub_key: &RsaPublicKey) -> Result<String> {
     pub_key

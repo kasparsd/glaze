@@ -256,7 +256,29 @@ pub fn plan_upload(
 /// # Errors
 /// If the sizing is invalid, or a count overflows.
 pub fn plan_official(sizes: &[u64], sizing: &Sizing) -> Result<Vec<BatchPlan>> {
+    plan_official_records(sizes, &[], sizing)
+}
+
+/// [`plan_official`] with the room each file's record needs: `record_extra[i]` is the bytes the
+/// `bz_done` line of source `i` adds in front of its data ([`native::RECORD_FIXED_MAX`] plus the
+/// path's bytes). A missing entry counts as the fixed part alone.
+///
+/// # Errors
+/// If the sizing is invalid, or a count overflows.
+pub fn plan_official_records(
+    sizes: &[u64],
+    record_extra: &[usize],
+    sizing: &Sizing,
+) -> Result<Vec<BatchPlan>> {
     sizing.validate()?;
+    let bound = |source: usize, len: usize| {
+        native::chunk_wire_len_bound(
+            len + record_extra
+                .get(source)
+                .copied()
+                .unwrap_or(native::RECORD_FIXED_MAX),
+        )
+    };
     /// The batch of small files being filled.
     struct Open {
         chunks: Vec<ChunkSpec>,
@@ -299,7 +321,7 @@ pub fn plan_official(sizes: &[u64], sizing: &Sizing) -> Result<Vec<BatchPlan>> {
             Tier::Small => {
                 let len = usize::try_from(size)
                     .map_err(|_| BzError::Format("small file size overflow".into()))?;
-                let add = MF_INDEX_ENTRY + native::chunk_wire_len_bound(len)?;
+                let add = MF_INDEX_ENTRY + bound(source, len)?;
                 if !open.chunks.is_empty()
                     && (open.chunks.len() >= sizing.batch_max_files
                         || open.plain + size > sizing.batch_max_bytes)
@@ -316,7 +338,7 @@ pub fn plan_official(sizes: &[u64], sizing: &Sizing) -> Result<Vec<BatchPlan>> {
                     .map_err(|_| BzError::Format("medium file size overflow".into()))?;
                 batches.push(BatchPlan {
                     chunks: vec![spec(source, 0, 0, len, false)?],
-                    encoded_len: batch_wire_len([native::chunk_wire_len_bound(len)?]),
+                    encoded_len: batch_wire_len([bound(source, len)?]),
                 });
             }
             Tier::Large => {
@@ -328,7 +350,7 @@ pub fn plan_official(sizes: &[u64], sizing: &Sizing) -> Result<Vec<BatchPlan>> {
                         usize::try_from((size - offset).min(step)).unwrap_or(sizing.part_bytes);
                     batches.push(BatchPlan {
                         chunks: vec![spec(source, k, offset, len, true)?],
-                        encoded_len: batch_wire_len([native::chunk_wire_len_bound(len)?]),
+                        encoded_len: batch_wire_len([bound(source, len)?]),
                     });
                 }
             }
@@ -646,11 +668,10 @@ mod tests {
             vec![2, 1]
         );
         for b in &plan {
-            let bound = batch_wire_len(
-                b.chunks
-                    .iter()
-                    .map(|c| native::chunk_wire_len_bound(c.len).unwrap()),
-            );
+            let bound =
+                batch_wire_len(b.chunks.iter().map(|c| {
+                    native::chunk_wire_len_bound(c.len + native::RECORD_FIXED_MAX).unwrap()
+                }));
             assert_eq!(b.encoded_len, bound);
         }
         // Empty files are small and upload one empty chunk.

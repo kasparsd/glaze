@@ -27,7 +27,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import crypto, { createPrivateKey, createPublicKey } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 
@@ -271,6 +271,11 @@ export function registerHost(h: Omit<LiveHost, 'license' | 'registeredAt' | 'las
     conn().st.upsertHost.run(h.hguid, h.accountId, h.nqhost, license, h.privateKey, h.version, registeredAt);
     return { ...h, license, registeredAt, lastSync: null };
   });
+}
+/** The public half of a host's registered key as SPKI PEM, or null if the escrowed key is unreadable. */
+export function hostPublicKeyPem(privateKey: string): string | null {
+  try { return createPublicKey(createPrivateKey(privateKey)).export({ type: 'spki', format: 'pem' }).toString(); }
+  catch { return null; }
 }
 export function touchHost(hguid: string): void { conn().st.touchHost.run(Date.now(), hguid); }
 

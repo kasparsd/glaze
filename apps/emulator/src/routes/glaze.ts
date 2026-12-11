@@ -103,6 +103,9 @@ router.get('/glaze/v1/hosts', (req: Request, res: Response) => {
     return {
       hguid: h.hguid, nqhost: h.nqhost, registeredAt: h.registeredAt, lastSync: h.lastSync,
       hasEnvelope: live.blobMeta(h.hguid, 'envelope') !== null, meta,
+      // Public half of the registered host key (SPKI PEM): what a recovering client sends as
+      // `bzpostp` in sync_host_info. Glaze's own field; the key is public, the list is authenticated.
+      hostPublicKey: live.hostPublicKeyPem(h.privateKey),
     };
   });
   res.json({ hosts });

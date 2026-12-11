@@ -44,6 +44,8 @@ app.use(RAW_PATHS, express.raw({ type: '*/*', limit: '1gb' }));
 app.put('/glaze/v1/blobs/*', express.raw({ type: () => true, limit: '512mb' }));
 // Registration sends a JSON body labelled x-www-form-urlencoded (sic); read it as text.
 app.use('/api2/at_install_time_add_host', express.text({ type: '*/*', limit: '1mb' }));
+// get_b1_upload_urls does the same: JSON labelled x-www-form-urlencoded (CONFIRMED, official client).
+app.use('/api2/get_b1_upload_urls', express.text({ type: 'application/x-www-form-urlencoded', limit: '1mb' }));
 // The live control plane posts multipart/form-data; keep the raw bytes for live.ts to parse.
 app.use(express.raw({ type: 'multipart/form-data', limit: '32mb' }));
 app.use(express.json({ limit: '32mb' }));

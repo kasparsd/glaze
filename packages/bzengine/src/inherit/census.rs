@@ -398,7 +398,12 @@ fn verdicts(c: &Census) -> Vec<Verdict> {
             &format!("flags on `{action}` ({name}) lines"),
             format!("`{}`", cols[2]),
             &col(c, action, "flags"),
-            &[cols[2].clone()],
+            // `+` covers whole files (`m--`) and large-file parts (`---`).
+            &if action == "+" {
+                vec![cols[2].clone(), bzkit::bzdone::FLAGS_DEFAULT.to_string()]
+            } else {
+                vec![cols[2].clone()]
+            },
         ));
     }
     for (action, name, cols) in [
@@ -411,7 +416,11 @@ fn verdicts(c: &Census) -> Vec<Verdict> {
             &format!("thread on `{action}` ({name}) lines"),
             format!("`{}`", cols[5]),
             &col(c, action, "thread"),
-            &[cols[5].clone()],
+            &if action == "+" {
+                vec![cols[5].clone(), bzkit::bzdone::THREAD_UPLOAD.to_string()]
+            } else {
+                vec![cols[5].clone()]
+            },
         ));
     }
 

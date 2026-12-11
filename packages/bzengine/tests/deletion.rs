@@ -103,7 +103,43 @@ fn count(ix: &Index, action: Action) -> usize {
 }
 
 fn rescan(e: &Env) -> ScanReport {
-    scan(&e.ix, &roots(e), &excludes()).unwrap()
+    let r = scan(&e.ix, &roots(e), &excludes()).unwrap();
+    late(&e.ix);
+    r
+}
+
+/// Let the grace period pass and write the `-` lines that are due. The scan itself writes none
+/// (the official client logs deletions late, see `Index::log_due_deletions`).
+fn late(ix: &Index) {
+    // A negative grace stands for the wait having passed, with today's date on the line.
+    ix.log_due_deletions(chrono::Utc::now().timestamp(), -1)
+        .unwrap();
+}
+
+#[test]
+fn a_deletion_is_logged_after_the_grace_period_not_at_the_scan() {
+    let e = env();
+    backed_up(&e, &[("a.txt", "alpha")]);
+    std::fs::remove_file(e.root.join("a.txt")).unwrap();
+    let r = scan(&e.ix, &roots(&e), &excludes()).unwrap();
+    assert_eq!(r.deleted, 1);
+    assert_eq!(
+        count(&e.ix, Action::Deleted),
+        0,
+        "no `-` line in the pass after a deletion"
+    );
+    // Still listed and restorable meanwhile.
+    assert!(e.ix.has_restorable(key(&e.root.join("a.txt"))).unwrap());
+    // Too early: nothing. Due: one line, once.
+    let now = chrono::Utc::now().timestamp();
+    assert_eq!(
+        e.ix.log_due_deletions(now, bzdone::DELETION_LOG_GRACE_SECS)
+            .unwrap(),
+        0
+    );
+    late(&e.ix);
+    late(&e.ix);
+    assert_eq!(count(&e.ix, Action::Deleted), 1);
 }
 
 #[test]
@@ -194,6 +230,7 @@ fn a_tombstoned_file_that_reappears_unchanged_is_uploaded_again_as_a_new_version
     let tx = e.ix.begin().unwrap();
     assert!(e.ix.tombstone(key(&a), WHEN + 5).unwrap());
     tx.commit().unwrap();
+    late(&e.ix);
     assert_eq!(count(&e.ix, Action::Deleted), 1);
 
     let r = rescan(&e);
@@ -390,6 +427,7 @@ fn a_watcher_event_tombstones_a_removed_file_or_directory() {
     std::fs::remove_dir_all(&dir).unwrap();
 
     let r = scan_events(&e.ix, &roots(&e), &[a.clone(), dir.clone()], &excludes()).unwrap();
+    late(&e.ix);
     assert_eq!(r.deleted, 3);
     assert_eq!(count(&e.ix, Action::Deleted), 3);
     // The same event again changes nothing.
@@ -431,6 +469,7 @@ fn a_crash_between_the_tombstone_and_the_log_sync_loses_and_repeats_nothing() {
         std::fs::remove_file(&a).unwrap();
         let r = scan(&ix, std::slice::from_ref(&root), &excludes()).unwrap();
         assert_eq!(r.deleted, 1);
+        late(&ix);
         // The process dies here: the `-` is in the index, not yet in the file.
     }
     let day = |d: &str| {

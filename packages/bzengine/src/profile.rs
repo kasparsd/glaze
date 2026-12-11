@@ -366,7 +366,18 @@ impl Profile {
     pub fn identity(&self) -> Result<LiveIdentity> {
         let bytes = std::fs::read(self.identity_path())
             .map_err(|_| err("not registered — run `bzclient signin --email …` first"))?;
-        Ok(serde_json::from_slice(&bytes)?)
+        let mut id: LiveIdentity = serde_json::from_slice(&bytes)?;
+        // Production registers the data key itself as the host key, so identities saved before
+        // the host key was stored can derive it. A self-hosted host key is the escrow key, which
+        // is not the data key: without a stored one the older Authorization form is used.
+        if id.host_public_key_pem.is_none()
+            && self.meta().server.as_deref().is_some_and(is_production)
+        {
+            if let Ok(public) = self.public_key() {
+                id.host_public_key_pem = crypto::export_public_key_spki_pem(&public).ok();
+            }
+        }
+        Ok(id)
     }
 
     /// `prefix.json`; a missing or unreadable file reads as fresh metadata.
@@ -1036,6 +1047,8 @@ pub async fn recover(
         client_token: session.client_token.clone(),
         license: None,
         endpoints,
+        // The host key the server holds for this backup (its escrow key's public half).
+        host_public_key_pem: host_rec["hostPublicKey"].as_str().map(str::to_string),
     };
     live.identity = Some(id.clone());
     let hguid = id.hguid.clone();

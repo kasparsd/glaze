@@ -17,11 +17,25 @@ use crate::error::{BzError, Result};
 pub const VERSION: &str = "5";
 pub const FIELDS: usize = 14;
 
-/// ASSUMED. The spec lists `m--/d--/---/dp-/b--`; no source says which line gets which.
+/// CONFIRMED (10.0.4.1081 capture, 33 lines): `---` on a large-file part `+` and on the `!`
+/// record. The other flag values and where the official client writes them are below.
 pub const FLAGS_DEFAULT: &str = "---";
-/// REPORTED. Every real upload line the client's author quotes (`+ k5` parts and `!` records,
-/// 2019 to 2023, docs/plan/brianwski/archive/2022.md and 2023.md) carries `u--`, not `u<NN>`.
-/// No quoted `+ k0` line shows the column; Glaze writes the same value there.
+/// CONFIRMED on every small-file `+ k0` line (28 of 28 seen). What `m` stands for is not known;
+/// the capture has no medium file (2.5 to 100 MiB), so Glaze writes it on every whole-file `+`
+/// (ASSUMED for medium files).
+pub const FLAGS_WHOLE: &str = "m--";
+/// CONFIRMED: `=` for a file deduplicated against another path's identical content (a rename,
+/// an empty file); the `d` is the first flag.
+pub const FLAGS_DEDUP: &str = "d--";
+/// CONFIRMED: `=` for a re-created file at the same path with identical bytes (a new mtime):
+/// the same fileId and the earlier version's fguid; `p` is the second flag.
+pub const FLAGS_DEDUP_SAME_PATH: &str = "dp-";
+/// CONFIRMED on a whole-file `+` line: `u<NN>`, two decimal digits, the same on every line of a
+/// batch and different between passes (u08, u10, u12, u15, u19 seen). What NN counts is not
+/// known and no value says "which thread". OPEN: Glaze writes this constant, the lowest seen.
+pub const THREAD_BATCH: &str = "u08";
+/// CONFIRMED (capture) and REPORTED (the author's quoted lines): `u--` on every `+ k5` part,
+/// every `!` record and every `=` line. A whole-file `+` line carries [`THREAD_BATCH`] instead.
 pub const THREAD_UPLOAD: &str = "u--";
 /// ASSUMED. A line no upload thread wrote (a `-` line).
 pub const THREAD_NONE: &str = "u--";

@@ -94,9 +94,13 @@ impl Pod {
                 "pod: payload must end in 0x71"
             );
             assert_eq!(e.content_sha1, livewire::sha1(&e.chunk).to_vec());
-            assert_eq!(
-                livewire::decode_bzff_chunk(&e.chunk).unwrap().type_digit,
-                u8::from(pos != 0)
+            // Official client: 1 when the record plus data was zlib-compressed, 0 when stored.
+            assert!(
+                matches!(
+                    livewire::decode_bzff_chunk(&e.chunk).unwrap().type_digit,
+                    0 | 1
+                ),
+                "chunk {pos}: type digit"
             );
             assert!(
                 self.store
@@ -153,7 +157,7 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
         .collect();
     let path = t.root.join("incompressible.bin");
     std::fs::write(&path, data).unwrap();
-    scan_paths(&ix, &[path], &excludes()).unwrap();
+    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
 
     // The file is large for this sizing, so it goes up in two parts, one per batch.
     let opts = UploadOptions {
@@ -163,8 +167,11 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
         part_bytes: chunk,
         ..UploadOptions::default()
     };
-    let max_batch_bytes =
-        bzkit::pack::batch_wire_len([bzkit::native::chunk_wire_len_bound(chunk).unwrap()]);
+    // Each chunk also holds the file's bz_done line before its bytes.
+    let max_batch_bytes = bzkit::pack::batch_wire_len([bzkit::native::chunk_wire_len_bound(
+        chunk + bzkit::native::RECORD_FIXED_MAX + path.to_str().unwrap().len(),
+    )
+    .unwrap()]);
     let preview = bzengine::upload::preview_backblaze(&ix, &opts).unwrap();
     assert_eq!((preview.files, preview.chunks, preview.batches), (1, 2, 2));
     assert_eq!(preview.wire_bytes, 2 * max_batch_bytes as u64);
@@ -265,7 +272,7 @@ fn self_hosted_upload_writes_the_official_envelope() {
         let chunks = ix.latest_version(&key(&p)).unwrap();
         // The version is an opaque 16-byte tag: the key is in the chunks, not in the index.
         assert_eq!(chunks[0].sealed_key.len(), 16, "{f}");
-        let mut plain = Vec::new();
+        let mut plain: Vec<u8> = Vec::new();
         for c in &chunks {
             let bytes = &pod.chunk(c);
             let decoded = livewire::decode_bzff_chunk(bytes).unwrap();
@@ -283,12 +290,21 @@ fn self_hosted_upload_writes_the_official_envelope() {
                 &key_and_iv[16..],
             )
             .unwrap();
+            // Type 1 is zlib, type 0 is stored; either way the inner bytes are the file's own
+            // bz_done line, a NUL, then the file bytes.
             let mut inner = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut inner)
-                .unwrap();
-            assert_eq!(inner.len(), c.len);
-            plain.extend(inner);
+            if decoded.type_digit == 1 {
+                flate2::read::ZlibDecoder::new(compressed.as_slice())
+                    .read_to_end(&mut inner)
+                    .unwrap();
+            } else {
+                inner = compressed;
+            }
+            let (line, data) = bzkit::native::split_record(&inner).expect("inner record");
+            let line = bzkit::bzdone::Line::parse(line.split_once('_').unwrap().1).unwrap();
+            assert_eq!(line.fguid.matches('_').count(), 7, "{f}: {}", line.fguid);
+            assert_eq!(data.len(), c.len);
+            plain.extend_from_slice(data);
         }
         assert_eq!(plain, std::fs::read(&p).unwrap(), "{f}");
         assert_eq!(restore(&ix, &pod, &p), plain, "{f}");

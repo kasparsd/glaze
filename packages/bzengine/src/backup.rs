@@ -216,6 +216,14 @@ pub async fn upload_pass(
     // A failure doesn't stop the backup; the index keeps the lines and health reports it.
     let sync_log = |full: bool, report: &mut PassReport| {
         if let Some(dir) = done_log {
+            if full {
+                if let Err(e) = ix.log_due_deletions(
+                    chrono::Utc::now().timestamp(),
+                    crate::bzdone::DELETION_LOG_GRACE_SECS,
+                ) {
+                    report.done_log_error = Some(e.to_string());
+                }
+            }
             if let Err(e) = crate::bzdone::sync_files(ix, dir, full) {
                 report.done_log_error = Some(e.to_string());
             }
@@ -240,13 +248,17 @@ pub async fn upload_pass(
     // A fresh write token per pass (cheap: hguid-authenticated, no 2FA).
     let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
     let hs = live.sync_host_info("1234", "none", false).await?;
-    if let Some(job) = job {
+    if let Some(mut job) = job {
         let targets = live.get_upload_targets(&hs, 4).await?;
         if targets.is_empty() {
             return Err(Error::Other(
                 "get_b1_upload_urls returned no targets".into(),
             ));
         }
+
+        // Each chunk holds its own bz_done line, which names its target's cvt: seal for the
+        // targets this pass will upload to.
+        job.set_targets(targets.iter().map(|t| t.cvt.clone()).collect());
 
         // Producer: seal batches on a worker thread, ahead of the uploader by a bounded queue.
         let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
@@ -270,17 +282,43 @@ pub async fn upload_pass(
                     continue;
                 }
                 let when = chrono::Utc::now();
-                let result = live
-                    .upload_batch_of_files(&hs, &targets, |t| {
+                // The batch's date and time are the ones its chunks and their records carry.
+                let at = livewire::stamp_time(&sealed.records[0].stamp).unwrap_or(when);
+                // The batch goes to the target it was sealed for first (its records name that
+                // cvt); the others only if that one fails.
+                let mut order: Vec<_> = targets.clone();
+                order.rotate_left(sealed.target % targets.len());
+                // A part of a large file goes to upload_to_vault as one bare chunk, the way the
+                // official client sends it (CONFIRMED, 10.0.4.1081 capture): its fguid carries
+                // the chunk's own fileId and the chunk header's date and time. Everything else
+                // is a bz_many_files_2 batch (fileId 0).
+                let vault =
+                    sealed.entries.len() == 1 && sealed.parts.first().is_some_and(|p| p.large);
+                let result = if vault {
+                    let entry = &sealed.entries[0];
+                    live.upload_to_vault(&hs, &order, |t| {
+                        Ok((
+                            livewire::fguid(&hguid, entry.file_id, &t.cvt, at)?,
+                            entry.chunk.clone(),
+                        ))
+                    })
+                    .await
+                } else {
+                    live.upload_batch_of_files(&hs, &order, |t| {
                         livewire::encode_bzmany2(
-                            &livewire::fguid(&hguid, 0, &t.cvt, when)?,
+                            &livewire::fguid(&hguid, 0, &t.cvt, at)?,
                             &sealed.entries,
                         )
                     })
-                    .await;
+                    .await
+                };
                 match result {
                     Ok(t) => {
-                        let fguid = livewire::fguid(&hguid, 0, &t.cvt, when)?;
+                        let fguid = if vault {
+                            livewire::fguid(&hguid, sealed.entries[0].file_id, &t.cvt, at)?
+                        } else {
+                            livewire::fguid(&hguid, 0, &t.cvt, at)?
+                        };
                         let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
                         upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
                         sync_log(false, &mut report);

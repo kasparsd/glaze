@@ -1804,8 +1804,8 @@ impl Index {
     /// safety rules passed (see `scan`), inside the caller's transaction.
     ///
     /// - A file with a completed version stays, tombstoned (`deleted_at`), so its versions stay
-    ///   listed and restorable; the `bz_done` `-` line is appended in the same transaction, once
-    ///   per deletion (`log_deleted`).
+    ///   listed and restorable. Its `bz_done` `-` line is written later, once per deletion, by
+    ///   `log_due_deletions`; restore never depends on it.
     /// - A file with none (it never finished uploading, or was refused) just leaves the index:
     ///   no version means nothing to say in the log.
     ///
@@ -1840,11 +1840,8 @@ impl Index {
                 )?;
                 // An unfinished newer version of a deleted file is never finished.
                 self.abandon_partial(path, now)?;
-                let stamp = chrono::DateTime::from_timestamp(now, 0)
-                    .unwrap_or_default()
-                    .format("%Y%m%d%H%M%S")
-                    .to_string();
-                self.log_deleted(path, &stamp)?;
+                // No `-` line yet: the official client writes none in the pass after a
+                // deletion (see `log_due_deletions`).
                 Ok(true)
             }
         }

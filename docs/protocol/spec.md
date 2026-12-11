@@ -47,8 +47,8 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   this. The index keeps a `file_ids` table, its `bzfileids.dat`, mapping each
   path and chunk position to one fileId for life, and every later version of the
   path reuses it, on both destinations. A whole file's chunk uses the path's id. Part `i` of
-  a large file uses its own stable id (ASSUMED: no capture shows whether a part's header
-  carries the file's id or its own `cf` id). The Glaze server stores a chunk by fileId plus
+  a large file uses its own stable id (CONFIRMED, 10.0.4.1081 capture: header, fguid and `cf`
+  column all carry the part's own id). The Glaze server stores a chunk by fileId plus
   the header's 14-digit timestamp, so a new version reuses the id. Whether Backblaze actually
   links and ages out Glaze versions is unverified: its pruning reads the uploaded `bz_done`,
   which Glaze writes locally (§4) but does not yet publish
@@ -82,12 +82,58 @@ qbzend   6  ASCII  "qbzend"   (end marker; the leading 'q' = 0x71)
 trailer  4  raw    JAMCRC (little-endian) over header..qbzend
 ```
 
-- **typeDigit** — Glaze uses `0` for the batch's first entry and `1` for the rest.
+- **typeDigit** — CONFIRMED (10.0.4.1081 capture, 28 decrypted chunks): it is not "first entry
+  of the batch". `1` chunks hold a zlib stream (`78 9c`); `0` chunks hold the same record
+  uncompressed. All 12 parts of a random 120 MiB file and the 1 MiB random file are `0`; text
+  and compressible files are `1`; a batch can hold both, in any position. OPEN: the rule for
+  choosing (the empty file, whose record is 325 bytes, is `0`; a 12-byte file is `1`). Glaze
+  still writes `0` first and `1` after, and the self-hosted server now accepts either digit.
 - **timestamp** — `YYYYMMDDHHMMSS` (14 digits).
 - **flags** — 18 chars, constant `000000-------_n___` in all captures; carries no
   offset/index/total.
 - **JAMCRC** = CRC-32 (poly `0xedb88320`, init `0xffffffff`) **without** the final
   inversion, stored little-endian.
+
+### Requests as the official client sends them (CONFIRMED, 10.0.4.1081 capture, 2026-12-10/11)
+
+Windows client, mitmproxy flows with full bodies. Values below are shapes; no token, key or
+account id is recorded here.
+
+| Request | Official form |
+|---|---|
+| `sync_host_info` (`ca`) | multipart, no `Authorization`. 24 fields in order: hguid, version, bzchk=1234, cluster_num, is_speed_test, recommend_server_skip_write, ibs_code, nqhost_hex, nqhost_dirty, try_to_use_license, try_to_use_prepaid_code, top_level_drive_name_hex, num_bzcvt_requested, totfiles, curbytes, totbytes, lastbackup, last_file_uploaded_gmt, plat, speedthrottle, kbitspersec, backup_stage, previous_bzstorageid, bzauthenticatemethod=actualkey; then the file `bzpostp` (`bzdatap.zip`, host public key as SPKI PEM). Production rejects the older form (token, no key) with `empty_bzpostp`. |
+| `get_b1_upload_urls` (`api`) | no `Authorization`. Body is JSON laid out as `{\n  "hguid": "…", \n  "numberOfUrlsNeeded": 4, \n  "authToken": "…"\n}\n` (note the space before each newline) under `Content-Type: application/x-www-form-urlencoded` (sic). Reply: `uploadTargets` of `{cvt, url}`, four of them, on different vaults. |
+| `upload_batch_of_files` (pod) | raw `bz_many_files_2`, `Content-Type: text/xml`, `Authorization: <bz_auth_token>`. The batch fguid's date and time equal the chunk headers' timestamp (6 of 6 batches). |
+| `upload_to_vault` (pod) | one 10 MiB part per POST, multipart, no `Authorization`. Fields in order: `bz_auth_token`, `fguid`, `bz_sha1` (SHA-1 of `bzdata`, hex), then the file `bzdata` (`bzdataz.zip`). `bzdata` is one bare `bzff32x` chunk, not a `bz_many_files_2` batch. The fguid carries the chunk's own fileId and its date and time equal the header timestamp (12 of 12). The reply is the usual `<response result="true" reason="none"/>`. Every part of a file may use a different target: the cvt differed between parts. |
+| every file part | `Content-Type: binary` |
+| hguid | even characters: Unix ms timestamp, low 6 bytes little-endian, high nibble first; odd characters: 12-digit node id (MAC, or the installer's decimal fallback); character 1 random. Production returns HTTP 400 at `at_install_time_add_host` for a random hguid. |
+
+**Inner record (CONFIRMED, 28 chunks decrypted; Glaze matches it).** The data inside the envelope
+is not the raw file. It is `<8 lowercase hex: byte length of everything up to the NUL>_<the file's
+own bz_done "+" line>`, no newline, a `0x00`, then the file bytes: 278 to 330
+bytes of text before the data. For a large-file part the line is the part's `k5` line (part size,
+`cf` id). The line is the one logged for that chunk: same fguid, SHA-1 of the bytes after the
+`0x00`, and size. Checked on all 28 chunks: the line equals the chunk's `bz_done` line, except that its first
+column (the version `5`) has the length prefix and an underscore in front of it (`0000012d_5`). Type digit `1` chunks hold `zlib(record + data)`,
+type `0` chunks hold `record + data` stored.
+
+Type digit rule: **CONFIRMED** both forms occur, and `0` occurred on every incompressible chunk
+(random 1 MiB file, all 12 parts of a random 120 MiB file) and on one empty file; text and
+compressible files were `1`, down to 12 bytes. **ASSUMED** rule Glaze uses, the simplest that
+fits all 28: zlib when the file has bytes and zlib makes the plaintext smaller, else stored.
+Unknown: whether the client decides by a size or ratio threshold, or by a type sniff; and the
+24 small-file chunks with digit `1` were all compressible, so the capture cannot separate "ratio"
+from "extension". A capture of small incompressible files would settle it.
+
+A tab or newline in a path can't sit in a line. How the official client records such a path is
+**unknown**; Glaze writes the path with each such character as a space in the record only.
+
+Production accepts any plaintext (it validates framing only), so this matters to whatever reads
+the record later (View/Restore, USB restore). On a self-hosted server in `backblaze` mode the
+local emulator opens the chunk when the data key is the registered key, and refuses a record whose
+length, columns, SHA-1, size or fileId disagree with the bytes. It still accepts chunks written
+by older Glaze clients (raw bytes, always zlib), and so does the Glaze restore: a chunk is a
+record only if the whole record checks out.
 
 ## 4. Payload formats and pod acceptance
 
@@ -220,12 +266,13 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 
 | Event | Line | chunkInfo | fileId | chunkFileRef | SHA-1 |
 |---|---|---|---|---|---|
-| a file uploaded whole | `+` | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
-| each part of a large file | `+` | `k5_n<part, 5 hex>` | the path's fileId | `cf<the part's id>` | plaintext of the part |
+| a file uploaded whole | `+` (flags `m--`, thread `u<NN>`) | `k0_n00000` | the path's fileId | `-` | plaintext of the file |
+| each part of a large file | `+` (flags `---`, thread `u--`) | `k5_n<part, 5 hex>` | the path's fileId | `cf<the part's id>` | plaintext of the part |
 | all parts accepted | `!` | `k1_n<part count, 5 hex>` | the path's fileId | `-` | none (dashes) |
-| a file deleted locally | `-` | `k-_n-----` | the path's fileId | `-` | none (dashes) |
+| a file deleted locally | `-`, written late (see below) | `k-_n-----` | the path's fileId | `-` | none (dashes) |
 
-- Every line carries the plaintext size (a part line carries the whole file's size), the file's
+- Every line carries the plaintext size (a part line carries the PART's size, 10,485,760 for all
+  but the last part, CONFIRMED; the `!` record carries the whole file's), the file's
   create and modification time in ms (16 hex), the path, and the fguid that locates the uploaded
   file or part: the batch's hguid and cvt with the chunk's own fileId and the chunk header's date
   and time. The author describes each line as a map from "the fguid ... that locates your file in
@@ -243,11 +290,27 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
   0 with the same fileIds. See
   [engine-design.md](../approach/engine-design.md#resumable-large-file-uploads).
 - A second version of a path is a second `+` line with the same fileId.
-- Glaze never writes `=` (a deduplicated chunk: Glaze doesn't dedup across paths) or `x` (an
-  expired version: no source says when the client writes one).
-- `-` is written when a scan finds a file gone from disk (`Index::tombstone`, which calls
-  `Index::log_deleted`), in the same transaction that tombstones the index row. Once per
-  deletion: nothing more is written until the path has a new `+` line. Only a file with a
+- **`=` (CONFIRMED, capture; NOT written by Glaze yet).** Three cases were captured, all small
+  whole files, all with no upload: a file re-created at the same path with identical bytes and a
+  new mtime (`=`, flags `dp-`, the same fileId, the fguid of the earlier upload); a renamed file
+  (`=`, flags `d--`, a NEW fileId, the fguid of the old path's upload); an empty file when another
+  path already held an empty file (`=`, `d--`, new fileId, the earlier empty file's fguid). Thread
+  is `u--`, the timestamp is the pass's, the SHA-1 is the content's. So the official client
+  deduplicates by whole-file content across paths, and the line points at the stored copy.
+  Not known: whether medium or large files qualify, whether two identical new files in one pass
+  deduplicate, and whether size is part of the key. Glaze needs an index that lets a path's
+  version reference another path's chunk before it can write these honestly; until then it
+  uploads such files again as `+`.
+- Glaze never writes `x` (an expired version: no source says when the client writes one).
+- `-` is written late. The official client wrote NO `-` line in the pass after a deletion
+  (CONFIRMED: a deleted file and a renamed file's old name; none an hour or eight later), and its
+  `bzlastcheckfordeletedfiles.dat` marker did not change between install and eight hours on, so
+  deletions are found by a separate, infrequent check. The official interval is unknown (OPEN).
+  Glaze tombstones the index row at the scan (restore and `ls` are unaffected) and writes the
+  `-` line when the file has been gone 24 hours (`bzengine::bzdone::DELETION_LOG_GRACE_SECS`, an
+  ASSUMED figure longer than the longest gap seen), in a pass's first log sync. Once per
+  deletion: nothing more is written until the path has a new `+` line. A file that comes back
+  before its line is written never gets one. Only a file with a
   completed version gets one; a file that vanishes before its first upload leaves no line. When a
   scan may say a file is gone: a full scan that met no error, or a watcher event for the path,
   with its source present, its volume mounted, the path not unreadable and not excluded, and a
@@ -275,8 +338,15 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 
 **ASSUMED values** (no source shows them; all are in `bzkit::bzdone` and the TypeScript codec,
 nowhere else):
-- flags: `---` on every line (the spec lists `m--/d--/---/dp-/b--` without saying which is which)
-- thread `u--` on a whole-file `+ k0` line and on a `-` line (seen only on parts and `!`)
+- flags and thread: CONFIRMED by the capture (33 lines): `+ k0` is `m--` with thread `u<NN>`
+  (u08, u10, u12, u15, u19 seen: equal on every line of a batch, different between passes; what
+  NN counts is unknown, Glaze writes `u08`); `+ k5` and `!` are `---` / `u--`; `=` is `d--` or
+  `dp-` with `u--`. Not seen: a medium file's flags (Glaze writes `m--`), and `-` lines (Glaze
+  writes `---` / `u--`, ASSUMED). A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
+  column, `0123456789abcdef` in the fileId column) also exists; Glaze neither writes nor parses it.
+- timestamp: for small files the official line's time is the batch's upload time (the same as the
+  fguid's `m` time). The scenario run found Glaze writes the pass's start time on every line of a
+  pass; not yet changed.
 - the filler of a column that doesn't apply: dashes to the column's width (83 for the fguid, 40
   for a SHA-1, 16 for a time), as `k-_n-----` and the `-` chunkFileRef suggest
 - timestamp: `YYYYMMDDHHMMSS` in UTC; chunk numbers: lowercase hex, counted from 0
