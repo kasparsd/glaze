@@ -265,12 +265,12 @@ How a restore works depends on the destination ([destinations.md](destinations.m
 
 ## Brand
 
-The mark is a **glazed muffin**: a chocolate baking cup under a cream glaze that drips over its edge, with a caramel shine arc, on caramel orange. The glaze reads as a protective coat. At 16 px the solid glaze over an outlined cup keeps the shape recognisable. The mark is original: it avoids pink icing, rainbow sprinkles and anything that echoes another brand.
+The mark is a **glazed muffin**: a big cream glaze with a caramel shine arc, dripping over a wide, low chocolate baking cup (wide so it does not read as ice cream), on caramel orange. The glaze reads as a protective coat. The glaze takes most of the mark, so it is what you notice at 16 px. The mark is original: it avoids pink icing, rainbow sprinkles and anything that echoes another brand.
 
 | Variant | Where | Notes |
 |---|---|---|
-| Colour | App icon, window chrome, notifications, favicon, setup | Caramel-orange rounded square, pleated chocolate cup, cream glaze. The macOS app icon is the layered Icon Composer file `apps/glaze-macos/Resources/AppIcon.icon`, so the system adds Liquid Glass and the dark, clear and tinted looks |
-| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`): solid glaze with the shine arc cut out, over an outlined cup. The arc is bold so it reads at 16 px. Static, never animated |
+| Colour | App icon, window chrome, notifications, favicon, setup | Caramel-orange rounded square, big cream glaze, wide chocolate cup. The macOS app icon is the layered Icon Composer file `apps/glaze-macos/Resources/AppIcon.icon`, so the system adds Liquid Glass and the dark, clear and tinted looks |
+| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`): solid glaze with the shine arc cut out, over a wide solid cup. The arc is bold so it reads at 16 px. Static, never animated |
 
 Usage rules:
 

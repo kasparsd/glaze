@@ -18,21 +18,22 @@ ICTOOL = DEVELOPER.parent / 'Applications/Icon Composer.app/Contents/Executables
 RENDITIONS = ['Default', 'Dark', 'ClearLight', 'ClearDark', 'TintedLight', 'TintedDark']
 SIZES = [16, 32, 64, 128, 256, 512, 1024]
 
-GLAZE = ('M10 31C10 19 20 10 32 10S54 19 54 31C54 35 51.5 37 48.5 37C45.5 37 45 34 42 34C38.5 34 40 44 35.5 44'
-         'C31 44 32.5 34 29 34C25.5 34 25.5 39 21.5 39C18 39 18 35.5 14.5 35.5C12 35.5 10 34 10 31Z')
-CUP = 'M15.4 33L19.2 52.5Q20 56.5 23.5 56.5H40.5Q44 56.5 44.8 52.5L48.6 33Z'
+# A big glaze over a wide, low cup, on a 64-unit grid. Keep in step with src/lib/ui/Logo.svelte.
+GLAZE = ('M6 33C6 18 18 8 32 8S58 18 58 33C58 38 55 40.5 51.5 40.5C48 40.5 47.5 36.5 44 36.5C40 36.5 41.5 47 36.5 47'
+         'C31.5 47 33 36.5 29 36.5C25 36.5 24.5 42.5 20 42.5C16 42.5 16.5 37.5 12.5 37.5C9 37.5 6 36.5 6 33Z')
+CUP = 'M12.5 35L16.8 50Q17.8 53.5 21.8 53.5H42.2Q46.2 53.5 47.2 50L51.5 35Z'
+SHINE = 'M14.5 27C16 20.5 20.5 16 26.5 14.5'
 
 
 def svg(body):
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
-            f'<g transform="translate(64 46.5) scale(14)">{body}</g></svg>')
+            f'<g transform="translate(81.2 98.0) scale(13.462)">{body}</g></svg>')
 
 
 # Flat shapes only: the system adds shadows and highlights.
 LAYERS = {
-    'shine': svg('<path d="M17.8 26.2C19.3 21.2 22.8 18 27.6 16.5" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>'),
+    'shine': svg(f'<path d="{SHINE}" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round"/>'),
     'glaze': svg(f'<path d="{GLAZE}" fill="#fff"/>'),
-    'pleats': svg('<path d="M24.5 42L26.5 52M32 48V52M39.5 42L37.5 52" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round"/>'),
     'cup': svg(f'<path d="{CUP}" fill="#000"/>'),
 }
 
@@ -65,8 +66,7 @@ def write_icon(path, palette):
         'groups': [
             group('Glaze', [layer('shine', {'solid': srgb(palette['shine'])}, .45, False),
                             layer('glaze', gradient(palette['glaze']), 1.0)], .45, 0),
-            group('Cup', [layer('pleats', {'solid': srgb(palette['pleat'])}, .25, False),
-                          layer('cup', gradient(palette['cup']), .55)], .35, .2),
+            group('Cup', [layer('cup', gradient(palette['cup']), .55)], .35, .2),
         ],
         'supported-platforms': {'squares': 'shared'},
     }

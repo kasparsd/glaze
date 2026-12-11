@@ -1,8 +1,8 @@
 [
-  { "id": "caramel", "name": "Caramel", "paid": false, "bg": ["#ffb347", "#f26a21"], "bgDark": ["#5a2a0e", "#1f0d04"], "glaze": ["#fffaf0", "#ffe6bd"], "cup": ["#8a4a24", "#5a2a10"], "pleat": "#d99a62", "shine": "#ffb347" },
-  { "id": "blueberry", "name": "Blueberry", "paid": true, "bg": ["#5b9dff", "#2451d6"], "bgDark": ["#1b2f66", "#0a1230"], "glaze": ["#ffffff", "#dbe8ff"], "cup": ["#ffcf87", "#e8993f"], "pleat": "#a9601f", "shine": "#6fa6ff" },
-  { "id": "blackberry", "name": "Blackberry", "paid": true, "bg": ["#8e6cf0", "#4b2aa8"], "bgDark": ["#2e1c66", "#100930"], "glaze": ["#ffffff", "#e6dcff"], "cup": ["#ffc98a", "#e58f45"], "pleat": "#a35a1d", "shine": "#9d80f5" },
-  { "id": "mint", "name": "Mint", "paid": true, "bg": ["#4fd8c0", "#0f8f8a"], "bgDark": ["#0d4442", "#041a1a"], "glaze": ["#f4fffb", "#cdf5e8"], "cup": ["#ffcb80", "#e2923a"], "pleat": "#9c5a16", "shine": "#3cc4ae" },
-  { "id": "midnight", "name": "Midnight", "paid": true, "bg": ["#2b3566", "#0d1129"], "bgDark": ["#171c38", "#05060f"], "glaze": ["#8fd0ff", "#3d7bff"], "cup": ["#ffc678", "#d9822b"], "pleat": "#8f4d14", "shine": "#ffffff" },
-  { "id": "cream", "name": "Cream", "paid": true, "bg": ["#fff6e8", "#ffd9bb"], "bgDark": ["#3a2c24", "#17110e"], "glaze": ["#7fb4ff", "#356af0"], "cup": ["#e9ad61", "#b56c2c"], "pleat": "#8a4c1c", "shine": "#ffffff" }
+  { "id": "caramel", "name": "Caramel", "paid": false, "bg": ["#ffb347", "#f26a21"], "bgDark": ["#5a2a0e", "#1f0d04"], "glaze": ["#fffaf0", "#ffe6bd"], "cup": ["#8a4a24", "#5a2a10"], "shine": "#ffb347" },
+  { "id": "blueberry", "name": "Blueberry", "paid": true, "bg": ["#5b9dff", "#2451d6"], "bgDark": ["#1b2f66", "#0a1230"], "glaze": ["#ffffff", "#dbe8ff"], "cup": ["#ffcf87", "#e8993f"], "shine": "#6fa6ff" },
+  { "id": "blackberry", "name": "Blackberry", "paid": true, "bg": ["#8e6cf0", "#4b2aa8"], "bgDark": ["#2e1c66", "#100930"], "glaze": ["#ffffff", "#e6dcff"], "cup": ["#ffc98a", "#e58f45"], "shine": "#9d80f5" },
+  { "id": "mint", "name": "Mint", "paid": true, "bg": ["#4fd8c0", "#0f8f8a"], "bgDark": ["#0d4442", "#041a1a"], "glaze": ["#f4fffb", "#cdf5e8"], "cup": ["#ffcb80", "#e2923a"], "shine": "#3cc4ae" },
+  { "id": "midnight", "name": "Midnight", "paid": true, "bg": ["#2b3566", "#0d1129"], "bgDark": ["#171c38", "#05060f"], "glaze": ["#8fd0ff", "#3d7bff"], "cup": ["#ffc678", "#d9822b"], "shine": "#ffffff" },
+  { "id": "cream", "name": "Cream", "paid": true, "bg": ["#fff6e8", "#ffd9bb"], "bgDark": ["#3a2c24", "#17110e"], "glaze": ["#7fb4ff", "#356af0"], "cup": ["#e9ad61", "#b56c2c"], "shine": "#ffffff" }
 ]

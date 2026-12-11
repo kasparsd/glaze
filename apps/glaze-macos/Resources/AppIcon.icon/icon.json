@@ -76,24 +76,6 @@
       "name": "Cup",
       "layers": [
         {
-          "image-name": "pleats.svg",
-          "name": "pleats",
-          "glass": false,
-          "fill-specializations": [
-            {
-              "value": {
-                "solid": "srgb:0.8510,0.6039,0.3843,1.0000"
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "gray:0.250,1.000"
-              }
-            }
-          ]
-        },
-        {
           "image-name": "cup.svg",
           "name": "cup",
           "glass": true,
