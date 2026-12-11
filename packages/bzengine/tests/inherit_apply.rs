@@ -137,12 +137,12 @@ impl Official {
     }
     fn request<'a>(
         &'a self,
-        prefix: &'a str,
+        profile: &'a str,
         processes: &'a dyn Fn() -> Result<Vec<String>, String>,
     ) -> ApplyRequest<'a> {
         ApplyRequest {
             data_root: &self.data,
-            prefix,
+            profile,
             bzdata: &self.bzdata,
             install_dir: Some(&self.install),
             public_key: None,
@@ -301,8 +301,8 @@ fn official() -> Official {
     o
 }
 
-fn apply(o: &Official, prefix: &str) -> Result<ApplyReport, ApplyError> {
-    inherit_apply(&o.request(prefix, NONE))
+fn apply(o: &Official, profile: &str) -> Result<ApplyReport, ApplyError> {
+    inherit_apply(&o.request(profile, NONE))
 }
 
 fn refused(r: Result<ApplyReport, ApplyError>) -> Vec<String> {
@@ -315,7 +315,7 @@ fn refused(r: Result<ApplyReport, ApplyError>) -> Vec<String> {
 
 fn nothing_written(o: &Official) {
     assert!(
-        !o.data.join("prefixes").exists(),
+        !o.data.join("profiles").exists(),
         "a refusal must not create anything"
     );
 }
@@ -449,14 +449,14 @@ fn the_next_scan_queues_only_what_is_new_or_changed() {
 fn a_run_twice_into_the_same_name_refuses_and_leaves_the_first_alone() {
     let o = official();
     apply(&o, "inh").unwrap();
-    let id_before = std::fs::read(o.data.join("prefixes/inh/live-identity.json")).unwrap();
+    let id_before = std::fs::read(o.data.join("profiles/inh/live-identity.json")).unwrap();
     let why = refused(apply(&o, "inh"));
     assert!(
         why.iter().any(|w| w.contains("already registered")),
         "{why:?}"
     );
     assert_eq!(
-        std::fs::read(o.data.join("prefixes/inh/live-identity.json")).unwrap(),
+        std::fs::read(o.data.join("profiles/inh/live-identity.json")).unwrap(),
         id_before
     );
 }
@@ -464,7 +464,7 @@ fn a_run_twice_into_the_same_name_refuses_and_leaves_the_first_alone() {
 #[test]
 fn an_interrupted_run_is_cleared_and_redone() {
     let o = official();
-    let dir = o.data.join("prefixes").join("inh");
+    let dir = o.data.join("profiles").join("inh");
     std::fs::create_dir_all(dir.join("bzdata")).unwrap();
     std::fs::write(dir.join("inherit.partial"), "x").unwrap();
     std::fs::write(dir.join("index.sqlite"), "junk").unwrap();

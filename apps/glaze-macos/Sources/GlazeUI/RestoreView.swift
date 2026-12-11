@@ -78,7 +78,9 @@ public struct RestoreBrowserView: View {
             if model.backupNames.count > 1 {
                 Picker("Backup", selection: Binding(get: { model.backup },
                                                     set: { model.choose(backup: $0, backups: backups) })) {
-                    ForEach(model.backupNames, id: \.self) { Text($0).tag($0) }
+                    ForEach(model.backupNames, id: \.self) { name in
+                        Text(backups.first { $0.name == name }?.displayName ?? name).tag(name)
+                    }
                 }
                 .pickerStyle(.menu).help("Which backup to restore from")
             }

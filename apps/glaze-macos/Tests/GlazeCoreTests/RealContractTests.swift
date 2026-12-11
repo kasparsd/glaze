@@ -65,7 +65,7 @@ final class RealContractTests: XCTestCase {
         try "hello".write(to: src.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         defer { try? fm.removeItem(at: root) }
 
-        let scan = try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path])
+        let scan = try run(bin, ["--data", data.path, "--profile", "x", "scan", src.path])
         XCTAssertEqual(scan.status, 0, scan.err)
         let status = try run(bin, ["--data", data.path, "status", "--all", "--json"])
         XCTAssertEqual(status.status, 0, status.err)
@@ -103,7 +103,7 @@ final class RealContractTests: XCTestCase {
         ]
         func check(_ label: String) throws {
             for c in commands {
-                let r = try run(bin, ["--data", data.path, "--backup", "typo"] + c)
+                let r = try run(bin, ["--data", data.path, "--profile", "typo"] + c)
                 XCTAssertNotEqual(r.status, 0, "\(label) \(c)")
                 XCTAssertTrue(r.out.isEmpty, "\(label) \(c): nothing on stdout, got \(String(decoding: r.out, as: UTF8.self))")
                 XCTAssertTrue(r.err.hasPrefix("error: no such backup \"typo\""), "\(label) \(c): \(r.err)")
@@ -116,7 +116,7 @@ final class RealContractTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: data.path), "no data directory may be created")
 
         // 2. another backup exists: still only that one
-        let scan = try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path])
+        let scan = try run(bin, ["--data", data.path, "--profile", "x", "scan", src.path])
         XCTAssertEqual(scan.status, 0, scan.err)
         let before = entries(data)
         try check("with another backup")
@@ -130,12 +130,14 @@ final class RealContractTests: XCTestCase {
         try XCTSkipIf(ProcessInfo.processInfo.environment["GLAZE_BZCLIENT"] != nil, "GLAZE_BZCLIENT is set")
         let bin = try XCTUnwrap(realBinary(), "no target/debug/bzclient")
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("glaze-real-\(UUID().uuidString)")
+        // Not the system temp folder: the engine's default exclusions skip it.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../.build/glaze-real-\(UUID().uuidString)").standardizedFileURL
         let data = root.appendingPathComponent("data"), src = root.appendingPathComponent("src")
         try fm.createDirectory(at: src, withIntermediateDirectories: true)
         try "hello".write(to: src.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         defer { try? fm.removeItem(at: root) }
-        XCTAssertEqual(try run(bin, ["--data", data.path, "--backup", "x", "scan", src.path]).status, 0)
+        XCTAssertEqual(try run(bin, ["--data", data.path, "--profile", "x", "scan", src.path]).status, 0)
 
         let catalog = RunnerRestoreCatalog(runner: BZClientRunner(binary: bin, dataDirectory: data))
         let all = try await catalog.files(backup: "x", under: src.path)
@@ -145,7 +147,7 @@ final class RealContractTests: XCTestCase {
 
         // `sources set` records a folder that isn't there (an unplugged drive) and keeps going.
         let gone = root.appendingPathComponent("Gone Drive").path
-        let set = try run(bin, ["--data", data.path, "--backup", "x", "sources", "set", src.path, gone])
+        let set = try run(bin, ["--data", data.path, "--profile", "x", "sources", "set", src.path, gone])
         XCTAssertEqual(set.status, 0, set.err)
         let status = try run(bin, ["--data", data.path, "status", "--all", "--json"])
         let report = try StatusReport.decode(status.out)

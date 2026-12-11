@@ -113,9 +113,9 @@ impl From<InheritError> for ApplyError {
 
 /// What to inherit and where to put it.
 pub struct ApplyRequest<'a> {
-    /// Glaze's data directory (the `--data` root); the backup goes to `prefixes/<prefix>`.
+    /// Glaze's data directory (the `--data` root); the backup goes to `profiles/<profile>`.
     pub data_root: &'a Path,
-    pub prefix: &'a str,
+    pub profile: &'a str,
     /// The official `bzdata` folder (a copy works).
     pub bzdata: &'a Path,
     /// Where `userPub.pem` and `bzinstall.xml` are, if not found next to `bzdata`.
@@ -177,7 +177,7 @@ pub struct IdsImported {
 pub struct ApplyReport {
     pub v: u32,
     pub kind: &'static str,
-    pub prefix: String,
+    pub profile: String,
     pub profile_dir: String,
     pub hguid: String,
     pub cluster: String,
@@ -202,8 +202,8 @@ impl ApplyReport {
         let f = &self.files;
         let _ = writeln!(
             s,
-            "Inherited the official backup into prefix {:?} ({}).",
-            self.prefix, self.profile_dir
+            "Inherited the official backup into profile {:?} ({}).",
+            self.profile, self.profile_dir
         );
         let _ = writeln!(
             s,
@@ -245,8 +245,8 @@ impl ApplyReport {
         );
         let _ = writeln!(
             s,
-            "  2. bzclient --backup {} backup <the folders you back up>   (uploads only what is new or changed)",
-            self.prefix
+            "  2. bzclient --profile {} backup <the folders you back up>   (uploads only what is new or changed)",
+            self.profile
         );
         let _ = writeln!(
             s,
@@ -523,12 +523,12 @@ fn effective(st: &PathState) -> Option<&Version> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The prefix
+// The profile
 // ---------------------------------------------------------------------------------------------
 
 const PARTIAL_MARKER: &str = "inherit.partial";
 
-enum PrefixPlan {
+enum ProfilePlan {
     Fresh,
     /// A directory a failed run left behind: removed first.
     ReplacePartial,
@@ -542,7 +542,7 @@ fn dir_is_blank(dir: &Path) -> bool {
         let name = e.file_name();
         let name = name.to_string_lossy();
         match name.as_ref() {
-            "prefix.json" => {}
+            "profile.json" => {}
             "keys" => {
                 if std::fs::read_dir(e.path()).is_ok_and(|mut k| k.next().is_some()) {
                     return false;
@@ -554,26 +554,26 @@ fn dir_is_blank(dir: &Path) -> bool {
     true
 }
 
-fn check_prefix(store: &Store, prefix: &str, problems: &mut Vec<String>) -> PrefixPlan {
-    let dir = store.profile_dir(prefix);
+fn check_profile(store: &Store, profile: &str, problems: &mut Vec<String>) -> ProfilePlan {
+    let dir = store.profile_dir(profile);
     if !dir.exists() {
-        return PrefixPlan::Fresh;
+        return ProfilePlan::Fresh;
     }
     if dir.join(PARTIAL_MARKER).exists() {
-        return PrefixPlan::ReplacePartial;
+        return ProfilePlan::ReplacePartial;
     }
     if dir.join("live-identity.json").exists() {
         problems.push(format!(
-            "backup {prefix:?} is already registered; inherit into a new one with --backup <name>"
+            "backup {profile:?} is already registered; inherit into a new one with --profile <name>"
         ));
     } else if !dir_is_blank(&dir) {
         problems.push(format!(
-            "backup {prefix:?} already holds local state ({}); inherit into a new one with \
-             --backup <name>",
+            "backup {profile:?} already holds local state ({}); inherit into a new one with \
+             --profile <name>",
             dir.display()
         ));
     }
-    PrefixPlan::Fresh
+    ProfilePlan::Fresh
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -595,7 +595,7 @@ struct Plan {
     from_bzfileids: u64,
     bzfileids_present: bool,
     warnings: Vec<String>,
-    plan: PrefixPlan,
+    plan: ProfilePlan,
 }
 
 fn too_many(items: &[String]) -> String {
@@ -612,10 +612,10 @@ fn make_plan(req: &ApplyRequest<'_>, store: &Store) -> Result<Plan, ApplyError> 
     let mut overridable: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    if !profile::valid_name(req.prefix) {
+    if !profile::valid_name(req.profile) {
         return Err(ApplyError::Refused(vec![format!(
             "invalid backup name {:?}",
-            req.prefix
+            req.profile
         )]));
     }
     // 1. The official client must be stopped.
@@ -851,8 +851,8 @@ fn make_plan(req: &ApplyRequest<'_>, store: &Store) -> Result<Plan, ApplyError> 
              of another computer"
         ));
     }
-    // 7. The prefix.
-    let plan = check_prefix(store, req.prefix, &mut problems);
+    // 7. The profile.
+    let plan = check_profile(store, req.profile, &mut problems);
     if req.lenient {
         warnings.extend(overridable.iter().map(|o| format!("(--lenient) {o}")));
     } else {
@@ -912,13 +912,13 @@ pub fn inherit_apply(req: &ApplyRequest<'_>) -> Result<ApplyReport, ApplyError> 
     let store = Store::at(req.data_root);
     let plan = make_plan(req, &store)?;
     let endpoints = endpoints_for(req.server, &plan.cluster)?;
-    let dir = store.profile_dir(req.prefix);
-    if matches!(plan.plan, PrefixPlan::ReplacePartial) {
+    let dir = store.profile_dir(req.profile);
+    if matches!(plan.plan, ProfilePlan::ReplacePartial) {
         std::fs::remove_dir_all(&dir)?;
     }
-    let created_prefixes = !store.root().join("prefixes").exists();
+    let created_profiles = !store.root().join("profiles").exists();
     let store = Store::open(req.data_root)?;
-    let profile = store.profile(req.prefix)?;
+    let profile = store.profile(req.profile)?;
     std::fs::write(
         profile.root.join(PARTIAL_MARKER),
         b"an inherit run was interrupted\n",
@@ -930,8 +930,8 @@ pub fn inherit_apply(req: &ApplyRequest<'_>) -> Result<ApplyReport, ApplyError> 
         }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&profile.root);
-            if created_prefixes {
-                let _ = std::fs::remove_dir(store.root().join("prefixes"));
+            if created_profiles {
+                let _ = std::fs::remove_dir(store.root().join("profiles"));
             }
             Err(e)
         }
@@ -1068,7 +1068,7 @@ fn write_all(
     Ok(ApplyReport {
         v: APPLY_REPORT_VERSION,
         kind: APPLY_REPORT_KIND,
-        prefix: req.prefix.to_string(),
+        profile: req.profile.to_string(),
         profile_dir: profile.root.display().to_string(),
         hguid: plan.hguid.clone(),
         cluster: plan.cluster.clone(),

@@ -66,13 +66,13 @@ final class StoreBehaviourTests: XCTestCase {
         let outcome = await s.restore(path: "/h/a", to: "/d/a", backup: "Mac")
         XCTAssertEqual(outcome, StatusStore.Message(text: "boom: the server is unhappy", isError: true))
         XCTAssertEqual(s.message, outcome)
-        XCTAssertTrue(calls().contains("--backup Mac restore /h/a --to /d/a"))
+        XCTAssertTrue(calls().contains("--profile Mac restore /h/a --to /d/a"))
     }
 
     func testRestoreOfAnOlderVersionPassesItsUploadTime() async throws {
         let s = try store(status: json())
         await s.restore(path: "/h/a", to: "/d/a", backup: "Mac", version: 1765203600)
-        XCTAssertTrue(calls().contains("--backup Mac restore /h/a --to /d/a --version 1765203600"), "\(calls())")
+        XCTAssertTrue(calls().contains("--profile Mac restore /h/a --to /d/a --version 1765203600"), "\(calls())")
     }
 
     func testBackUpNowSaysUploadForBackblaze() async throws {
@@ -105,7 +105,7 @@ final class StoreBehaviourTests: XCTestCase {
     func testTakeOverRunsTheNamedBackupsTakeover() async throws {
         let s = try store(status: json())
         await s.takeOver(backup: "Mac")
-        XCTAssertEqual(calls().filter { $0.contains("takeover") }, ["--backup Mac takeover"])
+        XCTAssertEqual(calls().filter { $0.contains("takeover") }, ["--profile Mac takeover"])
         XCTAssertEqual(s.message, StatusStore.Message(text: "This Mac now owns Mac", isError: false))
     }
 

@@ -33,6 +33,25 @@ struct GlazeApp: App {
             RestoreWindow(store: store)
         }
         .defaultSize(width: 860, height: 560)
+
+        Settings {
+            SettingsWindow(store: store)
+        }
+    }
+}
+
+/// Settings asks the setup window to do the work (add a backup, change folders, new key).
+struct SettingsWindow: View {
+    @ObservedObject var store: StatusStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        SettingsView(store: store) { request in
+            store.requestSetup(request)
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "setup")
+        }
+        .task { await store.refresh() }
     }
 }
 
@@ -43,6 +62,26 @@ struct MenuHost: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if #available(macOS 14.0, *) {
+            SettingsOpeningMenu(store: store, actions: windowActions)
+        } else {
+            // macOS 13 has no `openSettings`; this is the action the app menu's Settings item sends.
+            MenuView(store: store, actions: withSettings(windowActions) {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            })
+        }
+    }
+
+    private func withSettings(_ actions: MenuActions, _ open: @escaping () -> Void) -> MenuActions {
+        var a = actions
+        a.openSettings = {
+            NSApp.activate(ignoringOtherApps: true)
+            open()
+        }
+        return a
+    }
+
+    private var windowActions: MenuActions {
         var a = actions
         a.openSetup = {
             NSApp.activate(ignoringOtherApps: true)
@@ -51,6 +90,22 @@ struct MenuHost: View {
         a.restoreFile = {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "restore")
+        }
+        return a
+    }
+}
+
+@available(macOS 14.0, *)
+private struct SettingsOpeningMenu: View {
+    @ObservedObject var store: StatusStore
+    let actions: MenuActions
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        var a = actions
+        a.openSettings = {
+            NSApp.activate(ignoringOtherApps: true)
+            openSettings()
         }
         return MenuView(store: store, actions: a)
     }

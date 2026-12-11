@@ -165,13 +165,13 @@ public struct BZClientRunner: CommandRunning {
         return result
     }
 
-    /// The first word that is not an option or the value of `--backup`: for logs, never the arguments
+    /// The first word that is not an option or the value of `--profile`: for logs, never the arguments
     /// themselves (they can hold paths).
     static func subcommand(_ arguments: [String]) -> String {
         var skipNext = false
         for a in arguments {
             if skipNext { skipNext = false; continue }
-            if a == "--backup" { skipNext = true; continue }
+            if a == "--profile" { skipNext = true; continue }
             if a.hasPrefix("-") { continue }
             return a
         }

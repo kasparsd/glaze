@@ -1,7 +1,7 @@
 //! The machine-readable status report (`status --all --json`): the daemon plus every backup
 //! under the data directory.
 //!
-//! It never creates a backup or a prefix, but it isn't a pure read: it opens each index
+//! It never creates a backup or a profile, but it isn't a pure read: it opens each index
 //! read-write (so an old index gains the current schema) and, as health does, starts the clock
 //! for a pending catalog or an absent source it hasn't seen before.
 
@@ -57,6 +57,8 @@ pub struct BackupReport {
     pub name: String,
     pub registered: bool,
     pub server: Option<String>,
+    /// What the person calls this backup, when they named it.
+    pub label: Option<String>,
     /// The email address signed in with. `null` for a backup registered before it was recorded.
     #[serde(default)]
     pub account: Option<String>,
@@ -146,6 +148,7 @@ fn backup_report(
         registered,
         server: meta.server.clone(),
         account: meta.account.clone(),
+        label: meta.label.clone(),
         destination: if backblaze {
             Destination::Backblaze
         } else {

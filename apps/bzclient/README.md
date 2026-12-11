@@ -17,7 +17,7 @@ cargo build --release -p bzclient --target x86_64-pc-windows-gnu
 ## Commands
 
 ```
-bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
+bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
 
   signin   sign in and register this host with a destination:
            --server <url> (your own server) or --server production (Backblaze)
@@ -47,54 +47,51 @@ is the official client's (files up to 15,000,000 bytes batched, bigger files who
 100 MiB, larger files in 10 MiB parts; a file with the same bytes as an earlier upload is not
 sent again); it is not a setting.
 
-## Prefixes (multiple backups, one destination)
+## Profiles (multiple backups, one destination)
 
-A **prefix** is an isolated backup — its own identity (hguid), client-held key,
-and SQLite index — living under `--data/prefixes/<name>/`. Many prefixes can
+A **profile** is the setup for one backup: its own identity (hguid), client-held key,
+SQLite index, destination and folders, living under `--data/profiles/<name>/`. Many profiles can
 target the same destination; on the server each is namespaced by its hguid, so
 they can't read or correlate each other. This supports both one install driving
 several backups and many installs each with one.
 
-Use `--backup <name>` to select the local backup. `--prefix <name>` and
-`BZCLIENT_PREFIX` also work. For `recover`, put the local `--backup` before
-the subcommand or use `--prefix`. A `--backup` after `recover` selects the
-remote source.
+Use `--profile <name>` (or `BZCLIENT_PROFILE`) to select one. For `recover`, `--profile` names
+the local profile to create, and `--backup` selects which backup to recover from the server.
 
 ```
-bzclient --prefix photos signin --server https://backup.example.com --email you@...
-bzclient --prefix photos backup ~/Photos           # back it up
-bzclient status --all                              # one line per prefix ('*' = active)
-bzclient --prefix photos status                    # just this prefix
-bzclient --prefix photos backup                    # replay its recorded paths
-bzclient backup --all                              # every prefix, one after another
-bzclient watch --all                               # one watch loop per prefix
+bzclient --profile photos signin --server https://backup.example.com --email you@...
+bzclient --profile photos backup ~/Photos           # back it up
+bzclient status --all                               # one line per profile ('*' = active)
+bzclient --profile photos status                    # just this profile
+bzclient --profile photos backup                    # replay its recorded paths
+bzclient backup --all                               # every profile, one after another
+bzclient watch --all                                # one watch loop per profile
 ```
 
-`signin` records its `--server` in the prefix, so each prefix can target a different
-destination, and re-running `signin` without `--server` reuses it. `backup` and `watch` record their paths and `--exclude` globs in the prefix's
-`prefix.json` (`scan` doesn't), so a bare `backup` or any `--all` run replays
-them. `--all` takes no paths or excludes and skips prefixes with none recorded;
-one prefix failing (say, an unmounted drive) doesn't stop the others, but the
+`signin` records its `--server` in the profile, so each profile can target a different
+destination, and re-running `signin` without `--server` reuses it. `backup` and `watch` record
+their paths and `--exclude` globs in the profile's `profile.json` (`scan` doesn't), so a bare
+`backup` or any `--all` run replays them. `--all` takes no paths or excludes and skips profiles
+with none recorded; one profile failing (say, an unmounted drive) doesn't stop the others, but the
 exit status reports it. `watch --all` runs every loop under the one `--threads`
-pool and lets one upload pass run at a time, so many prefixes cost no more CPU
+pool and lets one upload pass run at a time, so many profiles cost no more CPU
 than one.
 
-With one backup you need no prefix flags at all: a command uses the only one there
+With one profile you never need to name it: a command uses the only one there
 is, whatever its name (`default` until you choose another). With several and none named, `status`
 (and `status --check`) covers all of them, `restore` picks the one that holds the path, and the
 other commands stop and list the names. `signin` and `recover` always mean `default` unless
 told otherwise.
 
-`bzclient --backup <name> remove` stops backing one up: it waits for the batch in
-flight and moves the directory to `--data/removed/`. The name must be typed: `BZCLIENT_PREFIX`
+`bzclient --profile <name> remove` stops backing one up: it waits for the batch in
+flight and moves the directory to `--data/removed/`. The name must be typed: `BZCLIENT_PROFILE`
 is not enough. Files already uploaded stay on the
 destination. The moved directory still holds the private keys and tokens; delete it yourself
 once you're sure you won't need them.
-`signin --label "Home NAS"` gives a backup a display name; `--backup` stays its id.
-An older flat `--data` layout is migrated into `prefixes/default/` on first run.
+`signin --label "Home NAS"` gives a profile a display name; `--profile` stays its id.
 
-A prefix is what Backblaze calls a *computer*; the volumes it covers are its *drives*. Prefer
-one prefix per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
+A profile is what Backblaze calls a *computer*; the volumes it covers are its *drives*. Prefer
+one profile per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
 for when a second one is worth it.
 
 ## Exclusions
@@ -107,7 +104,7 @@ that are only skipped by default (`--exclude '!*.dmg'`). See
 ## Offline audit and status alerts
 
 ```bash
-bzclient --backup photos verify --check-sha1
+bzclient --profile photos verify --check-sha1
 bzclient status --all --check --notify-cmd /path/to/alert-hook
 ```
 
@@ -143,7 +140,7 @@ inconsistent. Design and stage 2: [protocol-parity.md](../../docs/approach/proto
 best) and pass the copy with `--from`, or give the terminal Full Disk Access. `--samples N` keeps
 N examples per list (default 20). `--verify-sha1` hashes files whose size and modification time
 match and compares with the logged SHA-1; large files have no whole-file hash and are not read.
-Which Glaze backup is compared follows `--data` and `--backup` (no profile means no comparison).
+Which Glaze backup is compared follows `--data` and `--profile` (no profile means no comparison).
 
 Exit 0 means the folder was read, even with unparsed lines. Exit 1 means it could not be read.
 

@@ -1,7 +1,7 @@
 import Foundation
 
 // The "Restore Files" window's engine-facing half. Everything here is a view of
-// `bzclient --backup N ls --under <dir> --json` plus `bzclient --backup N restore <path> --to <dest>
+// `bzclient --profile N ls --under <dir> --json` plus `bzclient --profile N restore <path> --to <dest>
 // [--version <uploaded_at>]`; the app keeps no catalog of its own.
 
 public struct RestoreVersion: Equatable, Hashable, Sendable {
@@ -57,7 +57,7 @@ public struct RunnerRestoreCatalog: RestoreCatalog {
 
     public func files(backup: String, under directory: String) async throws -> [RestorableFile] {
         let r: CommandResult
-        do { r = try await runner.run(["--backup", backup, "ls", "--under", directory, "--json"], timeout: CommandTimeout.medium) }
+        do { r = try await runner.run(["--profile", backup, "ls", "--under", directory, "--json"], timeout: CommandTimeout.medium) }
         catch { throw RestoreFailure("Can't run bzclient: \(error.localizedDescription)") }
         guard r.succeeded else { throw RestoreFailure(r.failureMessage) }
         guard let files = Self.decode(r.stdout) else { throw RestoreFailure("Unexpected output from bzclient") }

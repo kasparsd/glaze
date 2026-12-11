@@ -52,7 +52,7 @@ public enum SigninEvent: Equatable {
     }
 }
 
-/// One run of `bzclient [--backup <name>] signin --server <s> --email <e> --json`.
+/// One run of `bzclient [--profile <name>] signin --server <s> --email <e> --json`.
 /// Events arrive on `events`; reply to a challenge with `answer(_:)`. The stream ends when the
 /// process exits. A process that exits without `registered` or a fatal error yields a fatal error.
 public final class SigninSession: @unchecked Sendable {
@@ -66,21 +66,22 @@ public final class SigninSession: @unchecked Sendable {
     private let arguments: [String]
     private let environment: [String: String]
 
-    public static func arguments(backup: String?, server: String, email: String) -> [String] {
+    public static func arguments(backup: String?, server: String, email: String, label: String? = nil) -> [String] {
         var a: [String] = []
-        if let backup, !backup.isEmpty { a += ["--backup", backup] }
+        if let backup, !backup.isEmpty { a += ["--profile", backup] }
         a += ["signin", "--server", server, "--email", email, "--json"]
+        if let label, !label.isEmpty { a += ["--label", label] }
         return a
     }
 
     public init(binary: URL, dataDirectory: URL? = nil,
                 environment: [String: String] = ProcessInfo.processInfo.environment,
-                backup: String?, server: String, email: String) {
+                backup: String?, server: String, email: String, label: String? = nil) {
         var env = environment
         if let d = dataDirectory { env["BZCLIENT_DATA"] = d.path }
         self.binary = binary
         self.environment = env
-        self.arguments = Self.arguments(backup: backup, server: server, email: email)
+        self.arguments = Self.arguments(backup: backup, server: server, email: email, label: label)
         var c: AsyncStream<SigninEvent>.Continuation!
         self.events = AsyncStream { c = $0 }
         self.continuation = c

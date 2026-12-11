@@ -48,7 +48,7 @@ Glaze-only extensions (`POST /glaze/v1/get_chunk` for own-key restore, blobs, th
 `/glaze/` so they can't be mistaken for Backblaze protocol. All of them are **transitional**: each names the official call it
 stands in for and the capture that would replace it ([protocol-parity.md](approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)).
 
-Data model: account → **backup** (CLI `--prefix`; one hguid, key, index and destination, like a
+Data model: account → **backup** (CLI `--profile`; one hguid, key, index and destination, like a
 Backblaze computer) → **drive** (a volume) → files. See
 [approach/backups-and-drives.md](approach/backups-and-drives.md); sign-in modes for self-hosted
 servers are in [approach/self-hosting-auth.md](approach/self-hosting-auth.md).

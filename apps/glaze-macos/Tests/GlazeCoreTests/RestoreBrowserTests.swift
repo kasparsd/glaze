@@ -310,7 +310,7 @@ final class RestoreBrowserTests: XCTestCase {
     }
 }
 
-/// The real catalog: `bzclient --backup N ls --under <dir> --json`, through a fake binary.
+/// The real catalog: `bzclient --profile N ls --under <dir> --json`, through a fake binary.
 final class RunnerCatalogTests: XCTestCase {
     var dir: URL!
     var log: URL!
@@ -332,7 +332,7 @@ final class RunnerCatalogTests: XCTestCase {
         let json = #"{"v":1,"backup":"Mac","future":1,"files":[{"path":"/Users/me/a b.txt","size":123,"mtime":1765000000,"uploaded_at":1765203600,"exists_locally":false,"state":"uploaded","versions":[{"uploaded_at":1765203600,"size":123},{"uploaded_at":1765100000,"size":99}],"extra":true},{"path":"/Users/me/p.txt","state":"pending","versions":[]},{"path":"/Users/me/bare"}]}"#
         let c = try catalog("echo '\(json)'")
         let files = try await c.files(backup: "Mac", under: "/Users/me")
-        XCTAssertEqual(try String(contentsOf: log).trimmingCharacters(in: .newlines), "--backup Mac ls --under /Users/me --json")
+        XCTAssertEqual(try String(contentsOf: log).trimmingCharacters(in: .newlines), "--profile Mac ls --under /Users/me --json")
         XCTAssertEqual(files.count, 3)
         XCTAssertEqual(files[0].name, "a b.txt")
         XCTAssertTrue(files[0].isDeleted)

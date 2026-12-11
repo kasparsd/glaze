@@ -240,7 +240,7 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(mixed.detail(now: now), "Backed up 1 minute ago · Uploaded to Backblaze 2 minutes ago")
         // an unhealthy Glaze backup beside a Backblaze one is a problem, not a mix
         let sick = BackupStatus.fx(name: "g", lastBackupAt: ago(60), health: [HealthProblem(condition: "rejected", detail: "3 files rejected")])
-        XCTAssertEqual(OverallState.derive(report: report([sick, bb])), .needsAttention("3 files rejected"))
+        XCTAssertEqual(OverallState.derive(report: report([sick, bb])), .needsAttention("g: 3 files rejected"))
     }
 
     func testBackUpNowWordingNeverSaysBackupForBackblaze() {

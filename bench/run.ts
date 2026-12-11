@@ -208,7 +208,7 @@ const cleanEnv = { ...process.env, BZ_PASSWORD: '', BZ_CODE: '', BZCLIENT_SERVER
 interface Timed { real: number; user: number; sys: number; cpu: number; rssMb: number; footprintMb: number; out: string; ok: boolean }
 /** Run bzclient under `/usr/bin/time -l`. */
 function timed(prefix: string, args: string[]): Timed {
-  const r = spawnSync('/usr/bin/time', ['-l', BIN, '--data', state, '--prefix', prefix, ...args], { encoding: 'utf8', env: cleanEnv, maxBuffer: 256 * MB });
+  const r = spawnSync('/usr/bin/time', ['-l', BIN, '--data', state, '--profile', prefix, ...args], { encoding: 'utf8', env: cleanEnv, maxBuffer: 256 * MB });
   const err = r.stderr ?? '';
   const t = /([\d.]+)\s+real\s+([\d.]+)\s+user\s+([\d.]+)\s+sys/.exec(err);
   const rss = /(\d+)\s+maximum resident set size/.exec(err);
@@ -222,7 +222,7 @@ function must(t: Timed, what: string): Timed {
   return t;
 }
 function plain(prefix: string, args: string[], env: Record<string, string> = {}): { ok: boolean; out: string } {
-  const r = spawnSync(BIN, ['--data', state, '--prefix', prefix, ...args], { encoding: 'utf8', env: { ...cleanEnv, ...env }, timeout: 120_000 });
+  const r = spawnSync(BIN, ['--data', state, '--profile', prefix, ...args], { encoding: 'utf8', env: { ...cleanEnv, ...env }, timeout: 120_000 });
   return { ok: r.status === 0, out: (r.stdout ?? '') + (r.stderr ?? '') };
 }
 async function signin(prefix: string): Promise<void> {
@@ -257,7 +257,7 @@ try {
   const aLine = scanLine(a.out);
   add('a', `initial scan, ${tree.files} files`, a, `${aLine?.[3] ?? '?'} queued; ${(a.real ? tree.files / a.real : 0).toFixed(0)} files/s`);
   const indexBytes = ['index.sqlite', 'index.sqlite-wal', 'index.sqlite-shm'].reduce((n, f) => {
-    try { return n + fs.statSync(path.join(state, 'prefixes', 'full', f)).size; } catch { return n; }
+    try { return n + fs.statSync(path.join(state, 'profiles', 'full', f)).size; } catch { return n; }
   }, 0);
 
   // (b) unchanged rescan: the dirty gate. Three runs; report the median.
@@ -308,7 +308,7 @@ try {
   must(timed('subset', ['backup', sub]), 'settle backup'); // settle: upload the 100 modified files
 
   // Idle watch.
-  watcher = spawn(BIN, ['--data', state, '--prefix', 'subset', 'watch', sub], { env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  watcher = spawn(BIN, ['--data', state, '--profile', 'subset', 'watch', sub], { env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   const log: { t: number; line: string }[] = [];
   let buf = '';
   const onData = (d: Buffer) => { buf += d.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { log.push({ t: performance.now(), line: buf.slice(0, i) }); buf = buf.slice(i + 1); } };

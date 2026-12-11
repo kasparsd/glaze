@@ -24,6 +24,19 @@ let home = ["/Users/me"]
 
 let unsavedKey = PendingRecoveryKey(key: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567", backup: "Mum's MacBook", origin: .setup)
 
+/// Three backups to three places, the photos duplicated off-site.
+let several: [BackupStatus] = [
+    BackupStatus(name: "Home-NAS", server: "https://nas.local", sources: home, files: 120345, uploaded: 120345,
+                 lastBackupAt: at(300), label: "Home NAS", account: "anna@example.com"),
+    BackupStatus(name: "Photos-offsite", server: "https://backup.dads-house.net",
+                 sources: ["/Users/me/Pictures", "/Volumes/Photos SSD"], files: 41000, uploaded: 41000,
+                 lastBackupAt: at(7200), label: "Photos offsite", account: "anna@example.com"),
+    BackupStatus(name: "Work-documents", server: "production", destination: "backblaze", recovery: "unsupported",
+                 sources: ["/Users/me/Documents"], files: 3200, uploaded: 3200, lastBackupAt: at(1500),
+                 health: [HealthProblem(condition: "unverified", detail: "Backblaze destination: restore is unverified")],
+                 label: "Work documents", account: "anna@work.example"),
+]
+
 let fixtures: [(String, StatusReport?, String?)] = [
     ("backed-up", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(300))]), nil),
@@ -75,6 +88,7 @@ let fixtures: [(String, StatusReport?, String?)] = [
     ("daemon-stopped", report(DaemonInfo(running: false, state: "stopped"), [
         BackupStatus(name: "Mum's MacBook", sources: home, files: 120345, uploaded: 120345, lastBackupAt: at(5 * 3600))]), nil),
     ("not-set-up", nil, nil),
+    ("several-backups", report(DaemonInfo(), several), nil),
 ]
 
 typealias SetupFixture = (String, SetupCoordinator)
@@ -96,6 +110,10 @@ typealias SetupFixture = (String, SetupCoordinator)
         ("setup-new-key", .fixture(step: .recoveryKey, purpose: .recoveryKey(backup: "Macbook"), recoveryKey: key)),
         ("setup-done", .fixture(step: .done, folders: ["/Users/me"], recoveryKeySaved: true)),
         ("setup-done-backblaze", .fixture(step: .done, choice: .backblaze, folders: ["/Users/me"])),
+        ("setup-add-destination", .fixture(step: .destination, purpose: .addBackup, serverURL: "https://offsite.example.com",
+                                           displayName: "Photos offsite", existingBackups: [several[0]])),
+        ("setup-add-folders", .fixture(step: .folders, purpose: .addBackup, folders: ["/Users/me/Pictures"],
+                                       displayName: "Photos offsite", existingBackups: [several[0]])),
     ]
 }
 
@@ -225,6 +243,17 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
                                 pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
         for dark in (name == "backed-up" ? [false, true] : [false]) {
             captureMenu(MenuView(store: store, actions: .none, observesWindow: false), name: name + (dark ? "-dark" : ""), dark: dark)
+        }
+    }
+    for (name, selected, page) in [("settings-backups", "Home-NAS", BackupsSettings.Page.destination),
+                                   ("settings-folders", "Photos-offsite", .folders),
+                                   ("settings-backblaze", "Work-documents", .destination)] {
+        for dark in (name == "settings-backups" ? [false, true] : [false]) {
+            let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
+            store.selectedBackup = selected
+            captureWindow(BackupsSettings(store: store, page: page) { _ in }.frame(width: 660, height: 440),
+                          title: "Backups", size: NSSize(width: 660, height: 440),
+                          name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
     for (name, model) in restoreFixtures() {

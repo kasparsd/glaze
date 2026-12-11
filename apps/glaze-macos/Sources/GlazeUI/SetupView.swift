@@ -51,7 +51,11 @@ public struct SetupView: View {
 
     private var info: (symbol: String, title: String, subtitle: String) {
         switch setup.step {
-        case .destination: return ("externaldrive.badge.icloud", "Set up Glaze", "Where should Glaze keep your backups?")
+        case .destination:
+            if setup.purpose == .addBackup {
+                return ("plus.circle.fill", "Add a backup", "Name it and choose where Glaze should keep it. Your other backups carry on as they are.")
+            }
+            return ("externaldrive.badge.icloud", "Set up Glaze", "Where should Glaze keep your backups?")
         case .email: return ("person.crop.circle", "Sign in", "Enter the email address of your account.")
         case .challenge(let t):
             return t == "password" ? ("lock.fill", "Your password", "Enter the password for your account.")
@@ -64,7 +68,12 @@ public struct SetupView: View {
                     setup.registration?.recovery == "not_set_up" ? Strings.newRecoveryKeyDetailFirst : Strings.newRecoveryKeyDetail)
         case .folders:
             if case .editFolders = setup.purpose {
-                return ("folder.fill", "Choose folders", "Glaze backs up these folders. Changes apply to your next backup.")
+                return ("folder.fill", "Choose folders", setup.isBackblaze
+                        ? "Glaze uploads these folders. Changes apply to the next upload."
+                        : "Glaze backs up these folders. Changes apply to your next backup.")
+            }
+            if setup.purpose == .addBackup {
+                return ("folder.fill", "What should go in “\(setup.displayName)”?", "A folder can be in more than one backup, so you have a second copy somewhere else.")
             }
             if case .finishSetup = setup.purpose {
                 return ("folder.fill", "What should Glaze back up?", "Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.")
@@ -73,9 +82,11 @@ public struct SetupView: View {
         case .finishing: return ("arrow.triangle.2.circlepath", "Almost there", "Getting everything ready.")
         case .done:
             switch setup.purpose {
-            case .editFolders: return ("checkmark.circle.fill", "Folders updated", "Glaze will back up the new folders in the background.")
+            case .editFolders: return ("checkmark.circle.fill", "Folders updated", setup.isBackblaze
+                                       ? "Glaze will upload the new folders in the background."
+                                       : "Glaze will back up the new folders in the background.")
             case .recoveryKey: return ("checkmark.circle.fill", "Recovery key saved", "Your previous recovery key no longer works. Keep this one somewhere safe.")
-            case .setup, .finishSetup:
+            case .setup, .finishSetup, .addBackup:
                 return (setup.isBackblaze ? "info.circle.fill" : "checkmark.circle.fill",
                         Strings.setupDoneTitle(backblaze: setup.isBackblaze), Strings.setupDoneDetail(backblaze: setup.isBackblaze))
             }
@@ -151,6 +162,16 @@ public struct SetupView: View {
 
     private var destinationContent: some View {
         form {
+            if setup.purpose == .addBackup {
+                Section {
+                    TextField("Name", text: $setup.displayName, prompt: Text("Photos offsite"))
+                        .onSubmit(setup.continueFromDestination)
+                    if setup.isNameTaken {
+                        Label("Another backup already has this name.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
             Section {
                 Picker("Where should Glaze keep your backups?", selection: $setup.choice) {
                     Text(Strings.glazeChoiceTitle).tag(SetupCoordinator.DestinationChoice.glazeServer)
@@ -173,12 +194,28 @@ public struct SetupView: View {
                         Button("Remove", role: .destructive) { setup.removeFolder(path) }
                             .buttonStyle(.borderless).accessibilityLabel("Remove \(path)")
                     } label: {
-                        Label { Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle) }
-                            icon: { Image(systemName: "folder.fill").foregroundStyle(Color.accentColor) }
+                        Label {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                                if let also = BackupStatus.overlap(of: path, in: setup.existingBackups) {
+                                    Text(also).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: { Image(systemName: "folder.fill").foregroundStyle(Color.accentColor) }
                     }
                 }
                 if setup.folders.isEmpty { Text("No folders chosen").foregroundStyle(.secondary) }
-                Button("Add Folder…") { setup.addFolders(pickFolders()) }
+                HStack {
+                    Button("Add Folder…") { setup.addFolders(pickFolders()) }
+                    if !setup.existingBackups.isEmpty {
+                        Menu("Same Folders As") {
+                            ForEach(setup.existingBackups) { b in
+                                Button(b.displayName) { setup.addFolders(from: b) }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                }
             }
         }
     }
@@ -204,6 +241,7 @@ public struct SetupView: View {
         HStack {
             switch setup.step {
             case .destination:
+                if setup.purpose == .addBackup { SetupButton(title: "Cancel", kind: .cancel, action: onClose) }
                 Spacer()
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canContinueDestination, action: setup.continueFromDestination)
             case .email:

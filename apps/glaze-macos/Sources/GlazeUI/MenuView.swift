@@ -18,6 +18,8 @@ public struct MenuView: View {
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
+    /// With more than one, each row says where it goes and managing them moves to Settings.
+    private var several: Bool { backups.count > 1 }
     private var now: Date { store.now() }
     private var working: Bool { store.report?.daemon?.isWorking == true }
     /// Folders and recovery key can be changed once a backup is fully set up.
@@ -36,7 +38,10 @@ public struct MenuView: View {
             if !backups.isEmpty {
                 Divider().padding(.horizontal, 16)
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(backups) { BackupRow(backup: $0, now: now, daemonWorking: working) }
+                    ForEach(backups) { backup in
+                        BackupRow(backup: backup, now: now, daemonWorking: working,
+                                  show: several ? { showSettings(backup.name) } : nil)
+                    }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
@@ -72,14 +77,20 @@ public struct MenuView: View {
                 MenuItem(title: "Restore Files…", symbol: "arrow.counterclockwise",
                          enabled: !store.glazeBackups.isEmpty, action: actions.restoreFile)
                 MenuItem(title: "Open Logs…", symbol: "doc.text.magnifyingglass", action: actions.openLogs)
-                if store.pendingRecoveryKey != nil || canEditBackup {
+                if store.pendingRecoveryKey != nil || !backups.isEmpty {
                     Divider().padding(.vertical, 4)
                     if store.pendingRecoveryKey != nil {
                         MenuItem(title: "Show Recovery Key…", symbol: "key.fill") { open(.showRecoveryKey) }
                     }
-                    if canEditBackup {
-                        MenuItem(title: "Choose Folders…", symbol: "folder.badge.gearshape") { chooseFolders() }
-                        MenuItem(title: "New Recovery Key…", symbol: "key") { newRecoveryKey() }
+                    if several {
+                        MenuItem(title: "Add Backup…", symbol: "plus") { open(.addBackup(copyingFoldersFrom: nil)) }
+                        MenuItem(title: "Manage Backups…", symbol: "slider.horizontal.3") { showSettings(nil) }
+                    } else if !backups.isEmpty {
+                        if canEditBackup {
+                            MenuItem(title: "Choose Folders…", symbol: "folder.badge.gearshape") { chooseFolders() }
+                            MenuItem(title: "New Recovery Key…", symbol: "key") { newRecoveryKey() }
+                        }
+                        MenuItem(title: "Settings…", symbol: "gearshape", shortcut: "⌘,", key: ",") { showSettings(nil) }
                     }
                 }
                 Divider().padding(.vertical, 4)
@@ -106,14 +117,19 @@ public struct MenuView: View {
         actions.openSetup()
     }
 
+    private func showSettings(_ backup: String?) {
+        if let backup { store.selectedBackup = backup }
+        actions.openSettings()
+    }
+
     private func chooseFolders() {
-        guard let name = BackupChooser.choose(names: store.glazeBackups.map(\.name), title: "Which backup?",
+        guard let name = BackupChooser.choose(backups: store.glazeBackups, title: "Which backup?",
                                               message: "Choose the backup whose folders you want to change.") else { return }
         open(.editFolders(backup: name))
     }
 
     private func newRecoveryKey() {
-        guard let name = BackupChooser.choose(names: store.glazeBackups.map(\.name), title: "Which backup?",
+        guard let name = BackupChooser.choose(backups: store.glazeBackups, title: "Which backup?",
                                               message: "Choose the backup to create a new recovery key for.") else { return }
         open(.newRecoveryKey(backup: name))
     }
@@ -202,13 +218,23 @@ struct BackupRow: View {
     let backup: BackupStatus
     let now: Date
     var daemonWorking = false
+    /// Opens this backup in Settings; nil when it is the only one.
+    var show: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text(backup.name).font(.body.weight(.medium))
-                if backup.isBackblaze { Text("Backblaze").font(.caption).foregroundStyle(.secondary) }
+                Text(backup.displayName).font(.body.weight(.medium)).lineLimit(1)
+                if show != nil {
+                    Text(backup.destinationName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else if backup.isBackblaze {
+                    Text("Backblaze").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
+                if let show {
+                    Button(action: show) { Image(systemName: "chevron.right") }
+                        .buttonStyle(.borderless).accessibilityLabel("Show \(backup.displayName)")
+                }
             }
             Text(detailLine).font(.callout).foregroundStyle(.secondary)
             if daemonWorking, backup.pending > 0, backup.files > 0 {
@@ -225,13 +251,13 @@ struct BackupRow: View {
                 Label { Text(t).font(.callout) } icon: { Image(systemName: "externaldrive") }
                     .foregroundStyle(.secondary)
             }
-            if let note = backup.destinationNote {
+            if show == nil, let note = backup.destinationNote {
                 Label { Text(note).font(.callout) } icon: { Image(systemName: "info.circle") }
                     .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: show == nil ? .combine : .contain)
     }
 
     private var detailLine: String {

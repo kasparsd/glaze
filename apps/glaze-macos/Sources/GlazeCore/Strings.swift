@@ -56,6 +56,18 @@ public enum Strings {
     public static let setupDoneTitle = "Glaze is backing up in the background."
     public static let setupDoneTitleBackblaze = "Glaze is uploading in the background."
     public static let menuBarHint = "Find Glaze in the menu bar, at the top right of your screen."
+    /// The confirmation before removing a backup from this Mac.
+    public static func removeBackupDetail(_ backup: BackupStatus) -> String {
+        let verb = backup.isBackblaze ? "uploading" : "backing up"
+        var text = "Glaze stops \(verb) these folders to \(backup.destinationName). Files already uploaded stay there."
+        if backup.recovery == "ready" {
+            text += " To get them back later you’ll need your sign-in and recovery key."
+        } else if !backup.isBackblaze {
+            text += " This backup has no recovery key, so you may not be able to get them back afterwards."
+        }
+        return text
+    }
+
     public static let recoveryKeyNotSavedTitle = "Your recovery key hasn't been saved yet"
     public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
     public static let newRecoveryKeyTitle = "Create a new recovery key?"

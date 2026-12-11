@@ -8,7 +8,7 @@ fn bz(data: &std::path::Path) -> Command {
         .arg(data)
         .env_remove("BZ_PASSWORD")
         .env_remove("BZ_CODE")
-        .env_remove("BZCLIENT_PREFIX");
+        .env_remove("BZCLIENT_PROFILE");
     c
 }
 
@@ -78,42 +78,42 @@ fn missing_path_is_a_clear_error() {
 }
 
 #[test]
-fn named_prefix_autocreates_on_use() {
+fn named_profile_autocreates_on_use() {
     let state = tempdir().unwrap();
     let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
 
-    // `--prefix <name>` is all you need: the prefix is created on first use.
+    // `--profile <name>` is all you need: the profile is created on first use.
     let s = out(bz(state.path())
-        .args(["--prefix", "photos", "scan"])
+        .args(["--profile", "photos", "scan"])
         .arg(tree.path()));
     assert!(s.contains("scan: 1 files"), "{s}");
-    assert!(state.path().join("prefixes/photos/keys").is_dir());
-    assert!(state.path().join("prefixes/photos/index.sqlite").exists());
+    assert!(state.path().join("profiles/photos/keys").is_dir());
+    assert!(state.path().join("profiles/photos/index.sqlite").exists());
 
-    // An invalid prefix name is still rejected.
-    let s = out(bz(state.path()).args(["--prefix", "bad/name", "status"]));
-    assert!(s.contains("invalid prefix name"), "{s}");
+    // An invalid profile name is still rejected.
+    let s = out(bz(state.path()).args(["--profile", "bad/name", "status"]));
+    assert!(s.contains("invalid profile name"), "{s}");
 }
 
 #[test]
-fn status_all_lists_prefixes() {
+fn status_all_lists_profiles() {
     let state = tempdir().unwrap();
     let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path()).arg("scan").arg(tree.path())); // creates `default`
     out(bz(state.path())
-        .args(["--prefix", "photos", "scan"])
+        .args(["--profile", "photos", "scan"])
         .arg(tree.path()));
 
-    // `status --all` replaces a separate list command; '*' marks the active prefix.
-    let s = out(bz(state.path()).args(["--prefix", "photos", "status", "--all"]));
+    // `status --all` replaces a separate list command; '*' marks the active profile.
+    let s = out(bz(state.path()).args(["--profile", "photos", "status", "--all"]));
     assert!(s.contains("default") && s.contains("photos"), "{s}");
-    assert!(s.contains("* photos"), "active prefix marked:\n{s}");
+    assert!(s.contains("* photos"), "active profile marked:\n{s}");
 }
 
 #[test]
-fn prefixes_are_isolated() {
+fn profiles_are_isolated() {
     let state = tempdir().unwrap();
     let tree_a = tempdir().unwrap();
     let tree_b = tempdir().unwrap();
@@ -123,53 +123,20 @@ fn prefixes_are_isolated() {
     }
 
     out(bz(state.path())
-        .args(["--prefix", "alpha", "scan"])
+        .args(["--profile", "alpha", "scan"])
         .arg(tree_a.path()));
     out(bz(state.path())
-        .args(["--prefix", "beta", "scan"])
+        .args(["--profile", "beta", "scan"])
         .arg(tree_b.path()));
 
-    // Each prefix has its own index with its own counts.
-    let a = out(bz(state.path()).args(["--prefix", "alpha", "status"]));
+    // Each profile has its own index with its own counts.
+    let a = out(bz(state.path()).args(["--profile", "alpha", "status"]));
     assert!(a.contains("1 files — 0 uploaded, 1 pending"), "alpha:\n{a}");
-    let b = out(bz(state.path()).args(["--prefix", "beta", "status"]));
+    let b = out(bz(state.path()).args(["--profile", "beta", "status"]));
     assert!(b.contains("3 files — 0 uploaded, 3 pending"), "beta:\n{b}");
 
-    assert!(state.path().join("prefixes/alpha/index.sqlite").exists());
-    assert!(state.path().join("prefixes/beta/index.sqlite").exists());
-}
-
-#[test]
-fn migrates_flat_layout_into_default() {
-    let state = tempdir().unwrap();
-    // Simulate a pre-prefix install: flat identity, keys and index directly under --data.
-    std::fs::write(state.path().join("live-identity.json"), b"{}").unwrap();
-    std::fs::write(state.path().join("index.sqlite"), b"not-a-real-db").unwrap();
-    std::fs::create_dir(state.path().join("keys")).unwrap();
-    std::fs::write(state.path().join("keys/pek_private.der"), b"key").unwrap();
-
-    // Any command triggers the one-time migration; `status --all` tolerates the dummy index.
-    let s = out(bz(state.path()).args(["status", "--all"]));
-    assert!(s.contains("migrated existing backup state"), "{s}");
-    assert!(s.contains("default") && s.contains("registered"), "{s}");
-
-    assert!(
-        !state.path().join("live-identity.json").exists(),
-        "flat file moved"
-    );
-    assert!(
-        !state.path().join("index.sqlite").exists(),
-        "flat index moved"
-    );
-    assert!(state
-        .path()
-        .join("prefixes/default/live-identity.json")
-        .exists());
-    assert!(state.path().join("prefixes/default/index.sqlite").exists());
-    assert!(state
-        .path()
-        .join("prefixes/default/keys/pek_private.der")
-        .exists());
+    assert!(state.path().join("profiles/alpha/index.sqlite").exists());
+    assert!(state.path().join("profiles/beta/index.sqlite").exists());
 }
 
 #[test]
@@ -179,20 +146,20 @@ fn backup_records_paths_and_bare_backup_replays_them() {
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree.path().join("skip.iso"), b"iso").unwrap();
 
-    // A bare backup on a fresh prefix has nothing to replay.
+    // A bare backup on a fresh profile has nothing to replay.
     let mut c = bz(state.path());
     c.args(["backup", "--dry-run"]);
     let s = out(&mut c);
     assert!(s.contains("none recorded"), "{s}");
     c.assert().failure();
 
-    // Explicit paths + excludes are recorded in prefix.json …
+    // Explicit paths + excludes are recorded in profile.json …
     let s = out(bz(state.path())
         .args(["backup", "--dry-run", "--exclude", "**/*.iso"])
         .arg(tree.path()));
     assert!(s.contains("scan: 1 files"), "{s}");
     let meta: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+        &std::fs::read(state.path().join("profiles/default/profile.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(meta["name"], "default");
@@ -222,7 +189,7 @@ fn scan_does_not_record_paths() {
 }
 
 #[test]
-fn backup_all_and_scan_all_cover_every_recorded_prefix() {
+fn backup_all_and_scan_all_cover_every_recorded_profile() {
     let state = tempdir().unwrap();
     let tree_a = tempdir().unwrap();
     let tree_b = tempdir().unwrap();
@@ -231,14 +198,14 @@ fn backup_all_and_scan_all_cover_every_recorded_prefix() {
         std::fs::write(tree_b.path().join(n), b"beta").unwrap();
     }
     out(bz(state.path())
-        .args(["--prefix", "alpha", "backup", "--dry-run"])
+        .args(["--profile", "alpha", "backup", "--dry-run"])
         .arg(tree_a.path()));
     out(bz(state.path())
-        .args(["--prefix", "beta", "backup", "--dry-run"])
+        .args(["--profile", "beta", "backup", "--dry-run"])
         .arg(tree_b.path()));
-    // A prefix that was only scanned has no recorded paths and is skipped.
+    // A profile that was only scanned has no recorded paths and is skipped.
     out(bz(state.path())
-        .args(["--prefix", "gamma", "scan"])
+        .args(["--profile", "gamma", "scan"])
         .arg(tree_a.path()));
 
     let s = out(bz(state.path()).args(["status", "--all"]));
@@ -261,24 +228,24 @@ fn backup_all_and_scan_all_cover_every_recorded_prefix() {
         "{s}"
     );
 
-    // --all takes no paths or excludes: those come from each prefix.
+    // --all takes no paths or excludes: those come from each profile.
     let mut c = bz(state.path());
     c.args(["backup", "--all"]).arg(tree_a.path());
     c.assert().failure();
 }
 
 #[test]
-fn backup_all_continues_past_a_failing_prefix() {
+fn backup_all_continues_past_a_failing_profile() {
     let state = tempdir().unwrap();
     let tree_a = tempdir().unwrap();
     let tree_b = tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path())
-        .args(["--prefix", "alpha", "backup", "--dry-run"])
+        .args(["--profile", "alpha", "backup", "--dry-run"])
         .arg(tree_a.path()));
     // beta records an exclude rule that is not a valid glob, so its run fails.
     out(bz(state.path())
-        .args(["--prefix", "beta", "backup", "--dry-run", "--exclude", "["])
+        .args(["--profile", "beta", "backup", "--dry-run", "--exclude", "["])
         .arg(tree_b.path()));
 
     let mut c = bz(state.path());
@@ -287,7 +254,7 @@ fn backup_all_continues_past_a_failing_prefix() {
     c.assert().failure();
     assert!(s.contains("[alpha] dry run: would upload 1 file(s)"), "{s}");
     assert!(s.contains("[beta] error:"), "{s}");
-    assert!(s.contains("failed for prefix(es): beta"), "{s}");
+    assert!(s.contains("failed for profile(es): beta"), "{s}");
 }
 
 #[test]
@@ -365,11 +332,11 @@ fn watch_all_with_nothing_recorded_is_a_clear_error() {
     c.args(["watch", "--all", "--dry-run"]);
     let s = out(&mut c);
     c.assert().failure();
-    assert!(s.contains("no prefix has recorded paths"), "{s}");
+    assert!(s.contains("no profile has recorded paths"), "{s}");
 }
 
 #[test]
-fn watch_all_runs_one_loop_per_prefix() {
+fn watch_all_runs_one_loop_per_profile() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command as Std, Stdio};
     use std::sync::mpsc;
@@ -382,7 +349,7 @@ fn watch_all_runs_one_loop_per_prefix() {
     std::fs::write(tree_b.path().join("b.txt"), b"beta").unwrap();
     for (p, t) in [("alpha", &tree_a), ("beta", &tree_b)] {
         out(bz(state.path())
-            .args(["--prefix", p, "backup", "--dry-run"])
+            .args(["--profile", p, "backup", "--dry-run"])
             .arg(t.path()));
     }
 
@@ -494,8 +461,8 @@ fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
         .unwrap()
         .join("alpha.txt");
     std::fs::write(&path, b"alpha").unwrap();
-    let default = state.path().join("prefixes/default");
-    // Older production identities may predate prefix metadata and the cluster_hosts field.
+    let default = state.path().join("profiles/default");
+    // Older production identities may predate profile metadata and the cluster_hosts field.
     std::fs::create_dir_all(&default).unwrap();
     let identity = serde_json::json!({
         "account_id": "test",
@@ -562,8 +529,8 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
     let file = tree.path().join("alpha.txt");
     std::fs::write(&file, b"alpha").unwrap();
 
-    // 1. Unregistered prefix with no completed backup: `status --check -q` exits 1, stdout empty,
-    //    holding conditions printed to stderr. (The prefix must exist: `status` never creates one.)
+    // 1. Unregistered profile with no completed backup: `status --check -q` exits 1, stdout empty,
+    //    holding conditions printed to stderr. (The profile must exist: `status` never creates one.)
     let empty = tempdir().unwrap();
     out(bz(state.path()).arg("scan").arg(empty.path()));
     let o = bz(state.path())
@@ -580,16 +547,16 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
         "{stderr}"
     );
 
-    // 2. Invalid prefix name with `--check`: exits 2 (error / could not tell).
+    // 2. Invalid profile name with `--check`: exits 2 (error / could not tell).
     let o = bz(state.path())
-        .args(["--prefix", "bad/name", "status", "--check"])
+        .args(["--profile", "bad/name", "status", "--check"])
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
 
-    // 3. Registered prefix with recovery key, recent upload, and no rejected/unreadable files:
+    // 3. Registered profile with recovery key, recent upload, and no rejected/unreadable files:
     //    `status --check` exits 0.
-    let default = state.path().join("prefixes/default");
+    let default = state.path().join("profiles/default");
     std::fs::create_dir_all(default.join("keys")).unwrap();
     let identity = serde_json::json!({
         "account_id": "acct",
@@ -665,10 +632,10 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
 }
 
 #[test]
-fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
+fn status_all_check_holds_unregistered_profiles_and_exits_1() {
     let state = tempdir().unwrap();
 
-    // No prefixes at all: `status --all --check` holds `unregistered` and exits 1.
+    // No profiles at all: `status --all --check` holds `unregistered` and exits 1.
     let o = bz(state.path())
         .args(["status", "--all", "--check"])
         .output()
@@ -677,8 +644,8 @@ fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("UNREGISTERED:"), "{stderr}");
 
-    // A prefix that exists but is not registered still holds, with a per-prefix tag.
-    out(bz(state.path()).args(["scan"]).arg(state.path())); // creates prefixes/default
+    // A profile that exists but is not registered still holds, with a per-profile tag.
+    out(bz(state.path()).args(["scan"]).arg(state.path())); // creates profiles/default
     let o = bz(state.path())
         .args(["status", "--all", "--check"])
         .output()
@@ -706,7 +673,7 @@ fn status_check_ignores_single_acknowledged_chunk_of_incomplete_file() {
 
     // A pending (never-completed) file with one acknowledged chunk: the chunk must NOT
     // count as a completed backup.
-    let default = state.path().join("prefixes/default");
+    let default = state.path().join("profiles/default");
     std::fs::create_dir_all(default.join("keys")).unwrap();
     let index = bzengine::index::Index::open(&default.join("index.sqlite")).unwrap();
     let path_str = file.to_str().unwrap();
@@ -751,18 +718,18 @@ fn verify_uses_recorded_sources_without_changing_the_index() {
     let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("queued.txt"), b"queued").unwrap();
     bz(state.path())
-        .args(["--backup", "audit", "backup", "--dry-run"])
+        .args(["--profile", "audit", "backup", "--dry-run"])
         .arg(tree.path())
         .assert()
         .success();
 
-    let index = state.path().join("prefixes/audit/index.sqlite");
+    let index = state.path().join("profiles/audit/index.sqlite");
     let before = std::fs::read(&index).unwrap();
     std::fs::write(tree.path().join("new.txt"), b"new").unwrap();
     let mut verify = bz(state.path());
     verify
-        .args(["verify", "--backup", "audit", "--check-sha1"])
-        .env("BZCLIENT_PREFIX", "unused");
+        .args(["verify", "--profile", "audit", "--check-sha1"])
+        .env("BZCLIENT_PROFILE", "unused");
     verify.assert().code(1);
     let output = out(&mut verify);
     assert!(
@@ -770,8 +737,113 @@ fn verify_uses_recorded_sources_without_changing_the_index() {
         "{output}"
     );
     assert_eq!(std::fs::read(index).unwrap(), before);
-    let status = out(bz(state.path()).args(["--prefix", "audit", "status"]));
+    let status = out(bz(state.path()).args(["--profile", "audit", "status"]));
     assert!(status.contains("drive: "), "{status}");
+}
+
+/// A data directory holding the backups `names`, each with one scanned file.
+fn with_backups(names: &[&str]) -> (tempfile::TempDir, tempfile::TempDir) {
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
+    std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
+    for n in names {
+        out(bz(state.path())
+            .args(["--profile", n, "scan"])
+            .arg(tree.path()));
+    }
+    (state, tree)
+}
+
+#[test]
+fn remove_needs_the_backup_typed_not_just_in_the_environment() {
+    let (state, _tree) = with_backups(&["photos"]);
+    let photos = state.path().join("profiles/photos");
+    let s = out(bz(state.path())
+        .arg("remove")
+        .env("BZCLIENT_PROFILE", "photos"));
+    assert!(s.contains("name the backup to remove"), "{s}");
+    assert!(photos.exists());
+    bz(state.path())
+        .args(["remove", "--profile", "photos"])
+        .assert()
+        .success();
+    assert!(!photos.exists());
+}
+
+#[test]
+fn an_unnamed_command_uses_the_only_backup() {
+    let (state, tree) = with_backups(&["photos"]);
+    let s = out(bz(state.path()).arg("status"));
+    assert!(s.contains("profile: photos"), "{s}");
+    bz(state.path())
+        .arg("scan")
+        .arg(tree.path())
+        .assert()
+        .success();
+    assert!(!state.path().join("profiles/default").exists());
+}
+
+#[test]
+fn unnamed_status_covers_every_backup() {
+    // None of them is called `default`.
+    let (state, _tree) = with_backups(&["photos", "work"]);
+    let s = out(bz(state.path()).arg("status"));
+    assert!(s.contains("photos") && s.contains("work"), "{s}");
+    let mut check = bz(state.path());
+    check.args(["status", "--check"]);
+    check.assert().code(1);
+    let s = out(&mut check);
+    assert!(s.contains("photos") && s.contains("work"), "{s}");
+}
+
+#[test]
+fn unnamed_commands_name_the_choices_when_there_are_several() {
+    let (state, tree) = with_backups(&["photos", "work"]);
+    let path = tree.path().to_str().unwrap();
+    for args in [
+        vec!["scan", path],
+        vec!["backup", "--dry-run"],
+        vec!["watch"],
+        vec!["push", path],
+        vec!["verify"],
+        vec!["takeover"],
+        vec!["recovery", "setup"],
+        vec!["sources", "set", path],
+        vec!["ls"],
+    ] {
+        let s = out(bz(state.path()).args(&args));
+        assert!(
+            s.contains("several backups here (photos, work)"),
+            "{args:?}: {s}"
+        );
+    }
+    assert!(!state.path().join("profiles/default").exists());
+}
+
+#[test]
+fn recover_waits_for_the_backups_lock() {
+    let state = tempdir().unwrap();
+    let store = bzengine::profile::Store::open(state.path()).unwrap();
+    let held = store.profile("default").unwrap().lock().unwrap();
+    // Refused before any network use once it gets the lock.
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bzclient"))
+        .arg("--data")
+        .arg(state.path())
+        .args([
+            "recover",
+            "--server",
+            "production",
+            "--email",
+            "a@example.com",
+        ])
+        .env_remove("BZCLIENT_PROFILE")
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(child.try_wait().unwrap().is_none(), "it didn't wait");
+    drop(held);
+    assert!(!child.wait().unwrap().success());
 }
 
 #[test]
@@ -779,7 +851,7 @@ fn recover_keeps_its_remote_backup_argument() {
     let state = tempdir().unwrap();
     let help = out(bz(state.path()).args(["recover", "--help"]));
     assert!(
-        help.contains("--prefix") && help.contains("--backup"),
+        help.contains("--profile") && help.contains("--backup"),
         "{help}"
     );
 }
@@ -818,11 +890,11 @@ fn status_hook_fires_once_for_each_transition() {
     std::fs::remove_dir(&source).unwrap();
     // Gone for longer than the grace period (the daemon would have recorded when it vanished).
     let meta: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+        &std::fs::read(state.path().join("profiles/default/profile.json")).unwrap(),
     )
     .unwrap();
     let recorded = meta["sources"][0].as_str().unwrap().to_string();
-    bzengine::index::Index::open(&state.path().join("prefixes/default/index.sqlite"))
+    bzengine::index::Index::open(&state.path().join("profiles/default/index.sqlite"))
         .unwrap()
         .note_absent_roots(
             &[recorded],
@@ -877,7 +949,7 @@ fn status_json_on_a_populated_data_dir() {
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree.path().join("b.txt"), b"beta").unwrap();
     out(bz(state.path())
-        .args(["--backup", "photos", "backup", "--dry-run"])
+        .args(["--profile", "photos", "backup", "--dry-run"])
         .arg(tree.path()));
 
     let j = status_json(state.path());
@@ -1126,7 +1198,7 @@ async fn signin_server() -> MockServer {
 /// Run `signin --json` with `stdin` piped in; return (events, exit success).
 fn signin_json(data: &std::path::Path, uri: &str, stdin: &str) -> (Vec<Value>, bool) {
     let o = bz(data)
-        .args(["--backup", "app", "signin", "--json", "--server", uri])
+        .args(["--profile", "app", "signin", "--json", "--server", uri])
         .args(["--email", "a@example.test", "--host", "box"])
         .write_stdin(stdin.to_string())
         .output()
@@ -1185,7 +1257,7 @@ async fn signin_json_retries_a_wrong_password_then_registers() {
     assert!(reg["recovery_error"].is_string());
     assert!(reg.get("recovery_key").is_none());
 
-    let s = out(bz(state.path()).args(["--backup", "app", "status"]));
+    let s = out(bz(state.path()).args(["--profile", "app", "status"]));
     assert!(s.contains("acct9"), "{s}");
 }
 
@@ -1218,7 +1290,7 @@ async fn signin_json_gives_up_after_three_wrong_passwords() {
     );
     assert!(!state
         .path()
-        .join("prefixes/app/live-identity.json")
+        .join("profiles/app/live-identity.json")
         .exists());
 }
 
@@ -1263,7 +1335,7 @@ fn sources_given_through_a_symlink_are_recorded_and_indexed_canonically() {
     let s = out(bz(state.path()).args(["backup", "--dry-run"]).arg(&link));
     assert!(s.contains("scan: 1 files"), "{s}");
     let meta: Value = serde_json::from_slice(
-        &std::fs::read(state.path().join("prefixes/default/prefix.json")).unwrap(),
+        &std::fs::read(state.path().join("profiles/default/profile.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -1336,7 +1408,7 @@ async fn signin_over_a_registered_profile_is_refused_unless_forced() {
     let u2 = uri.clone();
     let text = tokio::task::spawn_blocking(move || {
         let mut c = bz(&d2);
-        c.args(["--backup", "app", "signin", "--server", &u2])
+        c.args(["--profile", "app", "signin", "--server", &u2])
             .args(["--email", "a@example.test", "--host", "box"])
             .write_stdin("right\n123456\n");
         let s = out(&mut c);
@@ -1352,7 +1424,13 @@ async fn signin_over_a_registered_profile_is_refused_unless_forced() {
     let o = tokio::task::spawn_blocking(move || {
         bz(&d2)
             .args([
-                "--backup", "app", "signin", "--json", "--force", "--server", &u2,
+                "--profile",
+                "app",
+                "signin",
+                "--json",
+                "--force",
+                "--server",
+                &u2,
             ])
             .args(["--email", "a@example.test", "--host", "box"])
             .write_stdin("right\n123456\n")
@@ -1373,16 +1451,16 @@ async fn signin_over_a_registered_profile_is_refused_unless_forced() {
 fn read_only_commands_on_a_missing_backup_name_it_and_create_nothing() {
     let state = tempdir().unwrap();
     for args in [
-        vec!["--backup", "nope", "ls", "--json"],
+        vec!["--profile", "nope", "ls", "--json"],
         vec![
-            "--backup",
+            "--profile",
             "nope",
             "restore",
             "/x/y",
             "--to",
             "/tmp/never-here-xyz",
         ],
-        vec!["--backup", "nope", "status"],
+        vec!["--profile", "nope", "status"],
     ] {
         let mut c = bz(state.path());
         c.args(&args);
@@ -1393,11 +1471,11 @@ fn read_only_commands_on_a_missing_backup_name_it_and_create_nothing() {
         );
     }
     assert!(
-        !state.path().join("prefixes").join("nope").exists(),
+        !state.path().join("profiles").join("nope").exists(),
         "{:?}",
         files_under(state.path())
     );
-    assert!(!state.path().join("prefixes").join("default").exists());
+    assert!(!state.path().join("profiles").join("default").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1409,7 +1487,7 @@ async fn another_machine_is_flagged_moved_refuses_uploads_and_takeover_clears_it
     let o = tokio::task::spawn_blocking(move || {
         bz(&d2)
             .env("BZCLIENT_MACHINE_ID", "machine-A")
-            .args(["--backup", "app", "signin", "--json", "--server", &uri])
+            .args(["--profile", "app", "signin", "--json", "--server", &uri])
             .args(["--email", "a@example.test", "--host", "box"])
             .write_stdin("right\n123456\n")
             .output()
@@ -1447,14 +1525,14 @@ async fn another_machine_is_flagged_moved_refuses_uploads_and_takeover_clears_it
 
     let mut c = bz(&dir);
     c.env("BZCLIENT_MACHINE_ID", "machine-B")
-        .args(["--backup", "app", "push"])
+        .args(["--profile", "app", "push"])
         .arg(src.join("a.txt"));
     let s = out(&mut c);
     assert!(s.contains("another Mac"), "{s}");
 
     let mut c = bz(&dir);
     c.env("BZCLIENT_MACHINE_ID", "machine-B")
-        .args(["--backup", "app", "takeover"]);
+        .args(["--profile", "app", "takeover"]);
     let s = out(&mut c);
     c.assert().success();
     assert!(s.contains("took over"), "{s}");
@@ -1488,7 +1566,7 @@ fn the_daemon_rotates_its_log_and_persists_its_limits() {
 }
 
 fn recorded(state: &std::path::Path) -> Value {
-    let p = state.join("prefixes").join("default").join("prefix.json");
+    let p = state.join("profiles").join("default").join("profile.json");
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
 }
 
@@ -1528,7 +1606,7 @@ fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() 
                 .any(|p| std::path::Path::new(p).ends_with("unplugged"))
     );
     assert!(
-        !state.path().join("prefixes/default/index.sqlite").exists()
+        !state.path().join("profiles/default/index.sqlite").exists()
             || status_json(state.path())["backups"][0]["uploaded"] == 0,
         "sources set uploads nothing"
     );

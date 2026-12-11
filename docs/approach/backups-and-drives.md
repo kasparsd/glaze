@@ -87,10 +87,10 @@ verified.
 
 ## 2. glaze today
 
-- A **prefix** is exactly a Backblaze host. `--data/prefixes/<name>/` holds its own hguid
-  (`live-identity.json`), RSA key (`keys/pek_private.der`), SQLite index, and `prefix.json`
+- A **profile** is exactly a Backblaze host. `--data/profiles/<name>/` holds its own hguid
+  (`live-identity.json`), RSA key (`keys/pek_private.der`), SQLite index, and `profile.json`
   (recorded `sources`, `excludes` and `server`). See `apps/bzclient/README.md`.
-- A prefix's sources are a flat list of paths. There is **no drive concept**: the index keys
+- A profile's sources are a flat list of paths. There is **no drive concept**: the index keys
   files by absolute path.
 - We send **no catalog** (review item 2), so the server knows no paths or drives. All restore
   metadata lives in the local index, which is also why losing the machine loses the backup today.
@@ -102,13 +102,13 @@ verified.
 | Backblaze | glaze concept | glaze CLI / storage |
 |---|---|---|
 | account | account (owner mode: exactly one) | server-side; `signin --email` |
-| computer / host (`hguid`, license, retention) | **backup** (today: prefix) | `--prefix <name>` → `prefixes/<name>/` |
-| host display name (`nqhost`) | backup name + machine | `prefix.json` `name`; `nqhost` at registration |
+| computer / host (`hguid`, license, retention) | **backup** (CLI: profile) | `--profile <name>` → `profiles/<name>/` |
+| host display name (`nqhost`) | backup name + machine | `profile.json` `name`; `nqhost` at registration |
 | drive (volume, `.bzvol`, `hexTopLevelDriveName`) | **drive** (new, derived) | index `drives` table (proposed, §5) |
-| selected folders + exclusions | backup sources + excludes | `prefix.json` `sources` / `excludes` |
-| destination (implicit: Backblaze) | backup destination | `prefix.json` `server` (`--server`) |
+| selected folders + exclusions | backup sources + excludes | `profile.json` `sources` / `excludes` |
+| destination (implicit: Backblaze) | backup destination | `profile.json` `server` (`--server`) |
 | catalog (`.bzcf`, encrypted) | catalog (review item 2) | not yet sent |
-| inherit backup state (new machine) | move or adopt a backup | copy `prefixes/<name>/` (future: `adopt`) |
+| inherit backup state (new machine) | move or adopt a backup | copy `profiles/<name>/` (future: `adopt`) |
 | restore (one drive, zip, server decrypts) | restore (client decrypts) | `bzclient restore <path>`; per drive (proposed) |
 
 ---
@@ -134,16 +134,16 @@ Backblaze this costs one license per machine, as the official client does.
 **Portable drives** are the interesting edge. As a drive, an external SSD belongs to the host
 that backed it up; plugged into another machine it becomes a new drive of *that* host, which
 uploads it again. As its own backup, it can continue from any machine, if the backup's state
-travels with it. Option for later: keep that backup's `prefixes/<name>/` on the drive itself,
+travels with it. Option for later: keep that backup's `profiles/<name>/` on the drive itself,
 encrypted at rest with a passphrase.
 
 ---
 
 ## 5. Proposed design
 
-1. **Rename prefix → backup** in user-facing text and flags: `--backup <name>`, with `--prefix`
-   kept as a hidden alias. On disk `prefixes/` becomes `backups/`, migrated once like the flat
-   layout was.
+1. **Naming (done).** The CLI and engine call the setup for one backup a **profile**
+   (`--profile <name>`, `profiles/<name>/`), so that "backup" can mean what is stored at the
+   destination. The apps still show the list as Backups.
 2. **Drives in the index.** Add a `drives` table, `{drive_id, label, fs_uuid, last_mount,
    last_seen}`, and key files by `(drive_id, path relative to the drive root)` instead of the
    absolute path. Identity comes from the volume, not the mount point:

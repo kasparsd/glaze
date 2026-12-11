@@ -43,7 +43,7 @@ final class SigninParsingTests: XCTestCase {
 
     func testSessionArguments() {
         XCTAssertEqual(SigninSession.arguments(backup: "Mac", server: "production", email: "a@b.co"),
-                       ["--backup", "Mac", "signin", "--server", "production", "--email", "a@b.co", "--json"])
+                       ["--profile", "Mac", "signin", "--server", "production", "--email", "a@b.co", "--json"])
         XCTAssertEqual(SigninSession.arguments(backup: nil, server: "https://x", email: "a@b.co").first, "signin")
     }
 }
@@ -243,11 +243,11 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertEqual(c.serverDisplayName, "backup.example.com")
 
         let lines = try logLines()
-        XCTAssertEqual(lines.first, "--backup Test-Mac signin --server https://backup.example.com --email me@example.com --json")
+        XCTAssertEqual(lines.first, "--profile Test-Mac signin --server https://backup.example.com --email me@example.com --json")
         XCTAssertTrue(lines.contains("stdin:wrong"))
         XCTAssertTrue(lines.contains("stdin:secret"))
         XCTAssertTrue(lines.contains("stdin:123456"))
-        XCTAssertTrue(lines.contains("--backup Test-Mac sources set /tmp/h /tmp/My Docs"), "\(lines)")
+        XCTAssertTrue(lines.contains("--profile Test-Mac sources set /tmp/h /tmp/My Docs"), "\(lines)")
         XCTAssertTrue(lines.contains("service install"))
         let dry = try XCTUnwrap(lines.firstIndex { $0.contains("sources set") })
         let svc = try XCTUnwrap(lines.firstIndex(of: "service install"))
@@ -271,7 +271,7 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertTrue(c.isBackblaze)
         XCTAssertTrue(Strings.setupDoneDetail(backblaze: c.isBackblaze).contains("runs alongside the Backblaze app"))
         let lines = try logLines()
-        XCTAssertEqual(lines.first, "--backup Test-Mac signin --server production --email me@example.com --json")
+        XCTAssertEqual(lines.first, "--profile Test-Mac signin --server production --email me@example.com --json")
         XCTAssertTrue(lines.contains("service install"))
     }
 
@@ -432,7 +432,7 @@ final class SetupSafetyTests: XCTestCase {
         c.continueFromFolders()
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
-        XCTAssertEqual(try lines(), ["--backup Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
+        XCTAssertEqual(try lines(), ["--profile Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
     }
 
     func testEditFoldersUsesTheExistingCommandAndLeavesTheRunningDaemonAlone() async throws {
@@ -446,7 +446,7 @@ final class SetupSafetyTests: XCTestCase {
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
         // The daemon notices recorded-source changes itself: no `service install`.
-        XCTAssertEqual(try lines(), ["--backup Mac sources set /b /c"])
+        XCTAssertEqual(try lines(), ["--profile Mac sources set /b /c"])
     }
 
     static let newKeyJSON = #"echo '{"v":1,"recovery_key":"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567","retired_keys":1,"catalog_published":true,"warning":null,"future":1}'"#
@@ -462,7 +462,7 @@ final class SetupSafetyTests: XCTestCase {
         c.createNewRecoveryKey()
         XCTAssertTrue(c.isBusy)
         await c.keyTask?.value
-        XCTAssertEqual(try lines(), ["--backup Mac recovery setup --json"])
+        XCTAssertEqual(try lines(), ["--profile Mac recovery setup --json"])
         XCTAssertEqual(c.step, .recoveryKey)
         XCTAssertEqual(c.recoveryKey, "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567")
         XCTAssertNil(c.recoveryWarning)

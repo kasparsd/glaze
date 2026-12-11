@@ -98,8 +98,8 @@ final class RunnerTests: XCTestCase {
         await store.restore(path: "/a b", to: "/c", backup: "Mum-s-MacBook")
         let calls = try String(contentsOf: log).split(separator: "\n").map(String.init)
         XCTAssertTrue(calls.contains("backup --all"))
-        // B1: the backup is named; without --backup bzclient would use the `default` profile.
-        XCTAssertTrue(calls.contains("--backup Mum-s-MacBook restore /a b --to /c"), "\(calls)")
+        // B1: the backup is named; without --profile bzclient would use the `default` profile.
+        XCTAssertTrue(calls.contains("--profile Mum-s-MacBook restore /a b --to /c"), "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("restore ") })
     }
 
@@ -160,7 +160,7 @@ final class RunnerTests: XCTestCase {
     }
 
     func testSubcommandIgnoresBackupNameAndOptions() {
-        XCTAssertEqual(BZClientRunner.subcommand(["--backup", "Mac", "restore", "/p"]), "restore")
+        XCTAssertEqual(BZClientRunner.subcommand(["--profile", "Mac", "restore", "/p"]), "restore")
         XCTAssertEqual(BZClientRunner.subcommand(["status", "--all"]), "status")
     }
 }

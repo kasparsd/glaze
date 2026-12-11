@@ -1357,7 +1357,7 @@ impl Index {
         )
     }
 
-    /// Count legacy accepted files as pending in a native Backblaze prefix.
+    /// Count legacy accepted files as pending in a native Backblaze profile.
     pub fn counts_backblaze(&self) -> Result<Counts> {
         self.counts_with_query(
             "WITH effective_states AS (

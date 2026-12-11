@@ -1,12 +1,12 @@
 #!/bin/bash
 # Build build/Glaze.app: the SwiftUI menu bar app plus the bundled Rust bzclient, both universal
 # (arm64 + x86_64, macOS 13+).
-# Set BZCLIENT_PROFILE=debug to bundle a debug bzclient (faster, for assembly checks).
+# Set BZCLIENT_BUILD_PROFILE=debug to bundle a debug bzclient (faster, for assembly checks).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-PROFILE="${BZCLIENT_PROFILE:-release}"
+PROFILE="${BZCLIENT_BUILD_PROFILE:-release}"
 APP="$HERE/build/Glaze.app"
 
 # One deployment target for everything: the app and bzclient both run on macOS 13 and later.

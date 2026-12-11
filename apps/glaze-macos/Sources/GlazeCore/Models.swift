@@ -178,14 +178,48 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
     /// Recorded folders that aren't there right now (an unplugged drive).
     public var absentSources: [AbsentSource]
     public var health: [HealthProblem]
+    /// What the user calls this backup; nil when they never named it.
+    public var label: String?
+    /// The email address signed in with; nil from older engines.
+    public var account: String?
 
     public var id: String { name }
+    /// The name to show. `name` is the id `bzclient --profile` takes.
+    public var displayName: String {
+        if let l = label, !l.isEmpty { return l }
+        return name
+    }
+    /// Where it goes: the server's host, or "Backblaze".
+    public var destinationName: String {
+        if isBackblaze { return "Backblaze" }
+        guard let server, !server.isEmpty else { return "Glaze server" }
+        return URL(string: server)?.host ?? server
+    }
+
+    /// When it last finished, without the verb (the row label says whether that is a backup or an upload).
+    public func lastActivityText(now: Date) -> String {
+        guard lastProtectedAt != nil else { return "Not finished yet" }
+        let text = lastBackupText(now: now).replacingOccurrences(of: "Backed up ", with: "")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// Whether `path` is also covered by one of `others`: "Also in Home NAS" when one holds all of
+    /// it, "Partly in Home NAS" when one holds something inside it.
+    public static func overlap(of path: String, in others: [BackupStatus]) -> String? {
+        let whole = others.filter { o in o.sources.contains { CanonicalPath.contains(root: $0, path: path) } }
+        if !whole.isEmpty { return "Also in " + whole.map(\.displayName).joined(separator: ", ") }
+        let part = others.filter { o in o.sources.contains { CanonicalPath.contains(root: path, path: $0) } }
+        if !part.isEmpty { return "Partly in " + part.map(\.displayName).joined(separator: ", ") }
+        return nil
+    }
 
     public init(name: String, registered: Bool? = true, server: String? = nil,
                 destination: String? = "glaze", recovery: String? = "ready",
                 sources: [String] = [], files: Int = 0, uploaded: Int = 0, pending: Int = 0,
                 rejected: Int = 0, lastBackupAt: Double? = nil, lastCompletePassAt: Double? = nil,
-                absentSources: [AbsentSource] = [], health: [HealthProblem] = []) {
+                absentSources: [AbsentSource] = [], health: [HealthProblem] = [],
+                label: String? = nil, account: String? = nil) {
+        self.label = label; self.account = account
         self.name = name; self.registered = registered; self.server = server
         self.destination = destination; self.recovery = recovery; self.sources = sources
         self.files = files; self.uploaded = uploaded; self.pending = pending
@@ -209,6 +243,8 @@ public struct BackupStatus: Codable, Equatable, Identifiable {
         lastCompletePassAt = try c.decodeIfPresent(Double.self, forKey: .lastCompletePassAt)
         absentSources = try c.decodeIfPresent([AbsentSource].self, forKey: .absentSources) ?? []
         health = try c.decodeIfPresent([HealthProblem].self, forKey: .health) ?? []
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        account = try c.decodeIfPresent(String.self, forKey: .account)
     }
 
     public var isRegistered: Bool { registered != false && !health.contains { $0.kind == .notSetUp } }

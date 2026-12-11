@@ -10,6 +10,8 @@ public struct MenuActions {
     public var openPrivacySettings: () -> Void
     /// Opens the setup window. Menu items that want something specific set `store.setupRequest` first.
     public var openSetup: () -> Void
+    /// Opens Settings. Set `store.selectedBackup` first to show a particular backup.
+    public var openSettings: () -> Void = {}
     public var startService: () -> Void
     public var takeOver: (String) -> Void
     public var quit: () -> Void
@@ -56,7 +58,8 @@ public struct MenuActions {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Take over this backup?"
-        a.informativeText = "“\(backup)” belongs to another Mac. Taking it over makes this Mac the one that backs up to it."
+        let title = store.registeredBackups.first { $0.name == backup }?.displayName ?? backup
+        a.informativeText = "“\(title)” belongs to another Mac. Taking it over makes this Mac the one that backs up to it."
         a.addButton(withTitle: "Take Over")
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
@@ -68,19 +71,21 @@ public struct MenuActions {
 
 /// "Which backup?" for the rare Mac with more than one.
 public enum BackupChooser {
+    /// The chosen backup's id.
     @MainActor
-    public static func choose(names: [String], title: String, message: String) -> String? {
-        if names.count == 1 { return names[0] }
+    public static func choose(backups: [BackupStatus], title: String, message: String) -> String? {
+        if backups.count == 1 { return backups[0].name }
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = title
         a.informativeText = message
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26), pullsDown: false)
-        popup.addItems(withTitles: names)
+        popup.addItems(withTitles: backups.map(\.displayName))
         a.accessoryView = popup
         a.addButton(withTitle: "Choose")
         a.addButton(withTitle: "Cancel")
-        return a.runModal() == .alertFirstButtonReturn ? popup.titleOfSelectedItem : nil
+        guard a.runModal() == .alertFirstButtonReturn, backups.indices.contains(popup.indexOfSelectedItem) else { return nil }
+        return backups[popup.indexOfSelectedItem].name
     }
 }
 

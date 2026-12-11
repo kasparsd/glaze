@@ -110,7 +110,7 @@ The code is `bzengine::resume` and `UploadJob::plan_format`.
 
 ## Backups and drives
 
-A **backup** (CLI: `--prefix`) is an isolated unit: its own hguid, key, index and destination,
+A **backup** (CLI: `--profile`) is an isolated unit: its own hguid, key, index and destination,
 the equivalent of a Backblaze computer. A **drive** is a volume inside one backup. Default: one
 backup per machine with all its drives; a second backup only for a different trust boundary,
 destination or lifecycle. Evidence, mapping and the proposed index and catalog changes are in

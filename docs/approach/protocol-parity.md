@@ -367,7 +367,7 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      the cluster, and stores `auth_token = ""`. The first `backup` calls `sync_host_info` and that is
      the first request Backblaze sees from Glaze. The cached `bz_auth_token` in
      `bzdc_synchostinfo.xml` is short-lived and is deliberately not imported.
-   - **Command.** `bzclient --backup <name> inherit [--from <bzdata>] [--install-dir <dir with
+   - **Command.** `bzclient --profile <name> inherit [--from <bzdata>] [--install-dir <dir with
      userPub.pem>] [--public-key <file>] [--server production|<url>] [--lenient]
      [--skip-running-check] [--json]`. Defaults come from the official install locations. It
      reads the official folders and never writes to them.

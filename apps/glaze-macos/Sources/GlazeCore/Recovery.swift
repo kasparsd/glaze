@@ -72,8 +72,10 @@ public enum SetupRequest: Equatable {
     case finishSetup(backup: String)
     /// Change the folders of an existing backup.
     case editFolders(backup: String)
-    /// `bzclient --backup N recovery setup`, after a warning.
+    /// `bzclient --profile N recovery setup`, after a warning.
     case newRecoveryKey(backup: String)
     /// Show the key that was never confirmed.
     case showRecoveryKey
+    /// Another backup beside the existing ones, optionally starting with one's folders.
+    case addBackup(copyingFoldersFrom: String?)
 }

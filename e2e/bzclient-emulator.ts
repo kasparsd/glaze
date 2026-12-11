@@ -2,7 +2,7 @@
 // both ways. Nothing here talks to Backblaze. This is the definition of "works":
 //
 //   signin (password + real RFC 6238 TOTP challenge loop) → backup → restore (byte-compare) → change → backup
-//   → restore new version → second prefix on the same account → isolation + refusal checks
+//   → restore new version → second profile on the same account → isolation + refusal checks
 //   → server restart (durability) → restore again → recover onto a fresh machine with the recovery
 //   key (wrong key refused) → restore there → keep backing up from it → rotate a recovery key.
 //   The production encoder also sends native envelopes to this loopback server for offline verification.
@@ -136,9 +136,9 @@ interface TestIdentity {
   endpoints: { b2_session_url: string; ca_base_url: string; b2_api_url: string; cluster_hosts: boolean };
 }
 const identity = (prefix: string) =>
-  JSON.parse(fs.readFileSync(path.join(state, 'prefixes', prefix, 'live-identity.json'), 'utf8')) as TestIdentity;
+  JSON.parse(fs.readFileSync(path.join(state, 'profiles', prefix, 'live-identity.json'), 'utf8')) as TestIdentity;
 
-/** Mint a write token for a prefix's host directly (as the client does): multipart sync_host_info. */
+/** Mint a write token for a profile's host directly (as the client does): multipart sync_host_info. */
 async function writeToken(id: TestIdentity): Promise<string> {
   const form = new FormData();
   form.set('hguid', id.hguid);
@@ -179,7 +179,7 @@ async function checkNativeUpload(): Promise<void> {
   if (!registered.ok) return;
 
   const nativeData = path.join(tmp, 'native-client');
-  const prefix = path.join(nativeData, 'prefixes', 'default');
+  const prefix = path.join(nativeData, 'profiles', 'default');
   fs.mkdirSync(path.join(prefix, 'keys'), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(prefix, 'keys', 'pek_private.der'), privateKey.export({ format: 'der', type: 'pkcs1' }), { mode: 0o600 });
   // Select the production encoder while keeping every endpoint on loopback.
@@ -363,31 +363,31 @@ async function checkInherit(): Promise<void> {
 
   const inhData = path.join(tmp, 'inherit-client');
   const common = ['--from', bzdata, '--install-dir', install, '--server', URL_];
-  let r = bz(['--prefix', 'inh', 'inherit', '--dry-run', '--from', bzdata], {}, inhData);
-  check(r.ok && !fs.existsSync(path.join(inhData, 'prefixes')), 'inherit --dry-run reads and creates nothing', r.out);
-  r = bz(['--prefix', 'inh', 'inherit', ...common, '--json'], {}, inhData);
+  let r = bz(['--profile', 'inh', 'inherit', '--dry-run', '--from', bzdata], {}, inhData);
+  check(r.ok && !fs.existsSync(path.join(inhData, 'profiles')), 'inherit --dry-run reads and creates nothing', r.out);
+  r = bz(['--profile', 'inh', 'inherit', ...common, '--json'], {}, inhData);
   let rep: { hguid?: string; ids?: { next_file_id?: number }; files?: Record<string, number> } = {};
   try { rep = JSON.parse(r.out); } catch { /* reported below */ }
   check(r.ok && rep.hguid === hguid && rep.ids?.next_file_id === 16, 'inherit takes the official hguid and continues the counter after id 15', r.out);
   check(rep.files?.unchanged_on_disk === 1 && rep.files?.changed_on_disk === 2, 'inherit tells unchanged from changed files on disk', r.out);
-  const inhPrefix = path.join(inhData, 'prefixes', 'inh');
-  const logDir = path.join(inhPrefix, 'bzdata', 'bzbackup', 'bzdatacenter');
+  const inhProfile = path.join(inhData, 'profiles', 'inh');
+  const logDir = path.join(inhProfile, 'bzdata', 'bzbackup', 'bzdatacenter');
   check(fs.readFileSync(path.join(logDir, 'bz_done_20260101_0.dat'), 'utf8') === log, 'the official log is copied byte for byte');
-  const inhId = JSON.parse(fs.readFileSync(path.join(inhPrefix, 'live-identity.json'), 'utf8')) as TestIdentity & { host_public_key_pem?: string; nqhost?: string; ibs_code?: string };
+  const inhId = JSON.parse(fs.readFileSync(path.join(inhProfile, 'live-identity.json'), 'utf8')) as TestIdentity & { host_public_key_pem?: string; nqhost?: string; ibs_code?: string };
   check(inhId.ibs_code === 'ibs_0123456789abcdef01234567', "the host's ibs_code is kept (the official client sends it in every sync_host_info)");
   check(inhId.hguid === hguid && inhId.host_public_key_pem === publicPem && inhId.endpoints.cluster_hosts && inhId.nqhost === 'e2e-official-host', 'the identity is the official one (hguid, host public key, host name)');
-  check(!fs.existsSync(path.join(inhPrefix, 'keys', 'pek_private.der')), 'no private key is invented or copied');
-  r = bz(['--prefix', 'inh', 'inherit', ...common], {}, inhData);
+  check(!fs.existsSync(path.join(inhProfile, 'keys', 'pek_private.der')), 'no private key is invented or copied');
+  r = bz(['--profile', 'inh', 'inherit', ...common], {}, inhData);
   check(!r.ok && r.out.includes('already registered'), 'inheriting into an existing backup is refused', r.out);
 
   // The next backup: only edit.txt (changed) and new.txt (new) go up.
   const added = put('new.txt', 'a new file\n', 1_700_000_300);
   check(chunkIds(hguid).length === 0, 'nothing is on the server for the host before the first Glaze backup');
-  r = bz(['--prefix', 'inh', 'backup', files], {}, inhData);
+  r = bz(['--profile', 'inh', 'backup', files], {}, inhData);
   check(r.ok && /2 new\/changed/.test(r.out) && /0 refused/.test(r.out), 'backup after inherit uploads only the new and the changed file', r.out);
   const ids = chunkIds(hguid).map((i) => parseInt(i, 16)).sort((a, b) => a - b);
   check(JSON.stringify(ids) === JSON.stringify([2, 16]), `the changed file reuses its official fileId and the new one continues the counter (got ${ids.join(',')})`);
-  r = bz(['--prefix', 'inh', 'backup', files], {}, inhData);
+  r = bz(['--profile', 'inh', 'backup', files], {}, inhData);
   check(r.ok && r.out.includes('nothing to do'), 'a second backup has nothing to do', r.out);
 
   // The official key authenticates the host, and what Glaze uploaded opens with the official private key.
@@ -425,7 +425,7 @@ async function checkInherit(): Promise<void> {
   const oldFguid = `4_h${hguid}_f${hex16(3)}_d20260101_m000000_c${cluster}_v0312050_t0050`;
   check(equals.length === 1 && equals[0][2] === 'dp-' && equals[0][4] === oldFguid && parseInt(equals[0][6], 16) === 3 && equals[0][13] === touched, "an mtime-only change logs `= dp-` with the old fguid and fileId", newer);
   // Every path is in the index once: a second spelling of a path would re-upload the whole backup under new ids.
-  const inhDb = new DatabaseSync(path.join(inhPrefix, 'index.sqlite'), { readOnly: true });
+  const inhDb = new DatabaseSync(path.join(inhProfile, 'index.sqlite'), { readOnly: true });
   const paths = (inhDb.prepare('SELECT path FROM files ORDER BY path').all() as Array<{ path: string }>).map((r) => r.path);
   const idRows = inhDb.prepare('SELECT path, file_id FROM file_ids WHERE part = 0 ORDER BY file_id').all() as Array<{ path: string; file_id: number }>;
   inhDb.close();
@@ -467,7 +467,7 @@ async function signinJson(global: string[], args: string[], answer: (type: strin
 async function checkSigninJson(): Promise<void> {
   const rawServer = URL_;
   let passwordAsks = 0;
-  const { code, events } = await signinJson(['--backup', 'app'], ['--server', rawServer, '--email', 'e2e@example.test', '--host', 'app-box'], async (type) => {
+  const { code, events } = await signinJson(['--profile', 'app'], ['--server', rawServer, '--email', 'e2e@example.test', '--host', 'app-box'], async (type) => {
     if (type === 'password') return ++passwordAsks === 1 ? 'wrong' : OWNER_PASSWORD;
     if (type === 'totp') return nextTotp();
     throw new Error(`unexpected challenge ${type}`);
@@ -599,26 +599,26 @@ async function checkDaemon(): Promise<void> {
 
 /** Named backups, version history, refusal of a second signin, and recovery that ignores a stale segment. */
 async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
-  // restore --backup names the backup explicitly.
-  let r = bz(['restore', '--backup', 'photos', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'named-cat.jpg')]);
-  check(r.ok && sameBytes(path.join(tmp, 'named-cat.jpg'), path.join(photos, 'cat.jpg')), 'restore --backup photos restores from the named backup', r.out);
-  r = bz(['restore', '--backup', 'nope', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'never.jpg')]);
-  check(!r.ok && r.out.includes('no such backup') && !fs.existsSync(path.join(state, 'prefixes', 'nope')), 'restore on a missing backup names it and creates nothing', r.out);
+  // restore --profile names the backup explicitly.
+  let r = bz(['restore', '--profile', 'photos', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'named-cat.jpg')]);
+  check(r.ok && sameBytes(path.join(tmp, 'named-cat.jpg'), path.join(photos, 'cat.jpg')), 'restore --profile photos restores from the named backup', r.out);
+  r = bz(['restore', '--profile', 'nope', path.join(photos, 'cat.jpg'), '--to', path.join(tmp, 'never.jpg')]);
+  check(!r.ok && r.out.includes('no such backup') && !fs.existsSync(path.join(state, 'profiles', 'nope')), 'restore on a missing backup names it and creates nothing', r.out);
 
   // Two versions, then delete: ls --json still lists it, restore brings either version back.
   const gone = path.join(photos, 'gone.txt');
   fs.writeFileSync(gone, 'first version\n');
-  r = bz(['--prefix', 'photos', 'backup', photos]);
+  r = bz(['--profile', 'photos', 'backup', photos]);
   check(r.ok, 'photos: first version of gone.txt uploads', r.out);
   await new Promise((resolve) => setTimeout(resolve, 1100));
   fs.writeFileSync(gone, 'second version, longer\n');
-  r = bz(['--prefix', 'photos', 'backup', photos]);
+  r = bz(['--profile', 'photos', 'backup', photos]);
   check(r.ok, 'photos: second version of gone.txt uploads', r.out);
   fs.rmSync(gone);
   // `ls` reads the index, so a scan has to notice the deletion first (the daemon's watcher does).
-  r = bz(['--prefix', 'photos', 'scan', photos]);
+  r = bz(['--profile', 'photos', 'scan', photos]);
   check(r.ok && r.out.includes('1 file(s) deleted locally'), 'scan notices the deleted file', r.out);
-  r = bz(['ls', '--backup', 'photos', '--json']);
+  r = bz(['ls', '--profile', 'photos', '--json']);
   interface LsFile { path: string; size: number; exists_locally: boolean; deleted_at: number | null; uploaded_at: number; versions: Array<{ uploaded_at: number; size: number }> }
   let ls: { v: number; files: LsFile[] } = { v: 0, files: [] };
   try { ls = JSON.parse(r.out) as typeof ls; } catch { /* reported below */ }
@@ -630,18 +630,16 @@ async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
   check(cat?.exists_locally === true && cat.deleted_at === null, 'ls --json marks a present file as local', r.out);
   if (entry) {
     const back = path.join(tmp, 'gone-back.txt');
-    r = bz(['restore', '--backup', 'photos', entry.path, '--to', back]);
+    r = bz(['restore', '--profile', 'photos', entry.path, '--to', back]);
     check(r.ok && fs.readFileSync(back, 'utf8') === 'second version, longer\n', 'a deleted file restores (newest version)', r.out);
     const older = path.join(tmp, 'gone-old.txt');
     const oldest = entry.versions[entry.versions.length - 1]!;
-    r = bz(['restore', '--backup', 'photos', '--version', String(oldest.uploaded_at), entry.path, '--to', older]);
+    r = bz(['restore', '--profile', 'photos', '--version', String(oldest.uploaded_at), entry.path, '--to', older]);
     check(r.ok && fs.readFileSync(older, 'utf8') === 'first version\n', 'restore --version returns the older version', r.out);
   }
-  r = bz(['ls', '--backup', 'photos', '--prefix', photos, '--json']);
-  check(r.ok, 'ls --prefix is accepted', r.out);
 
   // A registered backup is not silently replaced by another signin.
-  r = bz(['--backup', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  r = bz(['--profile', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
   check(!r.ok && r.out.includes('--force'), 'signin over a registered backup is refused and mentions --force', r.out);
 
   // recover ignores a stale segment, and a full publish deletes it.
@@ -657,7 +655,7 @@ async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
   const out2 = path.join(tmp, 'fresh2-note.txt');
   r = bz(['restore', path.join(tree, 'note.txt'), '--to', out2], {}, fresh2);
   check(r.ok && sameBytes(out2, path.join(tree, 'note.txt')), 'recovery with a stale segment around still restores', r.out);
-  r = bz(['--backup', 'default', 'recovery', 'setup']);
+  r = bz(['--profile', 'default', 'recovery', 'setup']);
   check(r.ok, 'recovery setup republishes the catalog in full', r.out);
   const list = await fetch(`${URL_}/glaze/v1/blobs`, { headers: { authorization: wt } });
   const names = ((await list.json()) as { blobs: Array<{ name: string }> }).blobs.map((b) => b.name);
@@ -669,7 +667,7 @@ async function checkMissingSource(): Promise<void> {
   const ssd = path.join(tmp, 'ssd');
   fs.mkdirSync(ssd, { recursive: true });
   fs.writeFileSync(path.join(ssd, 'x.txt'), 'on the drive\n');
-  let r = bz(['--prefix', 'photos', 'backup', photos, ssd]);
+  let r = bz(['--profile', 'photos', 'backup', photos, ssd]);
   check(r.ok, 'photos: a second source is recorded and backed up', r.out);
   fs.rmSync(ssd, { recursive: true });
   const logPath = path.join(tmp, 'daemon-missing.log');
@@ -718,15 +716,15 @@ async function checkSizes(): Promise<void> {
   // Just over 100 MiB, so it is large: eleven parts of 10 MiB (the last is 1 MiB + 1 byte).
   // A repeating block keeps it quick to compress.
   fs.writeFileSync(large, Buffer.alloc(100 * 1024 * 1024 + 1).fill(crypto.randomBytes(4096)));
-  let r = bz(['--prefix', 'sizes', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  let r = bz(['--profile', 'sizes', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
   check(r.ok, 'sizes: backup registers', r.out);
-  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  r = bz(['--profile', 'sizes', 'backup', dir]);
   // One batch for the small file, one for the medium file, one per large-file part.
   check(r.ok && /13 batch\(es\) accepted .* 0 refused/.test(r.out), 'sizes: small, medium and 11 large parts go up as 13 batches', r.out);
   const hguid = identity('sizes').hguid;
   // The official-format backup log: a line per whole file, per large-file part, and the reassembly
   // record, in bzdata/bzbackup/bzdatacenter inside the profile.
-  const logDir = path.join(state, 'prefixes', 'sizes', 'bzdata', 'bzbackup', 'bzdatacenter');
+  const logDir = path.join(state, 'profiles', 'sizes', 'bzdata', 'bzbackup', 'bzdatacenter');
   const doneLines = (): string[][] => fs.readdirSync(logDir).filter((n) => /^bz_done_\d{8}_0\.dat$/.test(n)).sort()
     .flatMap((n) => fs.readFileSync(path.join(logDir, n), 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')));
   let done = doneLines();
@@ -741,14 +739,14 @@ async function checkSizes(): Promise<void> {
   check(rows.filter((c) => c.size > 3 * 1024 * 1024).length === 1, 'sizes: the medium file is one chunk, whole');
   for (const [f, name] of [[small, 'small'], [medium, 'medium'], [large, 'large']] as const) {
     const out = path.join(tmp, `sizes-restored-${name}`);
-    r = bz(['--prefix', 'sizes', 'restore', f, '--to', out]);
+    r = bz(['--profile', 'sizes', 'restore', f, '--to', out]);
     check(r.ok && sameBytes(out, f), `sizes: ${name} file restores byte-exact`, r.out);
   }
 
   // A second version of the medium file reuses its fileId under a new timestamp.
   const v1 = fs.readFileSync(medium);
   fs.writeFileSync(medium, crypto.randomBytes(25 * 1024 * 1024)); // the size production refused as a batch
-  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  r = bz(['--profile', 'sizes', 'backup', dir]);
   check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'sizes: only the changed file uploads again', r.out);
   rows = chunkRows(hguid);
   const ids = new Set(rows.map((c) => c.file_id));
@@ -761,15 +759,15 @@ async function checkSizes(): Promise<void> {
   check(done.length === 15 && mediumLines.length === 2 && mediumLines[0]![6] === mediumLines[1]![6] && mediumLines[0]![8] !== mediumLines[1]![8],
     'sizes: bz_done adds a second + line for the changed file, with the same fileId and a new SHA-1');
   const out2 = path.join(tmp, 'sizes-restored-medium-v2');
-  r = bz(['--prefix', 'sizes', 'restore', medium, '--to', out2]);
+  r = bz(['--profile', 'sizes', 'restore', medium, '--to', out2]);
   check(r.ok && sameBytes(out2, medium), 'sizes: the new version restores', r.out);
-  r = bz(['ls', '--backup', 'sizes', '--json']);
+  r = bz(['ls', '--profile', 'sizes', '--json']);
   interface LsFile { path: string; versions: Array<{ uploaded_at: number }> }
   const entry = (JSON.parse(r.out) as { files: LsFile[] }).files.find((f) => f.path.endsWith('/medium.bin'));
   check(r.ok && entry?.versions.length === 2, 'sizes: ls lists both versions of the file', r.out);
   if (entry) {
     const outOld = path.join(tmp, 'sizes-restored-medium-v1');
-    r = bz(['--prefix', 'sizes', 'restore', '--version', String(entry.versions[entry.versions.length - 1]!.uploaded_at), medium, '--to', outOld]);
+    r = bz(['--profile', 'sizes', 'restore', '--version', String(entry.versions[entry.versions.length - 1]!.uploaded_at), medium, '--to', outOld]);
     check(r.ok && fs.readFileSync(outOld).equals(v1), 'sizes: the old version still restores, from the same fileId', r.out);
   }
 
@@ -778,20 +776,20 @@ async function checkSizes(): Promise<void> {
   const retried = path.join(dir, 'retried.bin');
   fs.writeFileSync(retried, crypto.randomBytes(25 * 1024 * 1024));
   await fetch(`${URL_}/debug/refuse-vault/1`, { method: 'POST' });
-  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  r = bz(['--profile', 'sizes', 'backup', dir]);
   check(!r.ok || /[1-9]\d* refused/.test(r.out), 'sizes: the pod refuses the medium file once', r.out);
   await fetch(`${URL_}/debug/refuse-vault/0`, { method: 'POST' });
-  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  r = bz(['--profile', 'sizes', 'backup', dir]);
   check(r.ok && /1 batch\(es\) accepted .* 0 refused/.test(r.out), 'sizes: the refused medium file is retried and goes by vault', r.out);
   const outRetried = path.join(tmp, 'sizes-restored-retried');
-  r = bz(['--prefix', 'sizes', 'restore', retried, '--to', outRetried]);
+  r = bz(['--profile', 'sizes', 'restore', retried, '--to', outRetried]);
   check(r.ok && sameBytes(outRetried, retried), 'sizes: the retried medium file restores byte-exact', r.out);
 
   // A copy at a new path uploads nothing: one `=` line (flags d--, its own fileId, the original's
   // fguid), and it restores byte-exact from the original's chunk.
   const copy = path.join(dir, 'small-copy.txt');
   fs.copyFileSync(small, copy);
-  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  r = bz(['--profile', 'sizes', 'backup', dir]);
   check(r.ok && !/[1-9]\d* refused/.test(r.out), 'sizes: the copy is backed up without a refusal', r.out);
   check(chunkRows(hguid).length === 15, 'sizes: the copy uploads no chunk');
   done = doneLines();
@@ -801,7 +799,7 @@ async function checkSizes(): Promise<void> {
     && eq[0]![4] === original[4] && eq[0]![6] !== original[6] && eq[0]![8] === original[8],
   'sizes: bz_done holds one = line against the original’s fguid with the copy’s own fileId', JSON.stringify(eq));
   const outCopy = path.join(tmp, 'sizes-restored-copy');
-  r = bz(['--prefix', 'sizes', 'restore', copy, '--to', outCopy]);
+  r = bz(['--profile', 'sizes', 'restore', copy, '--to', outCopy]);
   check(r.ok && sameBytes(outCopy, copy), 'sizes: the deduplicated copy restores byte-exact', r.out);
 }
 
@@ -874,14 +872,14 @@ try {
   r = bz(['restore', path.join(tree, 'note.txt'), '--to', v2]);
   check(r.ok && sameBytes(v2, path.join(tree, 'note.txt')), 'restore returns the new version', r.out);
 
-  // --- a second prefix on the same account (destination recorded per prefix) --
-  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'wrong', BZ_CODE: '000000' });
+  // --- a second profile on the same account (destination recorded per profile) --
+  r = bz(['--profile', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: 'wrong', BZ_CODE: '000000' });
   check(!r.ok && /credential problem: .*"type":"bad_password"/.test(r.out), 'wrong password is refused', r.out);
-  r = bz(['--prefix', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
-  check(r.ok, 'second prefix registers its own host', r.out);
-  r = bz(['--prefix', 'photos', 'backup', photos]);
-  check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'second prefix backs up', r.out);
-  check(identity('default').hguid !== identity('photos').hguid, 'prefixes have distinct hguids');
+  r = bz(['--profile', 'photos', 'signin', '--server', URL_, '--email', 'e2e@example.test'], { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  check(r.ok, 'second profile registers its own host', r.out);
+  r = bz(['--profile', 'photos', 'backup', photos]);
+  check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'second profile backs up', r.out);
+  check(identity('default').hguid !== identity('photos').hguid, 'profiles have distinct hguids');
 
   r = bz(['backup', '--all']);
   check(r.ok && r.out.includes('[default] upload: nothing to do') && r.out.includes('[photos] upload: nothing to do'), 'backup --all: both prefixes up to date', r.out);
@@ -900,8 +898,8 @@ try {
     const res = await fetch(`${URL_}/api/sync_host_info`, { method: 'POST', body: form });
     return { status: res.status, text: await res.text() };
   };
-  const keyA = (JSON.parse(fs.readFileSync(path.join(state, 'prefixes', 'default', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
-  const keyB = (JSON.parse(fs.readFileSync(path.join(state, 'prefixes', 'photos', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
+  const keyA = (JSON.parse(fs.readFileSync(path.join(state, 'profiles', 'default', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
+  const keyB = (JSON.parse(fs.readFileSync(path.join(state, 'profiles', 'photos', 'live-identity.json'), 'utf8')) as { host_public_key_pem?: string }).host_public_key_pem;
   check(!!keyA && !!keyB && keyA !== keyB, 'each registered host stores its own host public key');
   const okSync = await officialSync(identity('default').hguid, keyA);
   check(okSync.status === 200 && okSync.text.includes('bz_auth_token='), 'official sync_host_info (no Authorization, bzpostp) mints a write token', okSync.text);
@@ -929,7 +927,7 @@ try {
   const again = path.join(tmp, 'restored-after-restart.bin');
   r = bz(['restore', path.join(tree, 'big.bin'), '--to', again]);
   check(r.ok && sameBytes(again, path.join(tree, 'big.bin')), 'after a server restart, restore still works', r.out);
-  r = bz(['--backup', 'default', 'status']);
+  r = bz(['--profile', 'default', 'status']);
   check(r.ok && r.out.includes('recovery: ready'), 'status: recovery ready', r.out);
 
   // The server holds the escrowed registration key, never the data key: the escrowed key must
@@ -937,7 +935,7 @@ try {
   const hostDb = new DatabaseSync(path.join(dataDir, 'live.db'), { readOnly: true });
   const escrowed = (hostDb.prepare('SELECT private_key FROM hosts WHERE hguid=?').get(identity('default').hguid) as { private_key?: string } | undefined)?.private_key ?? '';
   hostDb.close();
-  const localDer = fs.readFileSync(path.join(state, 'prefixes', 'default', 'keys', 'pek_private.der'));
+  const localDer = fs.readFileSync(path.join(state, 'profiles', 'default', 'keys', 'pek_private.der'));
   const localPem = crypto.createPrivateKey({ key: localDer, format: 'der', type: 'pkcs1' }).export({ format: 'pem', type: 'pkcs1' }).toString();
   check(escrowed.includes('PRIVATE KEY') && escrowed.trim() !== localPem.trim(), 'the server holds an escrowed key, and it is not the data key');
 
@@ -949,7 +947,7 @@ try {
   const wrong = recoveryKey.startsWith('A') ? 'B' + recoveryKey.slice(1) : 'A' + recoveryKey.slice(1);
   r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test', '--backup', 'default'], { ...await signinEnv(), BZ_RECOVERY_KEY: wrong }, fresh);
   check(!r.ok && r.out.includes('wrong recovery key'), 'a wrong recovery key is refused', r.out);
-  check(!fs.existsSync(path.join(fresh, 'prefixes', 'default', 'live-identity.json')), 'a failed recovery leaves no identity');
+  check(!fs.existsSync(path.join(fresh, 'profiles', 'default', 'live-identity.json')), 'a failed recovery leaves no identity');
   r = bz(['recover', '--server', URL_, '--email', 'e2e@example.test', '--backup', 'default'], { ...await signinEnv(), BZ_RECOVERY_KEY: recoveryKey.toLowerCase() }, fresh);
   check(r.ok && /recovered backup [0-9a-f]{24}/.test(r.out), 'recover with the recovery key rebuilds the backup', r.out);
   for (const f of ['note.txt', 'big.bin']) {
@@ -967,11 +965,11 @@ try {
   await checkRestoreAndRecovery(recoveryKey);
 
   // --- rotate: new recovery key + data key; older versions stay restorable ---
-  r = bz(['--prefix', 'photos', 'recovery', 'setup']);
+  r = bz(['--profile', 'photos', 'recovery', 'setup']);
   const rotated = RK_RE.exec(r.out)?.[1] ?? '';
   check(r.ok && rotated !== '' && r.out.includes('1 earlier key(s) kept'), 'recovery setup rotates keys', r.out);
   const cat = path.join(tmp, 'restored-cat.jpg');
-  r = bz(['--prefix', 'photos', 'restore', path.join(photos, 'cat.jpg'), '--to', cat]);
+  r = bz(['--profile', 'photos', 'restore', path.join(photos, 'cat.jpg'), '--to', cat]);
   check(r.ok && sameBytes(cat, path.join(photos, 'cat.jpg')), 'after rotation, a version sealed to the old key restores', r.out);
   await checkNativeUpload();
   await checkInherit();

@@ -4,7 +4,8 @@
 //! Everything lives under the data directory `D`:
 //!
 //! * `D/daemon.json`: [`DaemonFile`], rewritten atomically (tmp + rename) on every change.
-//! * `D/paused`: while it exists the daemon starts no new pass (a batch in flight finishes).
+//! * `D/paused`: while it exists the daemon starts no new pass, and a running one ends after the
+//!   batch in flight.
 //! * `D/daemon.lock`: held exclusively by the running daemon; a second one refuses.
 //!
 //! The loops themselves (scan, pass, watch) are the caller's; this module holds no terminal I/O.
@@ -12,10 +13,12 @@
 use crate::app::HealthLimits;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -256,6 +259,64 @@ pub fn install_signal_handlers() {
         let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// Takes turns at uploading: one backup at a time, first come first served. A long pass asks
+/// [`Turns::others_waiting`] between batches and gives way, so one slow backup can't keep the
+/// others from running.
+#[derive(Debug, Default)]
+pub struct Turns {
+    /// Tickets in order of arrival; the front one has the turn.
+    queue: Mutex<VecDeque<u64>>,
+    next: AtomicU64,
+    moved: Condvar,
+}
+
+/// A turn at uploading, given up on drop.
+#[derive(Debug)]
+pub struct Turn<'a> {
+    turns: &'a Turns,
+}
+
+impl Turns {
+    /// Wait for a turn. `None` if `give_up` said so first.
+    pub fn wait(&self, give_up: impl Fn() -> bool) -> Option<Turn<'_>> {
+        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.push_back(ticket);
+        while queue.front() != Some(&ticket) {
+            if give_up() {
+                queue.retain(|t| *t != ticket);
+                self.moved.notify_all();
+                return None;
+            }
+            queue = self
+                .moved
+                .wait_timeout(queue, Duration::from_millis(250))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        Some(Turn { turns: self })
+    }
+
+    /// Whether anyone is queued behind the current turn.
+    #[must_use]
+    pub fn others_waiting(&self) -> bool {
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.len() > 1
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut queue = self
+            .turns
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.pop_front();
+        self.turns.moved.notify_all();
     }
 }
 
@@ -542,6 +603,27 @@ mod tests {
         assert!(!sup.paused());
         let f = read_state(d.path()).unwrap();
         assert!(!f.paused && f.state == DaemonState::Idle);
+    }
+
+    #[test]
+    fn turns_go_in_order_and_a_waiter_can_give_up() {
+        let turns = std::sync::Arc::new(Turns::default());
+        let first = turns.wait(|| false).unwrap();
+        assert!(!turns.others_waiting());
+        assert!(turns.wait(|| true).is_none());
+        assert!(!turns.others_waiting(), "giving up leaves the queue");
+        let second = {
+            let turns = std::sync::Arc::clone(&turns);
+            std::thread::spawn(move || turns.wait(|| false).map(drop).is_some())
+        };
+        while !turns.others_waiting() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(first);
+        // Asking again right away queues behind the one already waiting.
+        let again = turns.wait(|| false).unwrap();
+        assert!(second.join().unwrap());
+        drop(again);
     }
 
     #[test]

@@ -199,7 +199,7 @@ the token's host; a token never reaches another host's blobs.
   4. Fetch the envelope, prompt for R (or `BZ_RECOVERY_KEY`), open it, write D and C.
   5. Fetch the `catalog/*` segments **that `meta.drives` lists** (others are ignored with a
      note: a stale segment is never trusted), rebuild the index (files as uploaded at their
-     recorded version; chunks), and write `live-identity.json` and `prefix.json`. Newest version
+     recorded version; chunks), and write `live-identity.json` and `profile.json`. Newest version
      wins: an import never replaces a newer version with an older one, whichever order the
      segments arrive in. `next_file_id` is raised past the highest id seen by a safety gap
      (1,000,000), because the server cannot report a maximum.
@@ -207,7 +207,7 @@ the token's host; a token never reaches another host's blobs.
      glaze's version of Backblaze's "inherit backup state".
 - **Pruning.** After a full publication, `catalog/*` blobs not in the published `meta` are
   deleted from the server (best effort: a failure is ignored and retried the next time).
-- **`takeover --backup N`** (a backup copied to another Mac): re-reads the catalog, raises
+- **`takeover --profile N`** (a backup copied to another Mac): re-reads the catalog, raises
   `next_file_id` by the same gap, and records this machine's id. The client stores the machine id
   (macOS IOPlatformUUID, Linux `/etc/machine-id`, Windows MachineGuid) at registration. A
   different id later raises the `moved` health problem and refuses uploads until `takeover`;

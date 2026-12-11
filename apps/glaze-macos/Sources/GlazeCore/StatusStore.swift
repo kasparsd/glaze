@@ -19,6 +19,8 @@ public final class StatusStore: ObservableObject {
     @Published public var message: Message?
     /// A recovery key the user hasn't confirmed saving. Memory only; see `PendingRecoveryKey`.
     @Published public private(set) var pendingRecoveryKey: PendingRecoveryKey?
+    /// The backup Settings shows; the menu sets it to open a particular one.
+    @Published public var selectedBackup: String?
     /// What the menu asked the setup window to do; the window clears it when it starts.
     @Published public private(set) var setupRequest: SetupRequest?
 
@@ -70,8 +72,10 @@ public final class StatusStore: ObservableObject {
     /// Backups that can restore and whose folders and recovery key the app can change.
     public var glazeBackups: [BackupStatus] { registeredBackups.filter { !$0.isBackblaze } }
     public var anyBackblaze: Bool { registeredBackups.contains(where: \.isBackblaze) }
-    /// A registered backup with no folders: setup was interrupted. Nothing may start a daemon for it.
-    public var incompleteBackup: BackupStatus? { registeredBackups.first(where: \.hasNoSources) }
+    /// Setup was interrupted and no backup has folders: nothing may start a daemon yet.
+    public var incompleteBackup: BackupStatus? {
+        registeredBackups.allSatisfy(\.hasNoSources) ? registeredBackups.first : nil
+    }
     public var updateNeeded: Bool { report?.isNewerThanSupported == true }
     public var backupBelongingToAnotherMac: BackupStatus? { registeredBackups.first(where: \.isMoved) }
     /// Back Up Now / Pause only make sense when a backup exists and the daemon is up.
@@ -172,11 +176,11 @@ public final class StatusStore: ObservableObject {
         await perform([isPaused ? "resume" : "pause"], timeout: CommandTimeout.medium, success: isPaused ? "Backups resumed" : "Backups paused")
     }
 
-    /// `bzclient --backup <name> restore <path> --to <dest> [--version <uploaded_at>]`. Returns the
+    /// `bzclient --profile <name> restore <path> --to <dest> [--version <uploaded_at>]`. Returns the
     /// outcome (also in `message`) so a caller can show bzclient's own error text.
     @discardableResult
     public func restore(path: String, to destination: String, backup: String, version: Double? = nil) async -> Message? {
-        var args = ["--backup", backup, "restore", path, "--to", destination]
+        var args = ["--profile", backup, "restore", path, "--to", destination]
         if let version { args += ["--version", String(Int(version))] }
         return await perform(args, timeout: CommandTimeout.none, success: "Restored to \(destination)")
     }
@@ -190,9 +194,20 @@ public final class StatusStore: ObservableObject {
             })
     }
 
-    /// `bzclient --backup <name> takeover`: make this Mac the owner of a backup another Mac registered.
+    /// `bzclient --profile <name> takeover`: make this Mac the owner of a backup another Mac registered.
     public func takeOver(backup: String) async {
-        await perform(["--backup", backup, "takeover"], timeout: CommandTimeout.medium, success: "This Mac now owns \(backup)")
+        await perform(["--profile", backup, "takeover"], timeout: CommandTimeout.medium, success: "This Mac now owns \(backup)")
+    }
+
+    /// `bzclient --profile <name> remove`: stop backing it up from this Mac. What was uploaded stays,
+    /// and the engine moves the keys aside rather than deleting them. Waits for the batch in flight.
+    public func removeBackup(_ name: String) async {
+        let title = registeredBackups.first { $0.name == name }?.displayName ?? name
+        let outcome = await perform(["--profile", name, "remove"], timeout: CommandTimeout.medium,
+                                    success: "Removed “\(title)”")
+        guard outcome?.isError == false else { return }
+        if pendingRecoveryKey?.backup == name { confirmRecoveryKey() }
+        if selectedBackup == name { selectedBackup = nil }
     }
 
     // MARK: Recovery key and setup requests

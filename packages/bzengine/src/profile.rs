@@ -1,12 +1,12 @@
-//! Backup profiles ("prefixes") and the flows that act on one: register, recovery setup,
+//! Backup profiles ("profiles") and the flows that act on one: register, recovery setup,
 //! recover, restore.
 //!
 //! This is the client API every front end shares: the CLI, a future daemon or GUI, and the
 //! generated Swift bindings (docs/approach/one-engine.md). It does no terminal I/O. Prompts come
 //! in as closures, and results are typed values for the caller to render.
 //!
-//! On disk, a [`Store`] (the `--data` directory) holds `prefixes/<name>/`. Each is one
-//! [`Profile`]: an isolated backup with its own identity, keys, index and `prefix.json`.
+//! On disk, a [`Store`] (the `--data` directory) holds `profiles/<name>/`. Each is one
+//! [`Profile`]: an isolated backup with its own identity, keys, index and `profile.json`.
 
 use crate::backup::{publish_catalog, CatalogOptions};
 use crate::catalog::{self, DriveInfo};
@@ -21,6 +21,7 @@ use bzkit::livewire;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 fn err(msg: impl Into<String>) -> Error {
     Error::Other(msg.into())
@@ -121,7 +122,7 @@ pub fn default_host_name() -> String {
 // store and profile
 // ============================================================================
 
-/// The state directory: `prefixes/<name>/`, one per backup.
+/// The state directory: `profiles/<name>/`, one per backup.
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
@@ -153,14 +154,14 @@ impl Store {
         &self.root
     }
 
-    fn prefixes_dir(&self) -> PathBuf {
-        self.root.join("prefixes")
+    fn profiles_dir(&self) -> PathBuf {
+        self.root.join("profiles")
     }
 
     /// The directory a profile lives in (whether or not it exists yet).
     #[must_use]
     pub fn profile_dir(&self, name: &str) -> PathBuf {
-        self.prefixes_dir().join(name)
+        self.profiles_dir().join(name)
     }
 
     /// Profile names, sorted.
@@ -168,7 +169,7 @@ impl Store {
     /// # Errors
     /// If the directory can't be read.
     pub fn names(&self) -> Result<Vec<String>> {
-        let dir = self.prefixes_dir();
+        let dir = self.profiles_dir();
         if !dir.exists() {
             return Ok(Vec::new());
         }
@@ -191,7 +192,7 @@ impl Store {
     /// For an invalid name, or if it can't be created.
     pub fn profile(&self, name: &str) -> Result<Profile> {
         if !valid_name(name) {
-            return Err(err(format!("invalid prefix name {name:?}")));
+            return Err(err(format!("invalid profile name {name:?}")));
         }
         let root = self.profile_dir(name);
         std::fs::create_dir_all(root.join("keys"))?;
@@ -217,7 +218,7 @@ impl Store {
     /// For an invalid name, or `no such backup` when it doesn't exist.
     pub fn existing_profile(&self, name: &str) -> Result<Profile> {
         if !valid_name(name) {
-            return Err(err(format!("invalid prefix name {name:?}")));
+            return Err(err(format!("invalid profile name {name:?}")));
         }
         let root = self.profile_dir(name);
         if !root.is_dir() {
@@ -243,24 +244,43 @@ impl Store {
     /// `removed/<name>-<unix time>/`, where nothing uploads it and the name is free again.
     /// Nothing is deleted and nothing on the server changes. Returns where it went.
     ///
+    /// A pass uploading the backup ends after the batch in flight; this waits for it.
+    ///
     /// # Errors
-    /// If there is no such backup, a pass is uploading it right now, or the move fails.
+    /// If there is no such backup, the batch in flight outlasts [`REMOVE_WAIT`], or the move
+    /// fails.
     pub fn remove(&self, name: &str) -> Result<PathBuf> {
+        self.remove_within(name, REMOVE_WAIT)
+    }
+
+    /// [`Store::remove`], waiting at most `wait` for whoever is using the backup.
+    ///
+    /// # Errors
+    /// As [`Store::remove`].
+    pub fn remove_within(&self, name: &str, wait: Duration) -> Result<PathBuf> {
         let p = self.existing_profile(name)?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(p.root.join("backup.lock"))
-            .map_err(io_ctx("cannot open the backup lock", &p.root))?;
-        fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| {
-            err(format!(
-                "backup {name:?} is uploading right now. Pause backups, wait a moment, then \
-                 remove it"
-            ))
-        })?;
         let removed = self.root.join("removed");
         std::fs::create_dir_all(&removed)?;
+        // Held while removing: tells passes and watch loops to let go (see
+        // `Profile::removal_pending`). A lock rather than the file's presence, so a `remove`
+        // that is killed leaves nothing behind that matters.
+        let marker_path = removal_marker(&self.root, name);
+        let marker = open_lock_file(&marker_path)?;
+        fs2::FileExt::try_lock_exclusive(&marker)
+            .map_err(|_| err(format!("backup {name:?} is already being removed")))?;
+        let deadline = Instant::now() + wait;
+        let busy = || {
+            err(format!(
+                "backup {name:?} is still sending a batch. Try again in a moment"
+            ))
+        };
+        let lock = open_lock_file(&p.root.join("backup.lock"))?;
+        while fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+            if Instant::now() >= deadline {
+                return Err(busy());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let stamp = chrono::Utc::now().timestamp();
         let mut dst = removed.join(format!("{name}-{stamp}"));
         let mut n = 1;
@@ -268,52 +288,40 @@ impl Store {
             n += 1;
             dst = removed.join(format!("{name}-{stamp}-{n}"));
         }
-        // Windows can't rename a directory holding an open file; elsewhere the lock is held
-        // across the move so no pass can start in between.
+        // Windows can't rename a directory holding an open file, so our own lock goes first
+        // there and the move is retried while a watch loop closes the index. Elsewhere the lock
+        // is held across the move so no pass can start in between.
         #[cfg(windows)]
         drop(lock);
-        std::fs::rename(&p.root, &dst).map_err(io_ctx("cannot move the backup aside", &p.root))?;
-        Ok(dst)
-    }
-
-    /// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
-    /// `prefixes/default/`, once. Returns whether anything was moved.
-    ///
-    /// # Errors
-    /// If a move fails.
-    pub fn migrate_flat_layout(&self) -> Result<bool> {
-        let prefixes = self.prefixes_dir();
-        if prefixes.exists() {
-            return Ok(false);
-        }
-        let keys = self.root.join("keys");
-        let flat_files = [
-            "live-identity.json",
-            "index.sqlite",
-            "index.sqlite-wal",
-            "index.sqlite-shm",
-            "prefix.json",
-        ];
-        let has_flat = keys.exists() || flat_files.iter().any(|f| self.root.join(f).exists());
-        if !has_flat {
-            return Ok(false);
-        }
-        let dst = prefixes.join("default");
-        std::fs::create_dir_all(&dst)?;
-        for f in flat_files {
-            let src = self.root.join(f);
-            if src.exists() {
-                std::fs::rename(&src, dst.join(f))?;
+        while let Err(e) = std::fs::rename(&p.root, &dst) {
+            if !cfg!(windows) || Instant::now() >= deadline {
+                return Err(io_ctx("cannot move the backup aside", &p.root)(e));
             }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        if keys.exists() {
-            std::fs::rename(&keys, dst.join("keys"))?;
-        }
-        Ok(true)
+        drop(marker);
+        let _ = std::fs::remove_file(&marker_path);
+        Ok(dst)
     }
 }
 
-/// Per-profile metadata (`prefix.json`).
+/// How long `remove` waits for the batch in flight.
+pub const REMOVE_WAIT: Duration = Duration::from_secs(120);
+
+fn removal_marker(data_root: &Path, name: &str) -> PathBuf {
+    data_root.join("removed").join(format!("{name}.pending"))
+}
+
+fn open_lock_file(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(io_ctx("cannot open the lock file", path))
+}
+
+/// Per-profile metadata (`profile.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct ProfileMeta {
     pub name: String,
@@ -328,6 +336,10 @@ pub struct ProfileMeta {
     /// The email address signed in with, so front ends can tell several accounts apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// What the person calls this backup ("Home NAS"). Display only: `name` is its id, limited
+    /// to characters that are safe in a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// The hardware id of the machine this backup belongs to (see [`crate::machine`]), recorded
     /// at registration. A different id at upload time means the profile was copied elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -387,7 +399,7 @@ pub enum MachineCheck {
     Moved,
 }
 
-/// One backup: identity, keys, index and metadata under `prefixes/<name>/`.
+/// One backup: identity, keys, index and metadata under `profiles/<name>/`.
 #[derive(Clone, Debug)]
 pub struct Profile {
     pub name: String,
@@ -423,7 +435,7 @@ impl Profile {
     }
     #[must_use]
     pub fn meta_path(&self) -> PathBuf {
-        self.root.join("prefix.json")
+        self.root.join("profile.json")
     }
     #[must_use]
     pub fn index_path(&self) -> PathBuf {
@@ -454,18 +466,51 @@ impl Profile {
         Ok(id)
     }
 
-    /// `prefix.json`; a missing or unreadable file reads as fresh metadata.
+    /// `profile.json`; a missing or unreadable file reads as fresh metadata.
     #[must_use]
     pub fn meta(&self) -> ProfileMeta {
         read_meta(&self.root, &self.name)
+    }
+
+    /// Which backup this is, as opposed to what it is called: removing a backup and adding one
+    /// under the same name gives a different instance. Take it when opening, and check
+    /// [`Profile::replaced`] before using anything held open since (the index above all).
+    #[must_use]
+    pub fn instance(&self) -> String {
+        self.meta().created
+    }
+
+    /// Whether the backup opened as `instance` is gone: removed, or its name now belongs to a
+    /// new one. An unreadable `profile.json` (mid-rewrite) is not evidence of either.
+    #[must_use]
+    pub fn replaced(&self, instance: &str) -> bool {
+        if !self.root.is_dir() {
+            return true;
+        }
+        let now = self.instance();
+        !now.is_empty() && !instance.is_empty() && now != instance
+    }
+
+    /// Whether a `remove` is waiting for this backup to be let go of.
+    #[must_use]
+    pub fn removal_pending(&self) -> bool {
+        let Ok(marker) = std::fs::File::open(removal_marker(&self.data_root, &self.name)) else {
+            return false;
+        };
+        let held = fs2::FileExt::try_lock_shared(&marker).is_err();
+        if !held {
+            let _ = fs2::FileExt::unlock(&marker);
+        }
+        held
     }
 
     /// # Errors
     /// If the file can't be written.
     pub fn save_meta(&self, meta: &ProfileMeta) -> Result<()> {
         let path = self.meta_path();
-        std::fs::write(&path, serde_json::to_vec_pretty(meta)?)
-            .map_err(io_ctx("cannot write the backup's settings", &path))
+        // Private: it holds the account's email address.
+        crypto::write_private_file(&path, &serde_json::to_vec_pretty(meta)?)
+            .map_err(|e| err(format!("cannot write {}: {e}", path.display())))
     }
 
     /// # Errors
@@ -509,7 +554,7 @@ impl Profile {
         if self.check_machine()? == MachineCheck::Moved {
             return Err(err(format!(
                 "{MOVED_DETAIL}: its state was copied here. Uploading would corrupt the original \
-                 backup. Run `bzclient takeover --backup {}` to move the backup to this Mac",
+                 backup. Run `bzclient takeover --profile {}` to move the backup to this Mac",
                 self.name
             )));
         }
@@ -670,6 +715,16 @@ impl Profile {
         Ok(())
     }
 
+    /// Record what the person calls this backup; blank clears it.
+    ///
+    /// # Errors
+    /// If the metadata can't be written.
+    pub fn save_label(&self, label: &str) -> Result<()> {
+        let mut meta = self.meta();
+        meta.label = Some(label.trim().to_string()).filter(|l| !l.is_empty());
+        self.save_meta(&meta)
+    }
+
     fn save_account(&self, email: &str) -> Result<()> {
         let mut meta = self.meta();
         meta.account = Some(email.to_string());
@@ -686,10 +741,10 @@ impl Profile {
     }
 }
 
-/// Read `prefix.json` from a profile directory without opening (or creating) the profile.
+/// Read `profile.json` from a profile directory without opening (or creating) the profile.
 #[must_use]
 pub fn read_meta(dir: &Path, name: &str) -> ProfileMeta {
-    std::fs::read(dir.join("prefix.json"))
+    std::fs::read(dir.join("profile.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| ProfileMeta {
@@ -766,7 +821,7 @@ pub fn ensure_can_register(p: &Profile, force: bool) -> Result<()> {
     Err(err(format!(
         "backup {:?} is already registered (hguid {hguid}). Signing in again would replace its \
          keys and strand the files already uploaded. To use it on a new Mac, run `bzclient \
-         recover`; to start a separate backup, use `--backup <new-name>`; to replace this one \
+         recover`; to start a separate backup, use `--profile <new-name>`; to replace this one \
          anyway, pass --force (its old keys are kept in {})",
         p.name,
         p.old_keys_dir().display()
@@ -1097,7 +1152,7 @@ pub async fn recover(
 ) -> Result<RecoverOutcome> {
     if p.is_registered() {
         return Err(err(format!(
-            "prefix {:?} already holds a backup — recover into a new one with --prefix <name>",
+            "profile {:?} already holds a backup — recover into a new one with --profile <name>",
             p.name
         )));
     }
@@ -1410,8 +1465,14 @@ mod tests {
         store.profile("default").unwrap();
         // A pass holds the lock: refused, nothing moves.
         let held = p.lock().unwrap();
-        let e = store.remove("photos").unwrap_err().to_string();
-        assert!(e.contains("uploading"), "{e}");
+        let instance = p.instance();
+        assert!(!p.removal_pending());
+        let e = store
+            .remove_within("photos", Duration::ZERO)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("still sending"), "{e}");
+        assert!(!p.removal_pending() && !p.replaced(&instance));
         drop(held);
         let moved = store.remove("photos").unwrap();
         assert_eq!(store.names().unwrap(), ["default"]);
@@ -1420,23 +1481,55 @@ mod tests {
             b"key"
         );
         assert!(store.remove("photos").is_err());
-        // The name can be used, and removed, again.
-        store.profile("photos").unwrap();
+        assert!(p.replaced(&instance));
+        // The name can be used, and removed, again; it is a different backup.
+        let again = store.profile("photos").unwrap();
+        assert!(again.replaced(&instance) && !again.replaced(&again.instance()));
         assert_ne!(store.remove("photos").unwrap(), moved);
     }
 
     #[test]
-    fn flat_layout_migrates_once() {
+    fn remove_asks_a_running_pass_to_stop_and_waits_for_it() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("keys")).unwrap();
-        std::fs::write(dir.path().join("live-identity.json"), b"{}").unwrap();
         let store = Store::open(dir.path()).unwrap();
-        assert!(store.migrate_flat_layout().unwrap());
-        assert!(store
-            .profile_dir("default")
-            .join("live-identity.json")
-            .exists());
-        assert!(!store.migrate_flat_layout().unwrap());
+        let p = store.profile("photos").unwrap();
+        let held = p.lock().unwrap();
+        // The "pass": lets go once it sees the removal.
+        let pass = {
+            let p = store.existing_profile("photos").unwrap();
+            std::thread::spawn(move || {
+                while !p.removal_pending() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(held);
+            })
+        };
+        store
+            .remove_within("photos", Duration::from_secs(30))
+            .unwrap();
+        pass.join().unwrap();
+        assert!(!p.removal_pending());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_are_readable_only_by_their_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = Store::open(dir.path()).unwrap().profile("photos").unwrap();
+        let mode = || {
+            std::fs::metadata(p.meta_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(), 0o600);
+        // One written by an earlier version is tightened the next time it is saved.
+        std::fs::set_permissions(p.meta_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        p.save_label("Photos").unwrap();
+        assert_eq!(mode(), 0o600);
+        assert_eq!(p.meta().label.as_deref(), Some("Photos"));
     }
 
     #[test]
@@ -1724,7 +1817,7 @@ mod tests {
         let store = Store::at(dir.path());
         let e = store.existing_profile("default").unwrap_err().to_string();
         assert!(e.contains("no such backup"), "{e}");
-        assert!(!dir.path().join("prefixes").exists(), "nothing was created");
+        assert!(!dir.path().join("profiles").exists(), "nothing was created");
         Store::open(dir.path()).unwrap().profile("photos").unwrap();
         let e = store.existing_profile("default").unwrap_err().to_string();
         assert!(e.contains("backups here: photos"), "{e}");

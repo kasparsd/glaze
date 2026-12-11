@@ -28,10 +28,10 @@ licensing.
 2. Make a known file:
    `mkdir -p ~/glaze-verify && head -c 300000 /dev/urandom > ~/glaze-verify/known.bin && shasum ~/glaze-verify/known.bin`.
 3. Sign in to Backblaze as a separate backup (you type the password and 2FA code yourself):
-   `bzclient --backup bb-verify signin --server production --email <account email>`.
-4. Upload it: `bzclient --backup bb-verify backup ~/glaze-verify`. Expect
+   `bzclient --profile bb-verify signin --server production --email <account email>`.
+4. Upload it: `bzclient --profile bb-verify backup ~/glaze-verify`. Expect
    `1 batch(es) accepted`. That is transport acceptance only.
-5. Wait for the next `sync_host_info`/state upload cycle (run `bzclient --backup bb-verify backup`
+5. Wait for the next `sync_host_info`/state upload cycle (run `bzclient --profile bb-verify backup`
    again after 15 minutes). Then, at secure.backblaze.com → View/Restore Files, select the new
    computer (named `<12hex>_<date>`).
 6. Record what you see:
@@ -42,7 +42,7 @@ licensing.
      work against the capture-log §6 container shape.
    - **C.** The computer isn't listed. Registration or licensing differs; capture the
      `bzclient status` output.
-7. Paste the outcome (A/B/C, plus `bzclient --backup bb-verify status` output) into
+7. Paste the outcome (A/B/C, plus `bzclient --profile bb-verify status` output) into
    `docs/protocol/capture-log.md` as a new dated section.
 
 ## Stage 2: full matrix (only after outcome A)

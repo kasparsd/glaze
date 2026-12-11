@@ -592,7 +592,7 @@ fn glaze_ids_are_compared_without_allocating() {
 #[test]
 fn a_missing_glaze_profile_is_reported_not_created() {
     let home = tempdir().unwrap();
-    let index = home.path().join("prefixes/default/index.sqlite");
+    let index = home.path().join("profiles/default/index.sqlite");
     let d = fixture(&[("bz_done_20260101_0.dat", text(&[whole("/a", 1)]))]);
     let r = inherit_dry_run(
         d.path(),
@@ -604,7 +604,7 @@ fn a_missing_glaze_profile_is_reported_not_created() {
     )
     .unwrap();
     assert_eq!(r.glaze.state, "no_profile");
-    assert!(!home.path().join("prefixes").exists());
+    assert!(!home.path().join("profiles").exists());
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ use bzengine::app::{
     HealthLimits, HealthReport, ProfileFlags, HEALTH_CONDITIONS,
 };
 use bzengine::backup::{flush_catalog, upload_pass, BackupOptions, CatalogOptions};
-use bzengine::daemon::{self, DaemonState, Supervisor};
+use bzengine::daemon::{self, DaemonState, Supervisor, Turns};
 use bzengine::excludes::Excludes;
 use bzengine::index::{Counts, Index};
 use bzengine::profile::{
@@ -28,7 +28,7 @@ use bzkit::crypto;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -42,24 +42,29 @@ const BACKBLAZE_UPLOAD_SCOPE: &str =
     about = "Low-CPU Backblaze personal-backup client (Windows/macOS/Linux)"
 )]
 struct Cli {
-    /// Local state directory (holds one subdirectory per backup prefix).
+    /// Local state directory (holds one subdirectory per backup profile).
     #[arg(long, global = true, env = "BZCLIENT_DATA")]
     data: Option<PathBuf>,
-    /// Backup prefix: an isolated backup (own identity, key and index) under --data,
-    /// created on first use. Many prefixes can target one destination; `status --all` lists them.
+    /// Backup profile: an isolated backup (own identity, key and index) under --data,
+    /// created on first use. Many profiles can target one destination; `status --all` lists them.
     #[arg(
         long,
         global = true,
-        env = "BZCLIENT_PREFIX",
+        env = "BZCLIENT_PROFILE",
         default_value = "default"
     )]
-    prefix: String,
+    profile: String,
     /// Worker threads for hashing/encryption (default: all cores but one).
     #[arg(long, global = true)]
     threads: Option<usize>,
-    /// Whether --backup/--prefix/BZCLIENT_PREFIX named a backup (else `restore` and `ls` pick one).
+    /// Whether --profile/BZCLIENT_PROFILE named a backup (else the command picks the
+    /// only one, see [`resolve_backup`]).
     #[arg(skip)]
-    prefix_explicit: bool,
+    profile_explicit: bool,
+    /// Whether --profile was typed. `remove` insists: an exported BZCLIENT_PROFILE
+    /// must not decide what gets removed.
+    #[arg(skip)]
+    profile_typed: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -69,7 +74,7 @@ enum Cmd {
     /// Sign in (password → SMS/TOTP) and register this machine as a backup host.
     Signin {
         /// Destination: your server's URL (e.g. https://backup.example.com), or `production`
-        /// for Backblaze. Recorded in the prefix; defaults to the prefix's recorded server.
+        /// for Backblaze. Recorded in the profile; defaults to the profile's recorded server.
         #[arg(long, env = "BZCLIENT_SERVER")]
         server: Option<String>,
         #[arg(long)]
@@ -77,6 +82,9 @@ enum Cmd {
         /// Host name to register (default: this machine's name).
         #[arg(long)]
         host: Option<String>,
+        /// What to call this backup, spaces and all ("Home NAS"). `--profile` stays its id.
+        #[arg(long)]
+        label: Option<String>,
         /// Password (prefer the prompt; the env var avoids shell history).
         #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
         password: Option<String>,
@@ -89,7 +97,7 @@ enum Cmd {
         json: bool,
         /// Register again even though this backup is already registered. The old keys are
         /// kept (under keys/old), but files already uploaded can no longer be restored
-        /// through this backup; usually you want `recover` or a new --backup name instead.
+        /// through this backup; usually you want `recover` or a new --profile name instead.
         #[arg(long)]
         force: bool,
     },
@@ -101,7 +109,7 @@ enum Cmd {
         filters: Filters,
     },
     /// Scan, then upload everything new or changed. Records the paths and excludes in the
-    /// prefix, so a later bare `backup` (or `backup --all`) replays them.
+    /// profile, so a later bare `backup` (or `backup --all`) replays them.
     /// Uploads to Backblaze are experimental.
     Backup {
         #[command(flatten)]
@@ -112,7 +120,7 @@ enum Cmd {
         upload: UploadArgs,
     },
     /// Back up, then keep backing up as files change (event-driven; idle ≈ 0 CPU).
-    /// With --all, one watch loop per prefix shares the --threads budget.
+    /// With --all, one watch loop per profile shares the --threads budget.
     Watch {
         #[command(flatten)]
         sources: Sources,
@@ -156,7 +164,7 @@ enum Cmd {
     /// re-read the server catalog, skip past every fileId the server may hold, and resume
     /// uploads. Until then `moved` health holds and nothing uploads.
     Takeover,
-    /// Stop backing up `--backup <name>` from this machine. Its keys and index move to
+    /// Stop backing up `--profile <name>` from this machine. Its keys and index move to
     /// `<data>/removed/`; nothing is deleted, and files already uploaded stay on the server.
     Remove,
     /// Set up (or rotate) this backup's recovery key: a new data key wrapped by a new recovery key,
@@ -172,13 +180,13 @@ enum Cmd {
         cmd: SourcesCmd,
     },
     /// Recover a self-hosted backup onto this machine. Sign in, pick the backup, and enter
-    /// its recovery key. Rebuilds the index into an unused --prefix for `restore` and `backup`.
+    /// its recovery key. Rebuilds the index into an unused --profile for `restore` and `backup`.
     Recover {
         #[arg(long, env = "BZCLIENT_SERVER")]
         server: String,
         #[arg(long)]
         email: String,
-        /// The backup to recover: its name (prefix name on the old machine) or hguid.
+        /// The backup to recover: its name (profile name on the old machine) or hguid.
         /// Omit when the account has only one recoverable backup.
         #[arg(long)]
         backup: Option<String>,
@@ -200,7 +208,7 @@ enum Cmd {
     /// Backup State"): same hguid and host key, its backup log and fileIds continued, and every
     /// file it already uploaded known, so only new and changed files are uploaded next.
     /// `--dry-run` only reads and reports. Stop and disable the official client first. Creates
-    /// the backup named by `--backup` (default `default`), which must not exist yet. Nothing is
+    /// the backup named by `--profile` (default `default`), which must not exist yet. Nothing is
     /// sent to Backblaze and nobody is signed in (docs/approach/protocol-parity.md).
     Inherit {
         /// Read and report only: change nothing, create nothing.
@@ -269,7 +277,7 @@ enum Cmd {
     },
     /// Show identity and index state (use --all for every backup, --check for health conditions).
     Status {
-        /// Summarize every prefix under --data, not just the active one.
+        /// Summarize every profile under --data, not just the active one.
         #[arg(long)]
         all: bool,
         /// Evaluate backup health conditions:
@@ -336,13 +344,13 @@ enum SourcesCmd {
     },
 }
 
-/// Which paths a scan/backup/watch covers: explicit paths (recorded in the prefix), none (replay
-/// the prefix's recorded paths), or `--all` (every prefix, each with its recorded paths).
+/// Which paths a scan/backup/watch covers: explicit paths (recorded in the profile), none (replay
+/// the profile's recorded paths), or `--all` (every profile, each with its recorded paths).
 #[derive(Args)]
 struct Sources {
-    /// Paths to cover (omit to reuse the paths recorded for this prefix).
+    /// Paths to cover (omit to reuse the paths recorded for this profile).
     paths: Vec<PathBuf>,
-    /// Run for every prefix under --data, each with its recorded paths and excludes.
+    /// Run for every profile under --data, each with its recorded paths and excludes.
     #[arg(long, conflicts_with_all = ["paths", "excludes"])]
     all: bool,
 }
@@ -365,13 +373,16 @@ struct UploadArgs {
 }
 
 struct Ctx {
-    /// The active prefix: its keys, identity, index and metadata.
+    /// The active profile: its keys, identity, index and metadata.
     profile: Profile,
-    /// One runtime shared by every prefix (`watch --all` runs a loop per prefix).
+    /// One runtime shared by every profile (`watch --all` runs a loop per profile).
     rt: Arc<tokio::runtime::Runtime>,
-    /// Serializes upload passes across prefixes: sealing already fans out over the shared
+    /// Serializes upload passes across profiles: sealing already fans out over the shared
     /// --threads pool, so concurrent passes would only add memory and network contention.
-    pass_lock: Arc<Mutex<()>>,
+    /// In the daemon a long pass gives way to the others (see [`TURN`]).
+    turns: Arc<Turns>,
+    /// Which backup was opened ([`Profile::instance`]): the name may be reused while we run.
+    instance: String,
     /// Output prefix (`[name] `) when several prefixes report to one terminal.
     tag: String,
     /// Timestamp every line (the daemon's log).
@@ -383,6 +394,16 @@ fn timestamp() -> String {
 }
 
 impl Ctx {
+    /// The backup we opened no longer exists; nothing held open for it may be used again.
+    fn removed(&self) -> bool {
+        self.profile.replaced(&self.instance)
+    }
+
+    /// Removed, or about to be: stop what we're doing and let go of its files.
+    fn leaving(&self) -> bool {
+        self.removed() || self.profile.removal_pending()
+    }
+
     /// The line prefix: timestamp (daemon only) then tag.
     fn lead(&self) -> String {
         if self.stamp {
@@ -393,7 +414,7 @@ impl Ctx {
     }
 
     /// Resolve what to cover: explicit paths are made absolute and recorded (with their
-    /// excludes) in `prefix.json`; no paths replays what was recorded. Roots that are not there
+    /// excludes) in `profile.json`; no paths replays what was recorded. Roots that are not there
     /// (an unplugged drive) are set aside in `Plan::absent` and warned about, not fatal; only
     /// explicit paths that *all* miss are an error (a typo).
     fn plan(&self, paths: &[PathBuf], f: &Filters, record: bool, keep: bool) -> AnyResult<Plan> {
@@ -401,7 +422,7 @@ impl Ctx {
             let meta = self.profile.meta();
             if meta.sources.is_empty() {
                 return Err(format!(
-                    "no paths given and prefix {:?} has none recorded — pass the paths to back up",
+                    "no paths given and profile {:?} has none recorded — pass the paths to back up",
                     self.profile.name
                 )
                 .into());
@@ -443,7 +464,7 @@ impl Ctx {
     }
 }
 
-/// The resolved roots and exclude globs of one prefix's scan/backup/watch.
+/// The resolved roots and exclude globs of one profile's scan/backup/watch.
 struct Plan {
     /// Roots that exist now: scanned and watched.
     roots: Vec<PathBuf>,
@@ -495,7 +516,7 @@ impl Plan {
     }
 }
 
-/// Print a line, tagged with the prefix name when several prefixes share the terminal.
+/// Print a line, tagged with the profile name when several profiles share the terminal.
 macro_rules! say {
     ($ctx:expr, $($arg:tt)*) => {
         println!("{}{}", $ctx.lead(), format_args!($($arg)*))
@@ -510,33 +531,11 @@ macro_rules! warn {
 }
 
 fn main() -> ExitCode {
-    // Recover has its own existing --backup selector for the remote source. Everywhere
-    // else, --backup names the same local destination as --prefix.
-    let backup = clap::Arg::new("local-backup")
-        .long("backup")
-        .value_name("NAME")
-        .help("Select a local backup (alias: --prefix)");
-    let matches = Cli::command()
-        .arg(backup.clone())
-        .mut_subcommands(|cmd| {
-            if cmd.get_name() == "recover" {
-                cmd
-            } else {
-                cmd.arg(backup.clone().global(true))
-            }
-        })
-        .get_matches();
-    let local_backup = matches
-        .subcommand()
-        .filter(|(name, _)| *name != "recover")
-        .and_then(|(_, args)| args.get_one::<String>("local-backup"))
-        .or_else(|| matches.get_one::<String>("local-backup"));
+    let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
-    cli.prefix_explicit = local_backup.is_some()
-        || matches.value_source("prefix") != Some(clap::parser::ValueSource::DefaultValue);
-    if let Some(name) = local_backup {
-        cli.prefix.clone_from(name);
-    }
+    let source = matches.value_source("profile");
+    cli.profile_explicit = source != Some(clap::parser::ValueSource::DefaultValue);
+    cli.profile_typed = source == Some(clap::parser::ValueSource::CommandLine);
     let is_status_check = matches!(cli.cmd, Cmd::Status { check: true, .. });
     match run(cli) {
         Ok(code) => code,
@@ -574,13 +573,14 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         }
         Cmd::Service { cmd } => return service_cmd(cmd, &data_root),
         Cmd::Remove => {
-            if !cli.prefix_explicit {
-                return Err("name the backup to remove: --backup <name>".into());
+            if !cli.profile_typed {
+                return Err("name the backup to remove: --profile <name>".into());
             }
-            let moved = Store::at(&data_root).remove(&cli.prefix)?;
+            let store = Store::at(&data_root);
+            let moved = store.remove(&cli.profile)?;
             println!(
                 "removed backup {:?}; its keys and index are kept in {}",
-                cli.prefix,
+                cli.profile,
                 moved.display()
             );
             return Ok(ExitCode::SUCCESS);
@@ -588,7 +588,12 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         _ => {}
     }
     if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
-        return verify(&data_root, &cli.prefix, paths, *check_sha1);
+        let profile = if cli.profile_explicit {
+            cli.profile.clone()
+        } else {
+            resolve_backup(&Store::at(&data_root), None)?
+        };
+        return verify(&data_root, &profile, paths, *check_sha1);
     }
     if let Cmd::Inherit {
         dry_run,
@@ -606,7 +611,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         if *dry_run {
             return inherit_dry_run(
                 &data_root,
-                &cli.prefix,
+                &cli.profile,
                 from.as_deref(),
                 *verify_sha1,
                 *json,
@@ -615,7 +620,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         }
         return inherit_apply(
             &data_root,
-            &cli.prefix,
+            &cli.profile,
             &InheritArgs {
                 from: from.as_deref(),
                 install_dir: install_dir.as_deref(),
@@ -628,7 +633,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         );
     }
     // Commands that only read or change an existing backup never create one: a typo'd name is
-    // "no such backup", not a fresh empty prefix.
+    // "no such backup", not a fresh empty profile.
     let existing_only = matches!(
         cli.cmd,
         Cmd::Restore { .. }
@@ -643,20 +648,23 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
     } else {
         Store::open(&data_root)?
     };
-    if store.migrate_flat_layout()? {
-        eprintln!("note: migrated existing backup state into prefixes/default");
-    }
 
-    // `status --all` reports across prefixes, so it doesn't select one.
-    if let Cmd::Status {
-        all: true,
-        check,
-        quiet,
-        json,
-        max_age_hours,
-        max_drive_absence_days,
-        notify_cmd,
-    } = &cli.cmd
+    // `status --all` reports across profiles, so it doesn't select one. So does a bare
+    // `status` when there are several: answering for just one would hide a failing other.
+    let several_unnamed = !cli.profile_explicit && store.names()?.len() > 1;
+    let every_backup = matches!(cli.cmd, Cmd::Status { all, .. } if all || several_unnamed);
+    if let (
+        true,
+        Cmd::Status {
+            check,
+            quiet,
+            json,
+            max_age_hours,
+            max_drive_absence_days,
+            notify_cmd,
+            ..
+        },
+    ) = (every_backup, &cli.cmd)
     {
         let limits = HealthLimits::resolve(store.root(), *max_age_hours, *max_drive_absence_days);
         if *json {
@@ -666,7 +674,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         }
         return status_all(
             &store,
-            &cli.prefix,
+            if several_unnamed { "" } else { &cli.profile },
             StatusOptions {
                 check: *check,
                 quiet: *quiet,
@@ -683,14 +691,14 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             .enable_all()
             .build()?,
     );
-    let pass_lock: Arc<Mutex<()>> = Arc::default();
+    let turns: Arc<Turns> = Arc::default();
 
-    // `scan|backup|watch --all` fan out over every prefix with recorded paths.
+    // `scan|backup|watch --all` fan out over every profile with recorded paths.
     match &cli.cmd {
         Cmd::Scan { sources, .. } | Cmd::Backup { sources, .. } | Cmd::Watch { sources, .. }
             if sources.all =>
         {
-            run_all(&cli.cmd, &store, &rt, &pass_lock)?;
+            run_all(&cli.cmd, &store, &rt, &turns)?;
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}
@@ -706,7 +714,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         return run_daemon(
             &store,
             &rt,
-            &pass_lock,
+            &turns,
             *upload,
             *debounce_ms,
             *rescan_hours,
@@ -715,31 +723,37 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         .map(|()| ExitCode::SUCCESS);
     }
 
-    let prefix = match &cli.cmd {
-        Cmd::Restore { path, .. } if !cli.prefix_explicit => resolve_backup(&store, Some(path))?,
-        Cmd::Ls { .. } if !cli.prefix_explicit => resolve_backup(&store, None)?,
-        _ => cli.prefix.clone(),
+    let profile = match &cli.cmd {
+        _ if cli.profile_explicit => cli.profile.clone(),
+        Cmd::Restore { path, .. } => resolve_backup(&store, Some(path))?,
+        Cmd::Ls { .. }
+        | Cmd::Status { .. }
+        | Cmd::Scan { .. }
+        | Cmd::Backup { .. }
+        | Cmd::Watch { .. }
+        | Cmd::Push { .. }
+        | Cmd::Takeover
+        | Cmd::Recovery { .. }
+        | Cmd::Sources { .. } => resolve_backup(&store, None)?,
+        // `signin` and `recover` make a backup: unnamed, it is `default`.
+        _ => cli.profile.clone(),
     };
-    let ctx = open_ctx(
-        &store,
-        &prefix,
-        &rt,
-        &pass_lock,
-        false,
-        false,
-        !existing_only,
-    )?;
+    let ctx = open_ctx(&store, &profile, &rt, &turns, false, false, !existing_only)?;
 
     match cli.cmd {
         Cmd::Signin {
             server,
             email,
             host,
+            label,
             password,
             code,
             json,
             force,
         } => {
+            if let Some(label) = &label {
+                ctx.profile.save_label(label)?;
+            }
             if json {
                 return Ok(signin_json(&ctx, server, &email, host, force));
             }
@@ -836,23 +850,25 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
 
 fn open_ctx(
     store: &Store,
-    prefix: &str,
+    name: &str,
     rt: &Arc<tokio::runtime::Runtime>,
-    pass_lock: &Arc<Mutex<()>>,
+    turns: &Arc<Turns>,
     tagged: bool,
     stamp: bool,
     create: bool,
 ) -> AnyResult<Ctx> {
+    let profile = if create {
+        store.profile(name)?
+    } else {
+        store.existing_profile(name)?
+    };
     Ok(Ctx {
-        profile: if create {
-            store.profile(prefix)?
-        } else {
-            store.existing_profile(prefix)?
-        },
+        instance: profile.instance(),
+        profile,
         rt: Arc::clone(rt),
-        pass_lock: Arc::clone(pass_lock),
+        turns: Arc::clone(turns),
         tag: if tagged {
-            format!("[{prefix}] ")
+            format!("[{name}] ")
         } else {
             String::new()
         },
@@ -873,30 +889,31 @@ fn run_backup(ctx: &Ctx, plan: &Plan, upload: UploadArgs) -> AnyResult<()> {
     plan.note_absent(ctx, &ix);
     let r = scan::scan(&ix, &plan.roots, &ctx.profile.excludes(&plan.excludes)?)?;
     print_scan(ctx, &r);
-    pass(ctx, &ix, upload, Duration::ZERO, None)
+    pass(ctx, &ix, upload, Duration::ZERO, None)?;
+    Ok(())
 }
 
 // ============================================================================
-// --all: every prefix with recorded paths
+// --all: every profile with recorded paths
 // ============================================================================
 
-/// `scan|backup --all` run the prefixes one after another; `watch --all` supervises one watch
-/// loop per prefix on its own thread. Prefixes without recorded paths are skipped (they were
-/// never backed up). One prefix failing doesn't stop the others; the exit status reports it.
+/// `scan|backup --all` run the profiles one after another; `watch --all` supervises one watch
+/// loop per profile on its own thread. Profiles without recorded paths are skipped (they were
+/// never backed up). One profile failing doesn't stop the others; the exit status reports it.
 fn run_all(
     cmd: &Cmd,
     store: &Store,
     rt: &Arc<tokio::runtime::Runtime>,
-    pass_lock: &Arc<Mutex<()>>,
+    turns: &Arc<Turns>,
 ) -> AnyResult<()> {
     let mut ctxs = Vec::new();
     for name in store.names()? {
-        let ctx = open_ctx(store, &name, rt, pass_lock, true, false, true)?;
+        let ctx = open_ctx(store, &name, rt, turns, true, false, false)?;
         let meta = ctx.profile.meta();
         if meta.sources.is_empty() {
             say!(
                 ctx,
-                "skipped: no recorded paths (run `backup <paths>` with this prefix)"
+                "skipped: no recorded paths (run `backup <paths>` with this profile)"
             );
             continue;
         }
@@ -905,7 +922,7 @@ fn run_all(
         ctxs.push((ctx, plan));
     }
     if ctxs.is_empty() {
-        return Err("no prefix has recorded paths yet — run `backup <paths>` first".into());
+        return Err("no profile has recorded paths yet — run `backup <paths>` first".into());
     }
 
     let mut failed = Vec::new();
@@ -953,29 +970,23 @@ fn run_all(
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(format!("failed for prefix(es): {}", failed.join(", ")).into())
+        Err(format!("failed for profile(es): {}", failed.join(", ")).into())
     }
 }
 
 // ============================================================================
-// verify / status --all (read prefixes without creating them)
+// verify / status --all (read profiles without creating them)
 // ============================================================================
 
-/// `status --all`: one line per prefix under --data (replaces a separate list command).
-/// With `--check`, evaluate health conditions for every prefix (or hold `unregistered` when
-/// no prefixes exist) and exit 1 if any prefix has holding conditions.
-fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> AnyResult<ExitCode> {
-    if !profile::valid_name(prefix) {
-        return Err(format!("invalid prefix name {prefix:?}").into());
+/// `status --all`: one line per profile under --data (replaces a separate list command).
+/// With `--check`, evaluate health conditions for every profile (or hold `unregistered` when
+/// no profiles exist) and exit 1 if any profile has holding conditions.
+fn verify(data: &Path, profile: &str, paths: &[PathBuf], check_sha1: bool) -> AnyResult<ExitCode> {
+    if !profile::valid_name(profile) {
+        return Err(format!("invalid profile name {profile:?}").into());
     }
-    let dir = Store::at(data).profile_dir(prefix);
-    // Read pre-prefix installations without migrating them.
-    let dir = if prefix == "default" && !dir.exists() && data.join("index.sqlite").is_file() {
-        data.to_path_buf()
-    } else {
-        dir
-    };
-    let meta = profile::read_meta(&dir, prefix);
+    let dir = Store::at(data).profile_dir(profile);
+    let meta = profile::read_meta(&dir, profile);
     let paths = if paths.is_empty() {
         meta.sources.iter().map(PathBuf::from).collect()
     } else {
@@ -985,7 +996,7 @@ fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> Any
         return Err("no paths given and backup has no recorded sources".into());
     }
     let ix = Index::open_read_only(&dir.join("index.sqlite"))
-        .map_err(|e| format!("cannot open the index of backup {prefix:?}: {e}"))?;
+        .map_err(|e| format!("cannot open the index of backup {profile:?}: {e}"))?;
     let excludes = Excludes::with_defaults(&meta.excludes, &[data])?;
     let plan = Plan::from_sources(&paths, Vec::new())?;
     if plan.roots.is_empty() {
@@ -1013,7 +1024,7 @@ fn verify(data: &Path, prefix: &str, paths: &[PathBuf], check_sha1: bool) -> Any
 /// `inherit --dry-run`: read the official client's state and report. Creates nothing, anywhere.
 fn inherit_dry_run(
     data: &Path,
-    prefix: &str,
+    profile: &str,
     from: Option<&Path>,
     verify_sha1: bool,
     json: bool,
@@ -1029,15 +1040,10 @@ fn inherit_dry_run(
         );
     };
     // The Glaze index, if this backup has one: read-only, as `verify` opens it.
-    if !profile::valid_name(prefix) {
-        return Err(format!("invalid prefix name {prefix:?}").into());
+    if !profile::valid_name(profile) {
+        return Err(format!("invalid profile name {profile:?}").into());
     }
-    let dir = Store::at(data).profile_dir(prefix);
-    let dir = if prefix == "default" && !dir.exists() && data.join("index.sqlite").is_file() {
-        data.to_path_buf()
-    } else {
-        dir
-    };
+    let dir = Store::at(data).profile_dir(profile);
     let opts = inherit::Options {
         samples,
         verify_sha1,
@@ -1070,9 +1076,9 @@ struct InheritArgs<'a> {
     json: bool,
 }
 
-/// `inherit` without `--dry-run`: take over the official client's backup into `--backup`.
+/// `inherit` without `--dry-run`: take over the official client's backup into `--profile`.
 /// Exit 2 when it refuses (nothing written), 1 when it fails.
-fn inherit_apply(data: &Path, prefix: &str, a: &InheritArgs<'_>) -> AnyResult<ExitCode> {
+fn inherit_apply(data: &Path, profile: &str, a: &InheritArgs<'_>) -> AnyResult<ExitCode> {
     use bzengine::inherit::{self, ApplyError};
     let default = inherit::default_bzdata();
     let Some(bzdata) = a.from.map(Path::to_path_buf).or(default) else {
@@ -1085,7 +1091,7 @@ fn inherit_apply(data: &Path, prefix: &str, a: &InheritArgs<'_>) -> AnyResult<Ex
     let processes = inherit::running_official_processes;
     let req = inherit::ApplyRequest {
         data_root: data,
-        prefix,
+        profile,
         bzdata: &bzdata,
         install_dir: a.install_dir,
         public_key: a.public_key,
@@ -1138,12 +1144,12 @@ fn status_all(store: &Store, active: &str, options: StatusOptions<'_>) -> AnyRes
         if check {
             let holds = vec![(
                 "unregistered",
-                "no prefixes under this --data root yet — run `bzclient signin`".to_string(),
+                "no profiles under this --data root yet — run `bzclient signin`".to_string(),
             )];
             print_holds("", &holds);
             return Ok(ExitCode::from(1));
         }
-        println!("no prefixes yet — run a command with --prefix <name> (or just `backup`)");
+        println!("no profiles yet — run a command with --profile <name> (or just `backup`)");
         return Ok(ExitCode::SUCCESS);
     }
     let mut any_holds = false;
@@ -1266,7 +1272,7 @@ fn signin(
     code: Option<String>,
     force: bool,
 ) -> AnyResult<()> {
-    let _prefix_lock = ctx.profile.lock()?;
+    let _profile_lock = ctx.profile.lock()?;
     // Fail fast, before any prompt: signing in again would orphan the files already uploaded.
     profile::ensure_can_register(&ctx.profile, force)?;
     // Resolve the destination first: fail fast, before generating keys.
@@ -1298,7 +1304,7 @@ fn signin(
         id.license.as_deref().unwrap_or("-")
     );
     println!(
-        "prefix {:?}: state in {}",
+        "profile {:?}: state in {}",
         ctx.profile.name,
         ctx.profile.root.display()
     );
@@ -1415,7 +1421,7 @@ fn signin_json_run(
     host: Option<String>,
     force: bool,
 ) -> AnyResult<()> {
-    let _prefix_lock = ctx.profile.lock()?;
+    let _profile_lock = ctx.profile.lock()?;
     // A fatal, non-retryable error event (and exit 1) before any challenge is sent.
     profile::ensure_can_register(&ctx.profile, force)?;
     let server = server
@@ -1511,7 +1517,7 @@ fn print_recovery_key(rk: &RecoveryKey) {
 /// The new recovery key is printed the moment the server holds the envelope, before the catalog
 /// is republished, so a failed publication can't strand a key the user never saw.
 fn recovery_setup(ctx: &Ctx, json: bool) -> AnyResult<()> {
-    let _prefix_lock = ctx.profile.lock()?;
+    let _profile_lock = ctx.profile.lock()?;
     let shown: std::cell::RefCell<Option<(String, usize)>> = std::cell::RefCell::new(None);
     let outcome = ctx
         .rt
@@ -1560,7 +1566,7 @@ fn recovery_setup(ctx: &Ctx, json: bool) -> AnyResult<()> {
 
 /// `sources set`: record new sources (keeping the excludes) without scanning or uploading.
 fn sources_set(ctx: &Ctx, paths: &[PathBuf]) -> AnyResult<()> {
-    let _prefix_lock = ctx.profile.lock()?;
+    let _profile_lock = ctx.profile.lock()?;
     let mut meta = ctx.profile.meta();
     let plan = Plan::from_sources(paths, meta.excludes.clone())?;
     meta.sources = plan
@@ -1582,7 +1588,7 @@ fn sources_set(ctx: &Ctx, paths: &[PathBuf]) -> AnyResult<()> {
 
 /// `takeover`: move a backup copied from another Mac to this one.
 fn takeover(ctx: &Ctx) -> AnyResult<()> {
-    let _prefix_lock = ctx.profile.lock()?;
+    let _profile_lock = ctx.profile.lock()?;
     let t = ctx.rt.block_on(profile::takeover(&ctx.profile))?;
     if t.catalog_read {
         say!(
@@ -1617,6 +1623,7 @@ fn recover(
     answers: &Answers,
     recovery_key: Option<String>,
 ) -> AnyResult<()> {
+    let _profile_lock = ctx.profile.lock()?;
     let host = profile::default_host_name();
     let outcome = ctx.rt.block_on(profile::recover(
         &ctx.profile,
@@ -1654,7 +1661,7 @@ fn recover(
             }
             say!(
                 ctx,
-                "recovered backup {hguid} into prefix {:?}: {files} file(s) across {} drive(s).\n  \
+                "recovered backup {hguid} into profile {:?}: {files} file(s) across {} drive(s).\n  \
                  `bzclient restore <path> --to <dest>` restores files; `bzclient backup <paths>` continues\n  \
                  this backup from this machine.",
                 ctx.profile.name,
@@ -1721,22 +1728,26 @@ fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
 /// One upload pass. `catalog_interval` throttles catalog publication (watch and daemon pass the
 /// configured interval); one-off commands pass zero, so the backup is recoverable when they end.
 ///
-/// `stop` (the daemon's supervisor) lets the pass end cleanly after the batch in flight commits;
-/// one-off commands pass `None` and always run to completion.
+/// A pass ends cleanly after the batch in flight when its backup is being removed. In the daemon
+/// (`stop` is its supervisor) it also ends when asked to stop or pause, and after [`TURN`] if
+/// another backup is waiting. Returns whether it ended early with files still to send.
 fn pass(
     ctx: &Ctx,
     ix: &Index,
     args: UploadArgs,
     catalog_interval: Duration,
     stop: Option<&Supervisor>,
-) -> AnyResult<()> {
+) -> AnyResult<bool> {
     // Chunk and batch sizing is the official client's, not a setting.
     let opts = UploadOptions::default();
-    // One pass at a time across prefixes (see `Ctx::pass_lock`); a poisoned lock is harmless.
-    let _guard = ctx
-        .pass_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // One pass at a time across profiles (see `Ctx::turns`).
+    let halted = || stop.is_some_and(|s| s.should_stop() || s.paused());
+    let Some(_turn) = ctx.turns.wait(|| halted() || ctx.leaving()) else {
+        return Ok(true);
+    };
+    if let Some(s) = stop {
+        s.set_phase(&ctx.profile.name, DaemonState::Uploading);
+    }
     if args.dry_run {
         let backblaze = ctx.profile.targets_backblaze();
         // Chunks are compressed on both destinations, so the size is an upper bound.
@@ -1751,10 +1762,14 @@ fn pass(
             "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), at most {} bytes on the wire",
             p.files, p.plaintext_bytes, p.chunks, p.batches, p.wire_bytes
         );
-        return Ok(());
+        return Ok(false);
     }
-    let _prefix_lock = ctx.profile.lock()?;
-    if !ctx.profile.root.is_dir() {
+    if ctx.leaving() {
+        return Err("this backup was removed".into());
+    }
+    let _profile_lock = ctx.profile.lock()?;
+    // Checked again under the lock: it may have gone while we waited for it.
+    if ctx.leaving() {
         return Err("this backup was removed".into());
     }
     // A profile copied from another Mac must not upload as that Mac (`takeover` fixes it).
@@ -1767,7 +1782,12 @@ fn pass(
     let public_key = ctx.profile.public_key()?;
     let catalog_key = ctx.profile.catalog_key();
     let bz_done_dir = bzengine::bzdone::log_dir(&ctx.profile.root);
-    let stop_fn = || stop.is_some_and(Supervisor::should_stop);
+    let started = Instant::now();
+    let stop_fn = || {
+        halted()
+            || ctx.profile.removal_pending()
+            || (stop.is_some() && started.elapsed() >= TURN && ctx.turns.others_waiting())
+    };
     let r = ctx.rt.block_on(upload_pass(
         ix,
         id,
@@ -1781,7 +1801,7 @@ fn pass(
                 min_interval: catalog_interval,
             }),
             done_log: Some(&bz_done_dir),
-            stop: stop.map(|_| &stop_fn as &dyn Fn() -> bool),
+            stop: Some(&stop_fn),
         },
         |_| {},
     ))?;
@@ -1846,7 +1866,7 @@ fn pass(
     if r.interrupted {
         say!(
             ctx,
-            "  stopping: the rest stays pending and resumes on the next start"
+            "  stopping here: the rest stays pending and resumes later"
         );
     }
     if r.stopped_early {
@@ -1856,13 +1876,15 @@ fn pass(
             args.max_failures
         );
     }
-    Ok(())
+    Ok(r.interrupted)
 }
 
 // ============================================================================
 // watch / status
 // ============================================================================
 
+/// How long one backup uploads while another waits, before the daemon gives the other a turn.
+const TURN: Duration = Duration::from_secs(60);
 /// How long the daemon waits before retrying a failed pass or an unwatchable backup.
 const RETRY_AFTER: Duration = Duration::from_secs(120);
 /// How often a daemon's watch loop wakes to poll for pause, stop and recorded-source changes.
@@ -1934,7 +1956,6 @@ fn watch(
         }
         owed.pass = false;
         owed.retry_at = None;
-        phase(DaemonState::Uploading);
         let r = pass(ctx, &ix, args, catalog_interval, sup);
         if let Some(s) = sup {
             s.finish_pass(name, r.as_ref().err().map(ToString::to_string));
@@ -1942,7 +1963,9 @@ fn watch(
         if r.is_err() && sup.is_some() {
             owed.retry_at = Some(Instant::now() + RETRY_AFTER);
         }
-        r
+        // Cut short (paused, or another backup's turn): the rest is still owed.
+        owed.pass = matches!(r, Ok(true)) && sup.is_some();
+        r.map(|_| ())
     };
     let mut owed = Owed {
         pass: false,
@@ -1954,14 +1977,12 @@ fn watch(
     };
 
     full_scan()?;
-    match attempt(&mut owed) {
-        Err(e) if sup.is_none() => return Err(e),
-        Err(e) => warn!(
-            ctx,
-            "upload pass failed: {e}; retrying in {}s",
-            RETRY_AFTER.as_secs()
-        ),
-        Ok(()) => {}
+    // The daemon makes the first pass from the watch loop's first tick, so changes are already
+    // being watched while it uploads or waits for its turn.
+    if sup.is_some() {
+        owed.pass = true;
+    } else {
+        attempt(&mut owed)?;
     }
     say!(
         ctx,
@@ -1982,6 +2003,10 @@ fn watch(
         }
     );
     bzengine::watch::watch_with_tick(roots, Duration::from_millis(debounce_ms), TICK, |event| {
+        // Checked on every event, not just ticks: a busy folder may never leave a quiet one.
+        if ctx.leaving() {
+            return Ok(false);
+        }
         match event {
             WatchEvent::Changed(paths) => {
                 phase(DaemonState::Scanning);
@@ -2030,9 +2055,6 @@ fn watch(
                 if s.should_stop() {
                     return Ok(false);
                 }
-                if !ctx.profile.root.is_dir() {
-                    return Ok(false);
-                }
                 if now >= owed.next_meta_check {
                     owed.next_meta_check = now + ROOTS_CHECK;
                     let meta = ctx.profile.meta();
@@ -2079,7 +2101,7 @@ fn watch(
         Ok(true)
     })?;
     // Stopping cleanly (daemon shutdown, changed sources): don't leave the catalog behind.
-    if !args.dry_run && ctx.profile.root.is_dir() {
+    if !args.dry_run && !ctx.leaving() {
         flush_pending_catalog(ctx, &ix);
     }
     Ok(())
@@ -2097,15 +2119,17 @@ fn flush_pending_catalog(ctx: &Ctx, ix: &Index) {
     if ctx.profile.check_machine().ok() == Some(MachineCheck::Moved) {
         return; // never publish a catalog for another Mac's backup
     }
-    let _guard = ctx
-        .pass_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(_turn) = ctx.turns.wait(|| ctx.leaving()) else {
+        return;
+    };
     let result = ctx
         .profile
         .lock()
         .map_err(Into::into)
-        .and_then(|_prefix_lock| {
+        .and_then(|_profile_lock| {
+            if ctx.leaving() {
+                return Ok(None);
+            }
             let id = ctx.profile.identity()?;
             ctx.rt
                 .block_on(flush_catalog(
@@ -2153,17 +2177,21 @@ fn supervise_backup(
 ) {
     let name = ctx.profile.name.as_str();
     while !sup.should_stop() {
-        if !ctx.profile.root.is_dir() {
+        if ctx.removed() {
             say!(ctx, "backup removed; no longer watching it");
             sup.remove_backup(name);
             return;
+        }
+        if ctx.profile.removal_pending() {
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
         }
         // A profile copied from another Mac stays idle (and says so) until `takeover`.
         match ctx.profile.check_machine() {
             Ok(MachineCheck::Moved) => {
                 warn!(
                     ctx,
-                    "{}; not uploading (run `bzclient takeover --backup {name}`)",
+                    "{}; not uploading (run `bzclient takeover --profile {name}`)",
                     profile::MOVED_DETAIL
                 );
                 sup.set_error(name, Some(profile::MOVED_DETAIL.to_string()));
@@ -2182,13 +2210,20 @@ fn supervise_backup(
                 .and_then(|plan| watch(ctx, &plan, args, debounce_ms, Some(sup), rescan))
         };
         if let Err(e) = r {
+            // A failure caused by the removal is not one to report.
+            if ctx.leaving() {
+                continue;
+            }
             warn!(
                 ctx,
                 "backup stopped: {e}; retrying in {}s",
                 RETRY_AFTER.as_secs()
             );
             sup.set_error(name, Some(e.to_string()));
-            sleep_unless_stopped(sup, RETRY_AFTER);
+            let until = Instant::now() + RETRY_AFTER;
+            while Instant::now() < until && !sup.should_stop() && !ctx.leaving() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
     }
 }
@@ -2218,7 +2253,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
 fn run_daemon(
     store: &Store,
     rt: &Arc<tokio::runtime::Runtime>,
-    pass_lock: &Arc<Mutex<()>>,
+    turns: &Arc<Turns>,
     args: UploadArgs,
     debounce_ms: u64,
     rescan_hours: u64,
@@ -2253,7 +2288,7 @@ fn run_daemon(
     ));
     type Running = Vec<(String, std::thread::JoinHandle<()>)>;
     let start = |name: &str, running: &mut Running| -> AnyResult<()> {
-        let ctx = open_ctx(store, name, rt, pass_lock, true, true, true)?;
+        let ctx = open_ctx(store, name, rt, turns, true, true, false)?;
         let sup = Arc::clone(&sup);
         running.push((
             name.to_string(),
@@ -2414,8 +2449,8 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path, version: Option<&str>) -> AnyResul
     Ok(())
 }
 
-/// The backup `restore`/`ls` should use when none was named: the only one, or for `restore` the
-/// one whose index holds `path`. Several candidates (or none) is a clear error.
+/// The backup to use when none was named: the only one (`default` if there is none yet), or for
+/// `restore` the one whose index holds `path`. Otherwise a clear error naming the choices.
 fn resolve_backup(store: &Store, path: Option<&Path>) -> AnyResult<String> {
     let names = store.names()?;
     if names.len() <= 1 {
@@ -2424,7 +2459,7 @@ fn resolve_backup(store: &Store, path: Option<&Path>) -> AnyResult<String> {
     }
     let Some(path) = path else {
         return Err(format!(
-            "several backups here ({}): choose one with --backup <name>",
+            "several backups here ({}): choose one with --profile <name>",
             names.join(", ")
         )
         .into());
@@ -2443,13 +2478,13 @@ fn resolve_backup(store: &Store, path: Option<&Path>) -> AnyResult<String> {
     match holding.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(format!(
-            "no backup holds {key} (backups here: {}); name one with --backup <name> if it was \
+            "no backup holds {key} (backups here: {}); name one with --profile <name> if it was \
              backed up from another path",
             names.join(", ")
         )
         .into()),
         many => Err(format!(
-            "{key} is in several backups ({}): choose one with --backup <name>",
+            "{key} is in several backups ({}): choose one with --profile <name>",
             many.iter()
                 .map(|n| n.as_str())
                 .collect::<Vec<_>>()
@@ -2542,7 +2577,7 @@ fn ls(ctx: &Ctx, under: Option<&Path>, json: bool) -> AnyResult<ExitCode> {
 }
 
 /// Print holding conditions to stderr in the `status --check` format, with an optional
-/// per-prefix tag (`status --all --check`).
+/// per-profile tag (`status --all --check`).
 fn print_holds(tag: &str, holds: &[(&'static str, String)]) {
     for (cond, detail) in holds {
         eprintln!("{tag}{:<13} {}: {detail}", cond, cond.to_ascii_uppercase());
@@ -2581,13 +2616,13 @@ fn health_report(
 fn notify_transitions(
     command: Option<&Path>,
     dir: &Path,
-    prefix: &str,
+    profile: &str,
     holds: &[HealthCondition],
 ) -> AnyResult<()> {
     let Some(command) = command else {
         return Ok(());
     };
-    // Serialize a prefix's notifications across concurrent status invocations. The OS
+    // Serialize a profile's notifications across concurrent status invocations. The OS
     // releases the lock even if a process exits between running the hook and storing it.
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -2605,8 +2640,8 @@ fn notify_transitions(
         let current = holds.iter().find(|(condition, _)| condition == name);
         let label = name.to_ascii_uppercase();
         let message = match (current, previous) {
-            (Some((_, detail)), None) => format!("{prefix}: {label} -- {detail}"),
-            (None, Some(detail)) => format!("{prefix}: RESOLVED: {label} (was: {detail})"),
+            (Some((_, detail)), None) => format!("{profile}: {label} -- {detail}"),
+            (None, Some(detail)) => format!("{profile}: RESOLVED: {label} (was: {detail})"),
             _ => continue,
         };
         let status = std::process::Command::new(command).arg(message).status()?;
@@ -2617,7 +2652,7 @@ fn notify_transitions(
                 std::fs::remove_file(marker)?;
             }
         } else {
-            eprintln!("notification hook exited with {status} for {prefix}/{name}");
+            eprintln!("notification hook exited with {status} for {profile}/{name}");
         }
     }
     Ok(())
@@ -2703,7 +2738,7 @@ fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
         }
     }
     out(&format!(
-        "prefix: {} (state: {})",
+        "profile: {} (state: {})",
         ctx.profile.name,
         ctx.profile.root.display()
     ));

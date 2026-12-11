@@ -30,8 +30,9 @@ public enum OverallState: Equatable {
         let active = report.backups.filter(\.isRegistered)
         if active.isEmpty { return .notSetUp }
 
-        // A registered backup with no folders can't back anything up, and a daemon has nothing to run.
-        if let unfinished = active.first(where: \.hasNoSources) { return .needsSetupFinish(backup: unfinished.name) }
+        // With no folders anywhere there is nothing to back up and a daemon has nothing to run. One
+        // unfinished backup beside working ones is a problem to fix, not a reason to block the rest.
+        if active.allSatisfy(\.hasNoSources) { return .needsSetupFinish(backup: active[0].name) }
         if let moved = active.first(where: \.isMoved) { return .movedToAnotherMac(backup: moved.name) }
 
         let daemon = report.daemon
@@ -41,10 +42,15 @@ public enum OverallState: Equatable {
         if active.contains(where: \.hasPermissionProblem) { return .needsFullDiskAccess }
 
         let working = daemon?.isWorking == true
-        let problems = active.flatMap { $0.activeProblems(daemonWorking: working) }
+        // With several backups, say which one has the problem.
+        let problems = active.flatMap { b -> [String] in
+            let texts = b.hasNoSources ? ["No folders chosen yet"]
+                                       : b.activeProblems(daemonWorking: working).map(\.text)
+            return active.count > 1 ? texts.map { "\(b.displayName): \($0)" } : texts
+        }
         if let first = problems.first {
             let extra = problems.count - 1
-            return .needsAttention(extra > 0 ? "\(first.text) (and \(extra) more)" : first.text)
+            return .needsAttention(extra > 0 ? "\(first) (and \(extra) more)" : first)
         }
         if let err = daemon?.lastError, !err.isEmpty { return .needsAttention(err) }
 

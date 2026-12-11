@@ -29,6 +29,8 @@ public final class SetupCoordinator: ObservableObject {
         case editFolders(backup: String)
         /// Show a recovery key: a new one (`recovery setup`) or one never confirmed.
         case recoveryKey(backup: String)
+        /// Sign in to one more backup beside the existing ones.
+        case addBackup
     }
 
     public enum DestinationChoice: Equatable { case glazeServer, backblaze }
@@ -39,6 +41,11 @@ public final class SetupCoordinator: ObservableObject {
     @Published public var serverURL = ""
     @Published public var email = ""
     @Published public var backupName: String
+    /// What the user calls a backup being added.
+    @Published public var displayName = ""
+    /// The backups already there, while adding one.
+    @Published public private(set) var existingBackups: [BackupStatus] = []
+    private let defaultName: String
     /// The text field for the current challenge (password or code).
     @Published public var answer = ""
     @Published public private(set) var folders: [String]
@@ -72,6 +79,7 @@ public final class SetupCoordinator: ObservableObject {
                 homeFolder: String = NSHomeDirectory()) {
         self.runner = runner
         self.backupName = backupName
+        self.defaultName = backupName
         self.folders = [homeFolder]
     }
 
@@ -103,6 +111,23 @@ public final class SetupCoordinator: ObservableObject {
         sanitizeBackupName(computerName ?? "")
     }
 
+    /// An id for a new backup made from its display name, not used by any in `taken`.
+    nonisolated public static func newBackupID(_ displayName: String, taken: [String]) -> String {
+        let base = sanitizeBackupName(displayName, fallback: "backup")
+        let used = Set(taken.map { $0.lowercased() })
+        var id = base
+        var n = 1
+        while used.contains(id.lowercased()) { n += 1; id = "\(base)-\(n)" }
+        return id
+    }
+
+    private var trimmedDisplayName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Another backup already goes by this name.
+    public var isNameTaken: Bool {
+        purpose == .addBackup
+            && existingBackups.contains { $0.displayName.caseInsensitiveCompare(trimmedDisplayName) == .orderedSame }
+    }
+
     /// An http(s) URL with a host, or nil.
     nonisolated public static func validateServerURL(_ text: String) -> URL? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,7 +151,9 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     public var isBackblaze: Bool { (registration?.destination ?? (choice == .backblaze ? "backblaze" : "glaze")) == "backblaze" }
-    public var canContinueDestination: Bool { serverArgument != nil }
+    public var canContinueDestination: Bool {
+        serverArgument != nil && (purpose != .addBackup || (!trimmedDisplayName.isEmpty && !isNameTaken))
+    }
     public var canSubmitEmail: Bool { Self.looksLikeEmail(email) && !isBusy }
     public var canSubmitAnswer: Bool { !answer.isEmpty && !isBusy }
     public var canContinueRecovery: Bool { recoveryConfirmed }
@@ -134,7 +161,7 @@ public final class SetupCoordinator: ObservableObject {
     public var hasUnsavedRecoveryKey: Bool { recoveryKey != nil && !recoveryConfirmed }
     public var backupInUse: String? {
         switch purpose {
-        case .setup: return registration?.backup ?? backupName
+        case .setup, .addBackup: return registration?.backup ?? backupName
         case .finishSetup(let b), .editFolders(let b), .recoveryKey(let b): return b
         }
     }
@@ -148,10 +175,14 @@ public final class SetupCoordinator: ObservableObject {
 
     public func continueFromDestination() {
         guard canContinueDestination else {
-            errorMessage = "Enter the address of your Glaze server, starting with https://"
+            errorMessage = serverArgument == nil ? "Enter the address of your Glaze server, starting with https://"
+                                                 : "Give this backup a name no other backup has."
             return
         }
         errorMessage = nil
+        if purpose == .addBackup {
+            backupName = Self.newBackupID(trimmedDisplayName, taken: existingBackups.map(\.name))
+        }
         step = .email
     }
 
@@ -172,7 +203,8 @@ public final class SetupCoordinator: ObservableObject {
         let s = SigninSession(binary: runner.binary, dataDirectory: runner.dataDirectory,
                               environment: runner.baseEnvironment,
                               backup: backupName, server: server,
-                              email: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                              email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                              label: purpose == .addBackup ? trimmedDisplayName : nil)
         do { try s.start() } catch {
             isBusy = false
             errorMessage = "Can't run bzclient: \(error.localizedDescription)"
@@ -241,6 +273,8 @@ public final class SetupCoordinator: ObservableObject {
 
     public func removeFolder(_ path: String) { folders.removeAll { $0 == path } }
 
+    public func addFolders(from backup: BackupStatus) { addFolders(backup.sources) }
+
     public func continueFromFolders() {
         guard !folders.isEmpty else { errorMessage = "Choose at least one folder to back up."; return }
         errorMessage = nil
@@ -271,7 +305,7 @@ public final class SetupCoordinator: ObservableObject {
 
     // MARK: New recovery key
 
-    /// `bzclient --backup N recovery setup`: the old key stops working, a new one is printed once.
+    /// `bzclient --profile N recovery setup`: the old key stops working, a new one is printed once.
     public func createNewRecoveryKey() {
         guard case .recoveryKey(let name) = purpose, step == .newKeyIntro, !isBusy else { return }
         guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
@@ -281,10 +315,10 @@ public final class SetupCoordinator: ObservableObject {
         keyTask = Task { [self] in
             let outcome: Result<NewRecoveryKey, SetupError>
             do {
-                let r = try await runner.run(["--backup", name, "recovery", "setup", "--json"], timeout: CommandTimeout.medium)
+                let r = try await runner.run(["--profile", name, "recovery", "setup", "--json"], timeout: CommandTimeout.medium)
                 if !r.succeeded { outcome = .failure(SetupError(r.failureMessage)) }
                 else if let key = RecoveryKeyParser.parse(r.stdout) { outcome = .success(key) }
-                else { outcome = .failure(SetupError("Glaze couldn't read the new recovery key from the engine's output. Run “bzclient --backup \(name) recovery setup” in Terminal to see it.")) }
+                else { outcome = .failure(SetupError("Glaze couldn't read the new recovery key from the engine's output. Run “bzclient --profile \(name) recovery setup” in Terminal to see it.")) }
             } catch {
                 outcome = .failure(SetupError("Can't run bzclient: \(error.localizedDescription)"))
             }
@@ -313,6 +347,19 @@ public final class SetupCoordinator: ObservableObject {
         guard step == .destination || step == .done else { return step != .destination }
         let registered = report?.backups.filter(\.isRegistered) ?? []
         func status(_ name: String) -> BackupStatus? { registered.first { $0.name == name } }
+        // An unconfirmed key comes before adding another: the app holds only one.
+        // With no backup yet there is nothing to add to: the plain first-run setup is what's wanted.
+        if pending == nil, !registered.isEmpty, case .addBackup(let source)? = request {
+            reset()
+            let from = source.flatMap(status)
+            purpose = .addBackup
+            existingBackups = registered
+            displayName = from.map { "\($0.displayName) copy" } ?? ""
+            folders = from?.sources ?? []
+            email = from?.account ?? ""
+            installsService = report?.daemon?.running != true
+            return true
+        }
         func adopt(_ b: BackupStatus?, name: String) {
             registration = SigninRegistration(backup: name, server: b?.server, destination: b?.destination ?? "glaze",
                                               recovery: b?.recovery)
@@ -339,8 +386,8 @@ public final class SetupCoordinator: ObservableObject {
             adopt(status(name), name: name); purpose = .editFolders(backup: name); installsService = false; step = .folders
         case .newRecoveryKey(let name)?:
             adopt(status(name), name: name); purpose = .recoveryKey(backup: name); step = .newKeyIntro
-        case .showRecoveryKey?:
-            return false // nothing pending (already confirmed)
+        case .showRecoveryKey?, .addBackup?:
+            return false // nothing pending (already confirmed); adding was handled above
         case nil:
             guard let b = registered.first(where: \.hasNoSources) else { return false }
             adopt(b, name: b.name); purpose = .finishSetup(backup: b.name); step = .folders
@@ -368,7 +415,7 @@ public final class SetupCoordinator: ObservableObject {
         let name = backupInUse ?? backupName
         do {
             finishStatus = "Looking through your folders…"
-            let sources = try await runner.run(["--backup", name, "sources", "set"] + folders, timeout: CommandTimeout.medium)
+            let sources = try await runner.run(["--profile", name, "sources", "set"] + folders, timeout: CommandTimeout.medium)
             guard sources.succeeded else { errorMessage = sources.failureMessage; return }
             if installsService {
                 finishStatus = "Starting background backups…"
@@ -393,6 +440,7 @@ public final class SetupCoordinator: ObservableObject {
         step = .destination
         purpose = .setup
         choice = .glazeServer
+        backupName = defaultName; displayName = ""; existingBackups = []
         serverURL = ""; email = ""
         folders = [NSHomeDirectory()]
         registration = nil; recoveryKey = nil; recoveryWarning = nil; recoveryConfirmed = false
@@ -406,12 +454,14 @@ public final class SetupCoordinator: ObservableObject {
                                serverURL: String = "", email: String = "", answer: String = "",
                                folders: [String] = ["/Users/me"], recoveryKey: String? = nil,
                                recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
-                               recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false) -> SetupCoordinator {
+                               recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false,
+                               displayName: String = "", existingBackups: [BackupStatus] = []) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me")
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed
         c.recoveryKeySaved = recoveryKeySaved; c.savedFolders = step == .done ? folders : []
         c.recoveryWarning = recoveryWarning
+        c.displayName = displayName; c.existingBackups = existingBackups
         c.errorMessage = errorMessage; c.isBusy = isBusy
         c.registration = SigninRegistration(
             server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),

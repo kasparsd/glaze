@@ -2,7 +2,7 @@
 //! copies `~/.bzclient`) is noticed instead of silently double-uploading as the same host.
 //!
 //! macOS: `IOPlatformUUID` (read with `ioreg`). Linux: `/etc/machine-id`. Windows: the
-//! `MachineGuid` registry value (read with `reg query`). The value is stored in `prefix.json`
+//! `MachineGuid` registry value (read with `reg query`). The value is stored in `profile.json`
 //! at registration and compared on every upload.
 
 use std::sync::OnceLock;
