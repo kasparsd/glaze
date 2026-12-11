@@ -41,7 +41,7 @@
   if (initial.step && setupJumps.some((j) => j.id === initial.step)) setup.jump(initial.step);
 
   $effect(() => {
-    const step = setup.step === 'destination' && !setup.error ? '' : `&step=${setup.jumpId}`;
+    const step = setup.step === 'signin' && !setup.error ? '' : `&step=${setup.jumpId}`;
     const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}${step}`;
     const path = focus ? `${focus.platform}/${focus.surface}` : icons ? 'icons' : showcase ? 'showcase' : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);
@@ -71,9 +71,9 @@
   // "Settings…" in the menu bar lands on the right pane.
   let panes = $state<Record<Platform, PaneId>>({ macos: 'general', windows: 'general', linux: 'general', ios: 'general' });
   const setPane = (p: Platform) => (pane: PaneId) => (panes[p] = pane);
-  // Not set up, Settings opens where the person can act: the Account pane (which holds the setup flow).
+  // Not set up, Settings opens where the person can act: the empty Backups page.
   $effect(() => {
-    const pane: PaneId = store.scenario === 'not-set-up' ? 'account' : 'general';
+    const pane: PaneId = store.scenario === 'not-set-up' ? 'backups' : 'general';
     for (const p of platforms) panes[p] = pane;
     // With several backups, macOS Settings opens on the tab that is about them.
     if (store.scenario === 'multiple') panes.macos = 'backups';
@@ -174,7 +174,7 @@
               </div>
             </figure>
           {:else if s === 'setup' && p !== 'ios'}
-            <div class="cell none"><span>Setup is embedded in Settings › Account while the computer is not set up.</span></div>
+            <div class="cell none"><span>Setup is a dialog over Settings: try Add backup there.</span></div>
           {:else if s === 'setup'}
             <div class="cell none"><span>Sign-in is embedded in the companion app.</span></div>
           {:else if s === 'restore'}

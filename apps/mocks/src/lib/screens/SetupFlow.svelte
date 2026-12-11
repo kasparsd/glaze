@@ -1,40 +1,42 @@
 <script lang="ts">
   /**
    * First-run setup, one step per screen. Mirrors the implemented flow
-   * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift): destination, email, password,
-   * code, recovery key (right after sign-in), folders, finishing, done; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
+   * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift), except that destination, email,
+   * password and code are one sign-in page here (design): then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
-   * macOS shows it in its own window (shells/macos/MacSetupWindow). Windows, Linux and the
-   * iOS companion embed the same flow (design only: no native app yet).
+   * The desktops show it as a sheet over Settings (SetupSheet), which passes `oncancel`; the
+   * app still uses its own window. The iOS companion embeds it. The sheet is design only.
    */
+  import { untrack } from 'svelte';
+  import { slide } from 'svelte/transition';
   import { AppIcon, Checkbox, Icon } from '../ui';
   import { setup, type SetupStepId } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
+  import { backupsView } from '../model/backups.svelte';
   import { folderLabel, terms, usePlatform } from '../model/platform';
   import {
-    backblazeChoiceTitle, challengePrompt, glazeChoiceTitle, menuBarHint, newRecoveryKeyDetail, newRecoveryKeyExplanation,
-    alsoIn, destinationName, newRecoveryKeyTitle, recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
-    setupDoneDetailGlaze, setupDoneTitle, setupDoneTitleBackblaze,
+    alsoIn, challengePrompt, glazeChoiceTitle, newRecoveryKeyDetail, newRecoveryKeyExplanation, newRecoveryKeyTitle,
+    recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
   } from '../model/contract';
 
-  let { viewer = false, onclose }: { viewer?: boolean; onclose?: () => void } = $props();
+  let { viewer = false, onclose, oncancel }: { viewer?: boolean; onclose?: () => void; oncancel?: () => void } = $props();
 
   // The wording is the macOS app's; the other platforms only swap the OS words (Mac, menu bar).
   const p = usePlatform();
   const os = (text: string) => p === 'macos' ? text : text.replaceAll('new Mac', 'new computer').replaceAll('this Mac', 'this computer').replaceAll('your menu bar', `your ${terms[p].tray}`);
 
-  // The iOS viewer has no folders, recovery key or finishing: it ends after sign-in.
-  const step = $derived<SetupStepId>(viewer && ['folders', 'recovery-key', 'finishing'].includes(setup.step) ? 'done' : setup.step);
+  // The iOS viewer has no folders or recovery key: it ends after sign-in.
+  const step = $derived<SetupStepId>(viewer && ['folders', 'recovery-key'].includes(setup.step) ? 'done' : setup.step);
   const rotating = $derived(setup.purpose === 'new-key');
 
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
-      case 'destination': return setup.purpose === 'add'
-        ? { icon: 'plus', title: 'Add a backup', sub: 'Name it and choose where Glaze should keep it. Your other backups carry on as they are.' }
-        : { icon: 'hard-drive', title: 'Set up Glaze', sub: 'Where should Glaze keep your backups?' };
-      case 'email': return { icon: 'user', title: 'Sign in', sub: 'Enter the email address of your account.' };
-      case 'password': return { icon: 'lock', title: 'Your password', sub: 'Enter the password for your account.' };
-      case 'code': return { icon: 'shield-check', title: 'Verification code', sub: challengePrompt(setup.codeType) };
+      case 'signin':
+      case 'code':
+        if (viewer) return { icon: 'user', title: 'Sign in', sub: 'See the computers on your account.' };
+        return setup.purpose === 'add'
+          ? { icon: 'plus', title: 'Add a backup', sub: 'Where should Glaze keep it? Your other backups carry on as they are.' }
+          : { icon: 'hard-drive', title: 'Set up Glaze', sub: 'Where should Glaze keep your backups?' };
       case 'folders':
         if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: setup.isBackblaze ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.' };
         if (setup.purpose === 'finish') return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
@@ -44,19 +46,32 @@
         ? { icon: 'key', title: 'Your new recovery key', sub: os(newRecoveryKeyExplanation) }
         : { icon: 'key', title: 'Your recovery key', sub: os(recoveryKeyExplanation) };
       case 'new-key-intro': return { icon: 'key', title: newRecoveryKeyTitle, sub: newRecoveryKeyDetail };
-      case 'finishing': return { icon: 'refresh', title: 'Almost there', sub: 'Getting everything ready.' };
-      case 'done':
-        if (viewer) return { icon: 'check-circle', title: "You're signed in.", sub: 'Your computers appear in the Computers tab.' };
-        if (setup.purpose === 'edit-folders') return { icon: 'check-circle', title: 'Folders updated', sub: setup.isBackblaze ? 'Glaze will upload the new folders in the background.' : 'Glaze will back up the new folders in the background.' };
-        if (setup.purpose === 'new-key') return { icon: 'check-circle', title: 'Recovery key saved', sub: 'Your previous recovery key no longer works. Keep this one somewhere safe.' };
-        return setup.isBackblaze
-          ? { icon: 'info', title: setupDoneTitleBackblaze, sub: os(setupDoneDetailBackblaze) }
-          : { icon: 'check-circle', title: setupDoneTitle, sub: os(setupDoneDetailGlaze) };
+      // Only the viewer has a last screen; elsewhere setup just closes.
+      case 'done': return { icon: 'check-circle', title: "You're signed in.", sub: 'Your computers appear in the Computers tab.' };
     }
   });
 
   // The first screen introduces the app, so it shows the app icon (as SetupView.swift does).
-  const welcome = $derived(setup.purpose === 'setup' && (step === 'destination' || (viewer && step === 'email')));
+  const signingIn = $derived(step === 'signin' || step === 'code');
+  const welcome = $derived(setup.purpose === 'setup' && signingIn);
+  /** The details can't change while a sign-in is under way. */
+  const locked = $derived(step === 'code' || setup.busy);
+  const submit = () => (step === 'code' ? setup.submitCode(viewer) : setup.signIn());
+  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
+  /** Radio group name, so two mocks on one page don't share a selection. */
+  const name = `destination-${Math.random().toString(36).slice(2)}`;
+  const destinations = $derived([
+    {
+      id: 'backblaze' as const, title: 'Backblaze',
+      detail: `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
+      link: 'About Backblaze', href: 'https://www.backblaze.com/',
+    },
+    {
+      id: 'glaze' as const, title: glazeChoiceTitle,
+      detail: 'Back up to a server you or someone you trust runs. Only you hold the key to your files.',
+      link: 'How to set one up', href: 'https://github.com/kasparsd/glaze/blob/main/docs/apps/server.md',
+    },
+  ]);
 
   let copied = $state(false);
   async function copy() {
@@ -69,19 +84,64 @@
 
   function done() {
     if (setup.purpose === 'setup') store.completeSetup(setup.isBackblaze ? 'backblaze' : 'glaze');
+    if (setup.purpose === 'add') backupsView.selected = setup.name.trim();
     setup.reset();
     onclose?.();
   }
 
+  $effect(() => { if (step === 'done' && !viewer) untrack(done); });
+
+  /** The backup is being started from the folders page. */
+  const starting = $derived(step === 'folders' && setup.busy);
+  const startLabel = $derived(setup.purpose === 'edit-folders' ? 'Save' : setup.isBackblaze ? 'Start Upload' : 'Start Backup');
+
   const enter = (fn: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter') fn(); };
 </script>
+
+<!-- HIG, Writing: an error sits next to what it is about, as plain text (no box), with a
+     symbol so colour isn't the only signal. Errors are red; a caution is ordinary text. -->
+{#snippet problem(text: string, caution = false)}
+  <p class="problem" class:caution role="alert"><Icon name={caution ? 'alert-triangle' : 'alert-circle'} size={13} />{text}</p>
+{/snippet}
+
+{#snippet credentials()}
+  {#if setup.error && step === 'signin'}{@render problem(setup.error)}{/if}
+  {#if setup.nameTaken && step === 'signin'}{@render problem('You already have a backup with this name.')}{/if}
+  <div class="lines">
+    {#if !viewer && !setup.isBackblaze}
+      <label class="line"><span>Server</span><input placeholder={serverPlaceholder} bind:value={setup.serverURL} disabled={locked} onkeydown={enter(submit)} /></label>
+    {/if}
+    <label class="line"><span>Email</span><input type="email" autocomplete="username" placeholder="you@example.com" bind:value={setup.email} disabled={locked} onkeydown={enter(submit)} /></label>
+    <label class="line"><span>Password</span><input type="password" autocomplete="current-password" placeholder="Required" bind:value={setup.password} disabled={locked} onkeydown={enter(submit)} /></label>
+    {#if setup.purpose === 'add'}
+      <label class="line"><span>Name</span><input placeholder={setup.defaultName} aria-label="Backup name" bind:value={setup.name} disabled={locked} onkeydown={enter(submit)} /></label>
+    {/if}
+  </div>
+  {#if step === 'code'}
+    <!-- Shown once the server asks: whether there is a code, and what kind, isn't known before. -->
+    <div class="twofactor" transition:slide={{ duration }}>
+      {#if setup.error}{@render problem(setup.error)}{/if}
+      <p class="note">
+        {challengePrompt(setup.codeType)}.
+        {#if setup.codeType === 'sms'}
+          {#if setup.codeResent}Sent a new one.{:else}<button class="link" onclick={() => setup.resendCode()}>Send a new code</button>{/if}
+        {/if}
+      </p>
+      <div class="lines">
+        <!-- svelte-ignore a11y_autofocus -->
+        <label class="line"><span>Code</span><input inputmode="numeric" autocomplete="one-time-code" placeholder="6 digits" aria-label="Code" autofocus bind:value={setup.answer} onkeydown={enter(submit)} /></label>
+      </div>
+    </div>
+  {/if}
+  {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />{step === 'code' ? 'Checking…' : 'Signing in…'}</p>{/if}
+{/snippet}
 
 <div class="setup">
   <header>
     {#if welcome}
       <AppIcon size={p === 'macos' ? 56 : 48} />
     {:else}
-      <Icon name={info.icon} size={34} class={step === 'done' ? (setup.isBackblaze ? 'info' : 'done') : ''} />
+      <Icon name={info.icon} size={34} class={step === 'done' ? 'done' : ''} />
     {/if}
     <div>
       <h2>{info.title}</h2>
@@ -90,33 +150,29 @@
   </header>
 
   <div class="content">
-    {#if step === 'destination'}
-      {#if setup.purpose === 'add'}
-        <input class="field" placeholder="Name, e.g. Photos offsite" aria-label="Backup name" bind:value={setup.name} />
-        {#if setup.nameTaken}<p class="warnnote"><Icon name="alert-triangle" size={14} />You already have a backup with this name.</p>{/if}
-      {/if}
-      <div class="choices">
-        <button class="choice" aria-pressed={setup.choice === 'glaze'} onclick={() => (setup.choice = 'glaze')}>
-          <i class="radio" class:on={setup.choice === 'glaze'}></i>{glazeChoiceTitle}
-        </button>
-        {#if setup.choice === 'glaze'}
-          <input class="field indent" placeholder={serverPlaceholder} aria-label="Server address" bind:value={setup.serverURL}
-            onkeydown={enter(() => setup.continueFromDestination())} />
-        {/if}
-        <button class="choice" aria-pressed={setup.choice === 'backblaze'} onclick={() => (setup.choice = 'backblaze')}>
-          <i class="radio" class:on={setup.choice === 'backblaze'}></i>{backblazeChoiceTitle}
-        </button>
+    {#if setup.error && !signingIn}{@render problem(setup.error)}{/if}
+    {#if signingIn && viewer}
+      {@render credentials()}
+    {:else if signingIn}
+      <div class="options" role="radiogroup" aria-label="Where to back up">
+        {#each destinations as d (d.id)}
+          <!-- Once a code is asked for, only the chosen one stays, to make room. -->
+          {#if step === 'signin' || setup.choice === d.id}
+            <div class="option" class:selected={setup.choice === d.id} transition:slide={{ duration }}>
+              <label class="pick">
+                <input type="radio" {name} value={d.id} bind:group={setup.choice} disabled={locked} />
+                <span>
+                  <strong>{d.title}</strong>
+                  <small>{d.detail} <a href={d.href} target="_blank" rel="noreferrer">{d.link}</a></small>
+                </span>
+              </label>
+              {#if setup.choice === d.id}
+                <div class="creds" transition:slide={{ duration }}>{@render credentials()}</div>
+              {/if}
+            </div>
+          {/if}
+        {/each}
       </div>
-      {#if setup.purpose === 'add' && setup.choice === 'backblaze'}
-        <p class="busy">Backblaze lists each backup as a separate computer, which may need its own license.</p>
-      {/if}
-    {:else if step === 'email'}
-      <input class="field" placeholder="Email" aria-label="Email" bind:value={setup.email} onkeydown={enter(() => setup.submitEmail())} />
-      {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />Signing in…</p>{/if}
-    {:else if step === 'password' || step === 'code'}
-      <input class="field" type={step === 'password' ? 'password' : 'text'} placeholder={step === 'password' ? 'Password' : 'Code'}
-        aria-label={step === 'password' ? 'Password' : 'Code'} bind:value={setup.answer} onkeydown={enter(() => setup.submitAnswer(viewer))} />
-      {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />Checking…</p>{/if}
     {:else if step === 'folders'}
       <ul class="folders">
         {#each setup.folders as path (path)}
@@ -128,21 +184,27 @@
                 {#if also}<small>{also}</small>{/if}
               {/if}
             </span>
-            <button class="rm" aria-label="Remove {folderLabel(p, path)}" onclick={() => setup.removeFolder(path)}><Icon name="minus" size={14} /></button>
+            <button class="rm" disabled={starting} aria-label="Remove {folderLabel(p, path)}" onclick={() => setup.removeFolder(path)}><Icon name="minus" size={14} /></button>
           </li>
         {/each}
         {#if !setup.folders.length}<li class="none">No folders chosen</li>{/if}
       </ul>
       <div class="row2">
-        <button class="btn" onclick={() => setup.addFolder()}>Add Folder…</button>
+        <button class="btn" disabled={starting} onclick={() => setup.addFolder()}>Add Folder…</button>
         {#if setup.purpose === 'add'}
-          <select class="btn" aria-label="Same folders as" value="" onchange={(e) => { setup.addFoldersFrom(e.currentTarget.value); e.currentTarget.value = ''; }}>
+          <select class="btn" disabled={starting} aria-label="Same folders as" value="" onchange={(e) => { setup.addFoldersFrom(e.currentTarget.value); e.currentTarget.value = ''; }}>
             <option value="" disabled>Same Folders As…</option>
             {#each store.report.backups as b (b.name)}<option value={b.name}>{b.name}</option>{/each}
           </select>
         {/if}
       </div>
+      {#if starting}
+        <p class="busy" role="status"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>
+      {:else if setup.purpose !== 'edit-folders'}
+        <p class="note">{setup.isBackblaze ? os(setupDoneDetailBackblaze) : `Glaze backs up in the background. Find it in the ${terms[p].tray}.`}</p>
+      {/if}
     {:else if step === 'recovery-key'}
+      {#if setup.recoveryWarning}{@render problem(setup.recoveryWarning, true)}{/if}
       <div class="key" aria-label="Recovery key: {setup.recoveryKey.replaceAll('-', ' ')}">
         {#each recoveryKeyRows(setup.recoveryKey) as row, i (i)}
           <div>{#each row as g (g)}<span>{g}</span>{/each}</div>
@@ -152,58 +214,42 @@
         <button class="btn" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
         <button class="btn" onclick={saveText}>{saved ? 'Saved' : 'Save as Text…'}</button>
       </div>
-      {#if setup.recoveryWarning}<p class="warnnote"><Icon name="alert-triangle" size={14} />{setup.recoveryWarning}</p>{/if}
       <label class="confirm">
         <Checkbox checked={setup.recoveryConfirmed} onchange={(v) => (setup.recoveryConfirmed = v)} label="I've saved my recovery key" />
         I've saved my recovery key
       </label>
     {:else if step === 'new-key-intro'}
       {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />Creating your new recovery key…</p>{/if}
-    {:else if step === 'done' && !viewer}
-      <ul class="summary">
-        {#if setup.purpose !== 'new-key'}
-          <li><Icon name="folder" size={16} /><div><strong>{setup.isBackblaze ? 'Uploading' : 'Backing up'}</strong><span>{setup.folders.map((f) => folderLabel(p, f)).join(' · ')}</span></div></li>
-          <li><Icon name="hard-drive" size={16} /><div><strong>{setup.isBackblaze ? 'Destination' : 'Server'}</strong><span>{setup.isBackblaze ? 'Backblaze' : setup.purpose === 'add' ? destinationName(store.report.backups[store.report.backups.length - 1]) : 'backup.example.com'}</span></div></li>
-        {/if}
-        {#if !setup.isBackblaze && setup.purpose !== 'edit-folders'}
-          <li><Icon name="check-circle" size={16} class="ok" /><div><strong>Recovery key saved ✓</strong></div></li>
-        {/if}
-        <li><Icon name="monitor" size={16} /><div><strong>In the menu bar</strong><span>{os(menuBarHint)}</span></div></li>
-      </ul>
-    {:else if step === 'finishing'}
-      {#if !setup.error}<p class="busy"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>{/if}
     {/if}
   </div>
 
-  {#if setup.error}
-    <p class="err"><Icon name="alert-triangle" size={14} />{setup.error}</p>
-  {/if}
-
   <footer>
-    {#if step === 'destination'}
-      {#if setup.purpose === 'add'}<button class="btn" onclick={done}>Cancel</button>{:else}<span></span>{/if}
-      <button class="btn primary" disabled={!setup.canContinueDestination} onclick={() => setup.continueFromDestination()}>Continue</button>
-    {:else if step === 'email'}
-      <button class="btn" disabled={setup.busy} onclick={() => setup.back()}>Back</button>
-      <button class="btn primary" disabled={!setup.canSubmitEmail} onclick={() => setup.submitEmail()}>Continue</button>
-    {:else if step === 'password' || step === 'code'}
-      <button class="btn" onclick={() => setup.back()}>Back</button>
-      <button class="btn primary" disabled={!setup.canSubmitAnswer} onclick={() => setup.submitAnswer(viewer)}>Continue</button>
-    {:else if step === 'folders'}
-      {#if setup.purpose === 'edit-folders'}<button class="btn" onclick={done}>Cancel</button>{:else}<span></span>{/if}
-      <button class="btn primary" disabled={!setup.folders.length} onclick={() => setup.continueFromFolders()}>{setup.purpose === 'edit-folders' ? 'Save' : 'Continue'}</button>
-    {:else if step === 'new-key-intro'}
-      <button class="btn" disabled={setup.busy} onclick={done}>Cancel</button>
-      <button class="btn primary" disabled={setup.busy} onclick={() => setup.createNewKey()}>Create New Key</button>
-    {:else if step === 'recovery-key'}
-      <span></span>
-      <button class="btn primary" disabled={!setup.canContinueRecovery} onclick={() => setup.continueFromRecoveryKey()}>Continue</button>
-    {:else if step === 'finishing'}
-      <span></span>
-    {:else}
-      <span></span>
-      <button class="btn primary" onclick={done}>Done</button>
-    {/if}
+    <!-- A sheet has no close button, so Cancel is on the left of every step before the end. -->
+    <div>
+      {#if oncancel && !starting && step !== 'done'}
+        <button class="btn" disabled={step === 'new-key-intro' && setup.busy} onclick={oncancel}>Cancel</button>
+      {:else if !oncancel && ((signingIn && setup.purpose === 'add') || (step === 'folders' && setup.purpose === 'edit-folders') || step === 'new-key-intro')}
+        <button class="btn" disabled={setup.busy} onclick={done}>Cancel</button>
+      {/if}
+    </div>
+    <div class="row2">
+      {#if step === 'code'}
+        <button class="btn" onclick={() => setup.back()}>Back</button>
+      {/if}
+      {#if step === 'signin'}
+        <button class="btn primary" disabled={!setup.canSignIn} onclick={submit}>Sign In</button>
+      {:else if step === 'code'}
+        <button class="btn primary" disabled={!setup.canSubmitAnswer} onclick={submit}>Continue</button>
+      {:else if step === 'folders'}
+        <button class="btn primary" disabled={!setup.folders.length || starting} onclick={() => setup.continueFromFolders()}>{starting ? 'Starting…' : startLabel}</button>
+      {:else if step === 'new-key-intro'}
+        <button class="btn primary" disabled={setup.busy} onclick={() => setup.createNewKey()}>Create New Key</button>
+      {:else if step === 'recovery-key'}
+        <button class="btn primary" disabled={!setup.canContinueRecovery} onclick={() => setup.continueFromRecoveryKey()}>Continue</button>
+      {:else if step === 'done' && viewer}
+        <button class="btn primary" onclick={done}>Done</button>
+      {/if}
+    </div>
   </footer>
 </div>
 
@@ -216,19 +262,30 @@
   header p { margin: 0; font-size: 13px; color: var(--text-2); }
   .content { margin-top: 18px; flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 
-  .choices { display: flex; flex-direction: column; gap: 14px; }
-  .choice { display: flex; align-items: baseline; gap: 8px; border: 0; background: none; padding: 0; font-size: 14px; text-align: left; cursor: default; }
-  .radio { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--text-3); transform: translateY(2px); }
-  .radio.on { border: 4.5px solid var(--accent); }
-  .field {
-    width: 100%; padding: 6px 8px; font-size: 14px; border-radius: 6px; outline: none;
-    background: var(--control-bg); border: 1px solid var(--control-border); color: var(--text);
-  }
-  .field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  .field::placeholder { color: var(--text-3); }
-  .indent { width: calc(100% - 26px); margin-left: 26px; }
-  .warnnote { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 12px; }
-  .warnnote :global(.g-icon) { color: var(--warn); flex: none; transform: translateY(2px); }
+  .options { display: flex; flex-direction: column; gap: 8px; }
+  .option { flex: none; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }
+  .option.selected { box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .pick { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; }
+  .pick input { margin: 2px 0 0; accent-color: var(--accent); }
+  .pick span { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .pick small { font-size: 12px; color: var(--text-2); }
+  .pick a { color: var(--accent); white-space: nowrap; }
+  .creds { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 10px 35px; }
+  .twofactor { display: flex; flex-direction: column; gap: 6px; }
+  .lines { flex: none; border-radius: var(--r-md); background: var(--control-bg); box-shadow: inset 0 0 0 1px var(--border); padding: 0 10px; }
+  .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 13px; }
+  .line + .line { border-top: 1px solid var(--separator); }
+  .line > span { flex: none; }
+  .line input { flex: 1; min-width: 0; border: 0; background: none; padding: 4px 0; font: inherit; text-align: right; color: var(--text); outline: none; }
+  .line:focus-within { box-shadow: 0 1px 0 var(--accent); }
+  .line input::placeholder { color: var(--text-3); }
+  .line input:disabled { opacity: .55; }
+  .note { margin: 0; padding: 0 10px; font-size: 12px; color: var(--text-2); }
+  .link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: default; }
+  .problem { display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0 10px; font-size: 12px; color: var(--error); }
+  .problem :global(.g-icon) { flex: none; margin-top: 1px; }
+  .problem.caution { color: var(--text-2); }
+  .problem.caution :global(.g-icon) { color: var(--warn); }
   .busy { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--text-2); }
 
   .folders { list-style: none; margin: 0; padding: 0; border-radius: 8px; background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }
@@ -245,18 +302,9 @@
   .key span { font: 600 22px ui-monospace, "SF Mono", Menlo, monospace; }
   .center { align-self: center; }
   .row2 { display: flex; gap: 10px; }
-  .summary { list-style: none; margin: 0; padding: 0; border-radius: 12px; background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }
-  .summary li { display: flex; gap: 12px; align-items: baseline; padding: 9px 12px; font-size: 13px; }
-  .summary li + li { border-top: 1px solid var(--separator); }
-  .summary li > :global(.g-icon) { color: var(--text-2); flex: none; transform: translateY(2px); }
-  .summary li > :global(.g-icon.ok) { color: var(--ok); }
-  .summary div { display: flex; flex-direction: column; gap: 2px; }
-  .summary span { color: var(--text-2); font-size: 12px; }
   .confirm { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 6px; }
 
-  .err { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px; font-size: 12px; }
-  .err :global(.g-icon) { color: var(--warn); margin-top: 1px; }
-  footer { display: flex; justify-content: space-between; align-items: center; }
+  footer { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
   .btn {
     font-size: 13px; padding: 5px 16px; border: 0; border-radius: 6px; cursor: default;
     background: var(--bg-selected); color: var(--text);
@@ -266,19 +314,13 @@
   .content > .row2 { align-self: flex-start; }
   .content > .center { align-self: center; }
 
-  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a Picker(.radioGroup)
-     for the destination (radio on the right of each row), LabeledContent rows, standard bordered buttons;
+  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a Picker
+     for the destination, LabeledContent rows, standard bordered buttons;
      the primary is the default action. */
   :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--accent); }
   :global(.p-macos) header > :global(.g-icon.done) { color: var(--ok); }
-  header > :global(.g-icon.info) { color: var(--accent); }
   :global(.p-macos) h2 { font-size: 22px; }
   :global(.p-macos) header p { font-size: 13px; }
-  :global(.p-macos) .choices { gap: 0; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); padding: 2px 12px; }
-  :global(.p-macos) .choice { justify-content: space-between; flex-direction: row-reverse; width: 100%; padding: 9px 0; align-items: center; font-size: 13px; }
-  :global(.p-macos) .choice + :global(.field), :global(.p-macos) .choices > :global(.field) { margin: 4px 0 8px; width: 100%; }
-  :global(.p-macos) .choices > .choice + .choice, :global(.p-macos) .choices > .field + .choice { border-top: 1px solid var(--separator); }
-  :global(.p-macos) .radio { transform: none; }
   :global(.p-macos) .folders, :global(.p-macos) .key { border-radius: var(--r-md); }
   :global(.p-macos) .btn { border-radius: 999px; padding: 6px 18px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
   :global(.p-macos) .btn.primary { background: var(--accent); box-shadow: none; }

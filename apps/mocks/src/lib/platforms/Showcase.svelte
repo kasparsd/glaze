@@ -15,17 +15,16 @@
   import type { PaneId } from '../screens/settings/panes';
   import type { Platform } from '../model/types';
   import StatusMenu from '../screens/StatusMenu.svelte';
-  import SettingsContent from '../screens/settings/SettingsContent.svelte';
   import RestoreBrowser from '../screens/RestoreBrowser.svelte';
   import MacDesktop from '../shells/macos/MacDesktop.svelte';
   import MacSettings from '../screens/settings/MacSettings.svelte';
   import { backupsView } from '../model/backups.svelte';
   import { store } from '../model/store.svelte';
+  import { setup, type Purpose } from '../model/setup.svelte';
   import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
-  import WinSettingsWindow from '../shells/windows/WinSettingsWindow.svelte';
+  import DesktopSettings from '../screens/settings/DesktopSettings.svelte';
   import GnomeDesktop from '../shells/linux/GnomeDesktop.svelte';
-  import AdwSettingsWindow from '../shells/linux/AdwSettingsWindow.svelte';
 
   let { platform, dark = false }: { platform: Exclude<Platform, 'ios'>; dark?: boolean } = $props();
 
@@ -33,26 +32,33 @@
   providePlatform(platform);
 
   // svelte-ignore state_referenced_locally
-  let pane = $state<PaneId>(platform === 'macos' && store.scenario === 'multiple' ? 'backups' : 'general');
+  let pane = $state<PaneId>(store.scenario === 'multiple' ? 'backups' : 'general');
   let trayOpen = $state(true);
   const s = $derived(status(platform));
   const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
-  const windows = { windows: WinSettingsWindow, linux: AdwSettingsWindow };
   const Desktop = $derived(desktops[platform]);
-  const Win = $derived(platform === 'macos' ? null : windows[platform]);
   const onpane = (p: PaneId) => (pane = p);
+
+  const showSheet = () => { setup.sheetOn = platform; onpane('backups'); };
+  const closeSheet = () => (setup.sheetOn = null);
+  const openSetup = (mode: Purpose | null = null) => { setup.openFor(mode); showSheet(); };
+  const addBackup = (copyFrom?: string) => {
+    if (store.report.backups.some((b) => b.registered)) setup.startAdd(copyFrom);
+    else setup.openFor(null);
+    showSheet();
+  };
 </script>
 
 <div class="p-root p-{platform} mock" class:dark>
   <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-    {#snippet popover()}<StatusMenu onsetup={() => onpane('account')} onrestore={() => {}} onadd={() => onpane('backups')}
+    {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={() => {}} onadd={() => addBackup()}
       onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} />{/snippet}
     <div class="layout {platform}">
       <div class="settings">
-        {#if Win}
-          <Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win>
+        {#if platform !== 'macos'}
+          <DesktopSettings {pane} {onpane} sheet={setup.sheetOn === platform} onsheet={() => (setup.sheetOn = platform)} onsheetclose={closeSheet} />
         {:else}
-          <MacSettings {pane} {onpane} />
+          <MacSettings {pane} {onpane} onadd={addBackup} onsetup={openSetup} sheet={setup.sheetOn === platform} onsheetclose={closeSheet} />
         {/if}
       </div>
       {#if platform === 'macos'}

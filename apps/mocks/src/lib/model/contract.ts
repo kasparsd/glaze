@@ -377,6 +377,8 @@ export function challengePrompt(type: string): string {
 }
 
 export const badPasswordMessage = 'That password didn\'t work. Please try again.';
+/** Design: shown above the code field. */
+export const badCodeMessage = 'That code didn\'t work. Please try again.';
 export const badServerMessage = 'Enter the address of your Glaze server, starting with https://';
 
 /** "ABCD-EFGH-…" (8 groups) -> rows of groups: 8 groups read as 4 + 4, 6 as 3 + 3. */

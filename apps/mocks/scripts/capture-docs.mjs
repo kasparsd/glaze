@@ -97,8 +97,8 @@ const scenarios = ['backed-up', 'backing-up', 'first-backup', 'paused', 'needs-a
   'not-set-up', 'finish-setup', 'moved', 'drive-absent', 'backblaze', 'mixed', 'seeding', 'offline'];
 const panes = [['general', 'General'], ['account', 'Account'], ['folders', 'Folders & Drives'], ['exclusions', 'Exclusions'],
   ['performance', 'Performance'], ['activity', 'Activity'], ['restore', 'Restore']];
-const steps = ['destination', 'email', 'password', 'password-error', 'code', 'recovery-key', 'folders', 'finishing', 'done',
-  'done-backblaze', 'finish-folders', 'edit-folders', 'new-key-intro', 'new-key', 'new-key-warning'];
+const steps = ['signin', 'password-error', 'code', 'code-sms', 'code-error', 'recovery-key', 'folders', 'finishing',
+  'finish-folders', 'edit-folders', 'new-key-intro', 'new-key', 'new-key-warning'];
 
 // Showcase: one desktop per platform.
 for (const dark of [false, true]) {
@@ -122,7 +122,7 @@ for (const dark of [false, true]) {
 for (const s of scenarios) await trayShot('macos', s, false, `macos/menubar/${s}.png`);
 await trayShot('macos', 'backed-up', true, 'macos/menubar/backed-up-dark.png');
 for (const st of steps) await windowShot(`macos/setup${q('not-set-up', false, st)}`, `macos/setup/${st}.png`);
-await windowShot(`macos/setup${q('not-set-up', true, 'destination')}`, 'macos/setup/destination-dark.png');
+await windowShot(`macos/setup${q('not-set-up', true, 'signin')}`, 'macos/setup/signin-dark.png');
 await windowShot(`macos/restore${q('backed-up', false)}`, 'macos/restore/browser.png');
 await windowShot(`macos/restore${q('backed-up', true)}`, 'macos/restore/browser-dark.png');
 await windowShot(`macos/restore${q('drive-absent', false)}`, 'macos/restore/folder-list.png');
