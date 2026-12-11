@@ -1,0 +1,49 @@
+#!/bin/bash
+# Sign Glaze in to a Backblaze test account from an env file, without prompts.
+#
+# The person who owns the account runs this. It reads the password and the TOTP secret from the
+# file, computes the current code, and runs `bzclient signin`. Nothing is echoed. After sign-in
+# Glaze keeps the host's session tokens in --data, and every later command (backup, scan,
+# status, inherit --dry-run) runs without the password.
+#
+#   tools/capture/glaze-signin-env [env-file]      (default ~/.config/glaze/bbtest.env)
+#
+# The env file (chmod 600, outside the repo or git-ignored):
+#   BZ_EMAIL=test-account@example.com
+#   BZ_PASSWORD=...
+#   BZ_TOTP_SECRET=BASE32SECRET        # the secret behind the authenticator app's codes
+#   GLAZE_DATA=$HOME/glaze-bbtest      # optional; where Glaze keeps this backup's state
+#   GLAZE_HOST=glaze-test              # optional; the host name registered on the account
+#   GLAZE_SERVER=production            # optional; or a self-hosted URL
+#
+# A file holding both the password and the TOTP secret is a full login for the account: keep it
+# for a test account only.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+ENV_FILE=${1:-$HOME/.config/glaze/bbtest.env}
+BIN=${BZCLIENT_BIN:-$ROOT/target/debug/bzclient}
+
+[ -f "$ENV_FILE" ] || { echo "no env file at $ENV_FILE (see the header of $0)" >&2; exit 1; }
+perm=$(stat -f %Lp "$ENV_FILE" 2>/dev/null || stat -c %a "$ENV_FILE")
+case "$perm" in 600|400) ;; *) echo "$ENV_FILE is mode $perm; run: chmod 600 $ENV_FILE" >&2; exit 1;; esac
+case "$(cd "$(dirname "$ENV_FILE")" && pwd)" in
+  "$ROOT"|"$ROOT"/*)
+    git -C "$ROOT" check-ignore -q "$ENV_FILE" || { echo "$ENV_FILE is inside the repo and not git-ignored" >&2; exit 1; };;
+esac
+
+set -a; . "$ENV_FILE"; set +a
+: "${BZ_EMAIL:?BZ_EMAIL missing in $ENV_FILE}" "${BZ_PASSWORD:?BZ_PASSWORD missing}" "${BZ_TOTP_SECRET:?BZ_TOTP_SECRET missing}"
+DATA=${GLAZE_DATA:-$HOME/glaze-bbtest}; HOST=${GLAZE_HOST:-glaze-test}; SERVER=${GLAZE_SERVER:-production}
+
+# RFC 6238: HMAC-SHA1, 30 s steps, 6 digits. Waits for a fresh step when the current one has
+# under 5 s left, so the code doesn't expire in flight.
+code=$(BZ_TOTP_SECRET="$BZ_TOTP_SECRET" python3 -c '
+import base64,hmac,hashlib,os,struct,time
+s=os.environ["BZ_TOTP_SECRET"].replace(" ","").upper(); s+="="*(-len(s)%8)
+if 30-time.time()%30<5: time.sleep(30-time.time()%30+0.5)
+h=hmac.new(base64.b32decode(s),struct.pack(">Q",int(time.time())//30),hashlib.sha1).digest()
+o=h[-1]&15; print("%06d"%((struct.unpack(">I",h[o:o+4])[0]&0x7fffffff)%1000000))')
+
+[ -x "$BIN" ] || cargo build -q -p bzclient --manifest-path "$ROOT/Cargo.toml"
+BZ_PASSWORD="$BZ_PASSWORD" BZ_CODE="$code" exec "$BIN" --data "$DATA" signin \
+  --server "$SERVER" --email "$BZ_EMAIL" --host "$HOST"

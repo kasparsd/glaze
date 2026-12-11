@@ -1,0 +1,11 @@
+#!/bin/sh
+# Adds the capture redirect from a native (arm64) container that shares the Wine container's
+# network namespace, for when x86 iptables can't run under QEMU emulation.
+#   tools/capture/wine/redirect-sidecar glaze-bzwine
+set -eu
+C=${1:-glaze-bzwine}
+docker run --rm --net "container:$C" --cap-add NET_ADMIN alpine:3 sh -c '
+  apk add -q iptables >/dev/null &&
+  iptables -t nat -C OUTPUT -p tcp --dport 443 -m owner ! --uid-owner 1001 -j REDIRECT --to-ports 8080 2>/dev/null ||
+  iptables -t nat -A OUTPUT -p tcp --dport 443 -m owner ! --uid-owner 1001 -j REDIRECT --to-ports 8080
+  iptables -t nat -S OUTPUT'

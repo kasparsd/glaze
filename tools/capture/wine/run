@@ -1,0 +1,27 @@
+#!/bin/bash
+# Start (or restart) the capture container with its state on named volumes:
+#   glaze-bzwine-prefix  the Wine prefix: installed client, sign-in, bzdata
+#   glaze-bzwine-mitm    mitmproxy's CA, which the prefix trusts
+# Recreating the container or rebuilding the image keeps both. To start over from a fresh prefix:
+#   docker rm -f glaze-bzwine && docker volume rm glaze-bzwine-prefix glaze-bzwine-mitm
+#
+# Usage: tools/capture/wine/run <captures-dir> <path-to-install_backblaze.exe>
+set -euo pipefail
+# NAME and PORT pick a second machine: NAME=glaze-bzwine2 PORT=6081 tools/capture/wine/run ...
+NAME=${NAME:-glaze-bzwine}; PORT=${PORT:-6080}
+CAPTURES=$(cd "${1:?captures dir}" && pwd)
+INSTALLER=$(cd "$(dirname "${2:?installer path}")" && pwd)/$(basename "$2")
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+rm -f "$CAPTURES/ready.txt"
+docker run -d --name "$NAME" --hostname "$NAME" --platform linux/amd64 --cap-add NET_ADMIN \
+  -p 127.0.0.1:$PORT:6080 \
+  -v $NAME-prefix:/home/wine/.wine \
+  -v $NAME-mitm:/home/mitm/.mitmproxy \
+  -v "$CAPTURES:/captures" \
+  -v "$INSTALLER:/opt/bzinstall.exe:ro" \
+  glaze-bzwine >/dev/null
+until [ -f "$CAPTURES/ready.txt" ]; do
+  docker ps -q --filter name="^$NAME$" | grep -q . || { docker logs "$NAME" | tail -20; exit 1; }
+  sleep 1
+done
+cat "$CAPTURES/ready.txt"

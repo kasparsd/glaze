@@ -1,0 +1,32 @@
+#!/bin/bash
+# Build the Wine prefix the Backblaze client needs, at image build time (run as user wine, under
+# xvfb-run). The result is copied to /opt/wine-prefix; entrypoint.sh seeds the prefix volume from
+# it on first start, so a container is ready in seconds and the installer opens straight away.
+set -euo pipefail
+export WINEPREFIX=/home/wine/.wine WINEDEBUG=-all
+
+wineboot -i
+# wineboot installs Mono from the cache but leaves Gecko until first use (and then prompts):
+# install both Gecko builds now.
+for a in x86 x86_64; do
+  wine msiexec /i "Z:\\home\\wine\\.cache\\wine\\wine-gecko-${WINE_GECKO_VERSION}-$a.msi" /qn
+done
+# Report Windows 10: the installer refuses anything older ("MajorVerTooOld" on 6.2).
+wine winecfg -v win10
+# No crash debugger: winedbg can't attach under emulation and leaves a "Program Error" dialog that
+# blocks whoever waits on the crashed process (bztransmit -version crashes on a fresh install).
+# Without it a crashed process just exits, as it would on Windows.
+wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\AeDebug' /v Debugger /t REG_SZ /d "" /f
+wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\AeDebug' /v Auto /t REG_SZ /d 1 /f
+wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f
+# Draw straight to the X server instead of through client-side window surfaces. With surfaces,
+# the installer form (bzdoinstall.exe) stays blank under Rosetta: its skin BitBlt through GetDC
+# never reaches the screen, and only the dialog's white erase shows.
+wine reg add 'HKCU\Software\Wine\X11 Driver' /v ClientSideGraphics /t REG_SZ /d N /f
+# Wine still reports 6.2 to programs whose manifest doesn't declare Windows 10 (as Windows does),
+# and its msiexec has none, so the installer's version check runs there and fails. External
+# manifests declaring Windows 10 fix that.
+for d in system32 syswow64; do for e in msiexec rundll32; do
+  cp /usr/local/bin/win10-compat.manifest "$WINEPREFIX/drive_c/windows/$d/$e.exe.manifest"
+done; done
+wineserver -w

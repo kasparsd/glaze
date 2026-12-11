@@ -1,0 +1,19 @@
+#!/bin/bash
+# Start the Backblaze installer inside the Wine prefix (run as user wine).
+#
+# The installer form's first paint is lost (it happens before X has mapped the window, and with
+# ClientSideGraphics=N nothing keeps a copy), so the form opens blank. Any later repaint draws it
+# correctly: once the window shows, minimize and restore it once to force one.
+wine /opt/bzinstall.exe &
+pid=$!
+for _ in $(seq 1 600); do
+  w=$(DISPLAY=:0 xdotool search --onlyvisible --name "Backblaze Installer" 2>/dev/null | head -1)
+  if [ -n "$w" ]; then
+    sleep 3
+    DISPLAY=:0 xdotool windowminimize "$w"; sleep 1; DISPLAY=:0 xdotool windowmap "$w"
+    break
+  fi
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 2
+done
+wait "$pid"
