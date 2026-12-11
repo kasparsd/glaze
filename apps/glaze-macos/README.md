@@ -28,8 +28,9 @@ swift run GlazeSnapshot              # refresh snapshots/
 `bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then
 `target/release|debug/bzclient` above the working dir, then `/usr/local/bin/bzclient`.
 The data dir is `BZCLIENT_DATA` or `~/.bzclient`. Setup runs in the app, in a window of its own (`Set Up Glaze…`, opened on first launch).
-A first run asks what you want to do; only a new backup works so far. For that
-it drives `bzclient signin --json` and then `sources set <folders>` and `service install`
+A first run asks what you want to do. Taking over from the Backblaze app runs
+`bzclient inherit` (`GlazeCore/Takeover.swift`); restore and replace aren't built. A new backup
+drives `bzclient signin --json` and then `sources set <folders>` and `service install`
 (`GlazeCore/Signin.swift`, `SetupCoordinator.swift`, `GlazeUI/SetupView.swift`).
 
 ## Backblaze destinations

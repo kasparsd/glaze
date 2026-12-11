@@ -93,6 +93,8 @@ public struct SetupView: View {
         switch setup.step {
         case .welcome:
             return ("", Strings.welcomeTitle, Strings.welcomeIntro)
+        case .takeover:
+            return ("arrow.triangle.2.circlepath", Strings.takeoverTitle, Strings.takeoverIntro)
         case .signIn, .code:
             if setup.purpose == .addBackup {
                 return ("plus.circle.fill", "Add a backup", "Where should Glaze keep it? Your other backups carry on as they are.")
@@ -113,6 +115,7 @@ public struct SetupView: View {
             if setup.purpose == .addBackup {
                 return ("folder.fill", "What should go in “\(setup.effectiveName)”?", "A folder can be in more than one backup, so you have a second copy somewhere else.")
             }
+            if setup.tookOver { return ("folder.fill", what, Strings.takeoverFoldersDetail) }
             if case .finishSetup = setup.purpose {
                 return ("folder.fill", what, "Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.")
             }
@@ -171,6 +174,7 @@ public struct SetupView: View {
     @ViewBuilder private var content: some View {
         switch setup.step {
         case .welcome: welcomeContent.padding(.horizontal, formMargin)
+        case .takeover: takeoverContent
         case .signIn, .code: signInContent
         case .folders, .finishing, .done: foldersContent
         case .recoveryKey: recoveryContent.padding(.horizontal, formMargin)
@@ -206,6 +210,55 @@ public struct SetupView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 16)
+    }
+
+    // MARK: Taking over
+
+    private var takeoverContent: some View {
+        form {
+            Section {
+                takeoverStep(1, Strings.takeoverStepCheck, Strings.takeoverStepCheckDetail,
+                             done: setup.takeoverFindings != nil)
+                takeoverStep(2, Strings.takeoverStepQuit, Strings.takeoverStepQuitDetail)
+                takeoverStep(3, Strings.takeoverStepCarryOn, Strings.takeoverStepCarryOnDetail)
+            }
+            if let found = setup.takeoverFindings {
+                Section {
+                    LabeledContent("Already uploaded", value: Strings.filesAndSize(found.unchanged, found.unchangedBytes))
+                    LabeledContent("Changed since", value: Strings.filesAndSize(found.changed, found.changedBytes))
+                } header: {
+                    Text("Found on This Mac")
+                }
+            }
+            if let problem = setup.takeoverProblem {
+                Section {
+                    ProblemLine(text: problem.message)
+                    if problem.needsFullDiskAccess {
+                        Text(Strings.fullDiskAccessHint).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Link("Open Privacy & Security", destination: Strings.privacySettingsURL)
+                    }
+                }
+            }
+            if setup.isBusy {
+                Section { BusyLine(text: setup.isTakingOver ? Strings.takeoverApplying : Strings.takeoverChecking) }
+            }
+        }
+    }
+
+    private func takeoverStep(_ number: Int, _ title: String, _ detail: String, done: Bool = false) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: done ? "checkmark.circle.fill" : "\(number).circle")
+                .foregroundStyle(done ? Color.green : Color.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(done ? "Done" : "")
     }
 
     // MARK: Signing in
@@ -341,8 +394,11 @@ public struct SetupView: View {
                     BusyLine(text: setup.finishStatus.isEmpty ? "Working…" : setup.finishStatus)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else if !isEditingFolders {
-                    Text(setup.isBackblaze ? Strings.setupDoneDetailBackblaze : Strings.backgroundHint)
+                    Text(setup.tookOver ? Strings.takeoverDoneDetail
+                         : setup.isBackblaze ? Strings.setupDoneDetailBackblaze : Strings.backgroundHint)
                         .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -374,12 +430,20 @@ public struct SetupView: View {
     private var footer: some View {
         HStack {
             if !isStarting {
-                SetupButton(title: "Cancel", kind: .cancel, enabled: !(setup.step == .newKeyIntro && setup.isBusy), action: cancel)
+                SetupButton(title: "Cancel", kind: .cancel,
+                            enabled: !(setup.step == .newKeyIntro && setup.isBusy) && !setup.isTakingOver, action: cancel)
             }
             Spacer()
             switch setup.step {
             case .welcome:
                 SetupButton(title: "Continue", kind: .primary, action: setup.continueFromWelcome)
+            case .takeover:
+                SetupButton(title: "Back", kind: .secondary, enabled: !setup.isTakingOver, action: setup.back)
+                if setup.takeoverFindings == nil {
+                    SetupButton(title: "Check Backup", kind: .primary, enabled: !setup.isBusy, action: setup.checkTakeover)
+                } else {
+                    SetupButton(title: "Take Over", kind: .primary, enabled: !setup.isBusy, action: setup.takeOver)
+                }
             case .signIn:
                 if setup.purpose == .setup {
                     SetupButton(title: "Back", kind: .secondary, enabled: !setup.isBusy, action: setup.back)

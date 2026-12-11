@@ -58,12 +58,12 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
     },
     setup: {
       availability: 'implemented',
-      summary: 'A window of its own with sign-in on one page (SetupWindow.swift, SetupView.swift, SetupCoordinator.swift, the `signin --json` protocol in docs/approach/macos-app.md). A first run opens on a welcome screen where only a new backup works so far; takeover, restore and replace are Future.',
+      summary: 'A window of its own with sign-in on one page (SetupWindow.swift, SetupView.swift, SetupCoordinator.swift, the `signin --json` protocol in docs/approach/macos-app.md). A first run opens on a welcome screen where a new backup and taking over work; restore and replace are Future.',
       notes: [
         'A window of its own, headed like Apple’s Migration Assistant: icon above the title on every page. Cancel, Escape or the close button closes it. First run opens it at launch.',
         'The steps: sign in, recovery key (right after sign-in, before folders), folders. Start Backup (Start Upload for Backblaze) shows progress on that page, then the window closes. Use the Setup step menu to jump to any of them, or click through (a password of “wrong” shows the retry error).',
         'Sign in is one page: a radio group with Backblaze (the default) and My Glaze server, each with a description; a web link for the chosen one (the server one goes to docs/apps/server.md in the repo); and, indented under the chosen one, a grouped form with email and password, plus an https:// address for a server.',
-        'First run opens with “What would you like to do?”: Back up this computer, Restore files, or Replace a computer. With the Backblaze app installed, Take over from the Backblaze app is added first, and Start a new backup stays available. The next page is headed by the choice. Take over is preselected when offered. In the app only a new backup is built: continuing with another choice shows “This isn’t built yet”.',
+        'First run opens with “What would you like to do?”: Back up this computer, Restore files, or Replace a computer. With the Backblaze app installed, Take over from the Backblaze app is added first, and Start a new backup stays available. The next page is headed by the choice. Take over is preselected when offered. In the app, Restore files and Replace a computer aren’t built: continuing with them shows “This isn’t built yet”.',
         'Two-factor: the code field appears on the same page once the server asks, because only then is it known whether there is a code and what kind. By text message (Backblaze) it offers Send a new code; from an authenticator app it doesn’t.',
         'Underneath, these are two `challenge` events from `signin --json`: the app answers the password one from the form. After 3 failed attempts the CLI ends the session.',
         'Folders default to the home folder. The app then runs `sources set <folders>` (records them without scanning or uploading, keeps exclusions) and `service install`.',
@@ -72,7 +72,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
         'The same window resumes an interrupted setup (folders step), changes folders later (Choose Folders…, via `sources set <folders>`) and creates a new recovery key (`recovery setup --json`; warns first that the old key stops working, and shows the engine’s `warning`, for example a pending catalog republish, under the key).',
         'Adding another backup (Add Backup…) has an optional name on the sign-in page, and offers the folders of an existing one.',
         'Future: Restore files signs in, picks a computer (Backblaze, `bzclient restore-account`; not yet run against the real service, and computers with a private encryption key are refused) or a backup (Glaze server, `bzclient recover`, with its recovery key; one starting “AAAA” is refused in the mock), then opens its files. Replace a computer takes the same path, then asks where the files go and carries that backup on. Taking over another computer’s Backblaze backup from the server isn’t built in the engine.',
-        'Future: Take over reads the official app’s backup on this Mac (`bzclient inherit --dry-run`), then carries it on once that app is quit (`bzclient inherit`). Tested on Windows; no Mac run is recorded.',
+        'Take over reads the official app’s backup on this Mac (`bzclient inherit --dry-run`), carries it on once that app is stopped (`bzclient inherit`), then asks for the folders. The engine has done this on Windows; no run against a real Mac install is recorded.',
         'Not in the app yet: Full Disk Access and Open at Login steps (the menu offers Open Privacy Settings… when needed), naming the computer.',
       ],
     },

@@ -39,7 +39,7 @@ export const setupSteps: { id: SetupStepId; label: string }[] = [
 export const setupJumps = [
   { id: 'welcome', label: 'Welcome' },
   { id: 'welcome-takeover', label: 'Welcome, Backblaze app installed' },
-  { id: 'takeover', label: 'Take over from the Backblaze app (Future)' },
+  { id: 'takeover', label: 'Take over from the Backblaze app' },
   setupSteps[0],
   { id: 'password-error', label: 'Sign in (wrong password)' },
   { id: 'code', label: 'Code from an authenticator app' },
@@ -157,13 +157,13 @@ class SetupStore {
     this.takeoverChecked = false; this.purpose = 'setup'; this.step = 'welcome';
   }
 
-  /** Future: `bzclient inherit --dry-run` first, then `bzclient inherit` once the Backblaze app has been quit. */
+  /** `bzclient inherit --dry-run` first, then `bzclient inherit` once the Backblaze app is stopped; then the folders. */
   advanceTakeover() {
     if (this.busy) return;
     this.busy = true;
     this.later(1200, () => {
       this.busy = false;
-      if (this.takeoverChecked) { this.choice = 'backblaze'; this.step = 'done'; } else this.takeoverChecked = true;
+      if (this.takeoverChecked) { this.choice = 'backblaze'; this.step = 'folders'; } else this.takeoverChecked = true;
     });
   }
 

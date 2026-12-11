@@ -63,10 +63,16 @@
     { id: 'replace', title: 'Replace a computer', detail: `Bring your old computer’s files here and carry on its backup.` },
   ]);
 
+  const takeoverSteps = [
+    { title: 'Check the existing backup', detail: 'Glaze only reads it. Nothing changes yet.' },
+    { title: 'Stop the Backblaze app', detail: 'Quit it and turn off its login item. Only one app can run this backup.' },
+    { title: 'Take over', detail: 'Files already uploaded aren’t sent again.' },
+  ];
+
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
       case 'welcome': return { icon: 'hard-drive', title: 'Welcome to Glaze', sub: mac ? 'Glaze keeps a copy of your files in your Backblaze account or on your own server. You can also get files back from a backup you already have.' : 'What would you like to do?' };
-      case 'takeover': return { icon: 'refresh', title: intentTitle.takeover, sub: `No sign-in needed. Glaze reads the backup already on this ${machine}.` };
+      case 'takeover': return { icon: 'refresh', title: intentTitle.takeover, sub: `No sign-in needed. Glaze reads the backup already on this ${mac ? 'Mac' : machine} and carries it on.` };
       case 'signin':
       case 'code':
         if (viewer) return { icon: 'user', title: 'Sign in', sub: 'See the computers on your account.' };
@@ -78,6 +84,7 @@
         : { icon: 'hard-drive', title: 'Which backup?', sub: 'These are the backups on your account.' };
       case 'unlock': return { icon: 'key', title: 'Enter the recovery key', sub: `The key you saved when “${setup.remote}” was set up. Without it the files can’t be read.` };
       case 'folders':
+        if (setup.takeoverChecked) return { icon: 'folder', title: 'What should Glaze upload?', sub: 'Files Backblaze already has aren’t sent again. Your whole home folder is a good start.' };
         if (restoring) return { icon: 'folder', title: `Where should the files go?`, sub: `These folders were backed up from “${setup.remote}”. Choose where they live on this ${machine}.` };
         if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: setup.isBackblaze ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.' };
         if (setup.purpose === 'finish') return { icon: 'folder', title: setup.isBackblaze ? 'What should Glaze upload?' : 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
@@ -232,11 +239,22 @@
         {/each}
       </div>
     {:else if step === 'takeover'}
-      <ol class="steps">
-        <li><strong>Check the existing backup.</strong><small>{setup.takeoverChecked ? 'Done. Nothing was changed.' : 'Glaze only reads it. Nothing changes yet.'}</small></li>
-        <li><strong>Quit the Backblaze app.</strong><small>Only one of them can run this backup.</small></li>
-        <li><strong>Glaze carries on.</strong><small>Files already uploaded aren’t sent again.</small></li>
+      <ol class="lines takeover">
+        {#each takeoverSteps as t, n (t.title)}
+          {@const done = n === 0 && setup.takeoverChecked}
+          <li>
+            <span class="num" class:done aria-hidden="true">{done ? '✓' : n + 1}</span>
+            <span><strong>{t.title}</strong><small>{t.detail}</small></span>
+          </li>
+        {/each}
       </ol>
+      {#if setup.takeoverChecked}
+        <p class="section">Found on This {mac ? 'Mac' : 'Computer'}</p>
+        <div class="lines">
+          <div class="line"><span>Already uploaded</span><span class="value">120,102 files, 412 GB</span></div>
+          <div class="line"><span>Changed since</span><span class="value">243 files, 1.3 GB</span></div>
+        </div>
+      {/if}
       {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />{setup.takeoverChecked ? 'Taking over…' : 'Reading the backup…'}</p>{/if}
     {:else if signingIn}
       <div class="choices" role="radiogroup" aria-label={restoring ? 'Where your backup is' : 'Where to back up'}>
@@ -305,7 +323,7 @@
       {:else if restoring}
         <p class="note">Glaze copies the files from “{setup.remote}” into these folders, then carries on its backup. Only do this if the old computer no longer backs up.</p>
       {:else if setup.purpose !== 'edit-folders'}
-        <p class="note">{setup.isBackblaze ? os(setupDoneDetailBackblaze) : `Glaze backs up in the background. Find it in the ${terms[p].tray}.`}</p>
+        <p class="note">{setup.takeoverChecked ? 'Glaze has taken over from the Backblaze app. Don’t start that app again: two apps would damage the backup.' : setup.isBackblaze ? os(setupDoneDetailBackblaze) : `Glaze backs up in the background. Find it in the ${terms[p].tray}.`}</p>
       {/if}
     {:else if step === 'recovery-key'}
       {#if setup.recoveryWarning}{@render problem(setup.recoveryWarning, true)}{/if}
@@ -407,10 +425,14 @@
   .note { margin: 0; padding: 0 10px; font-size: 12px; color: var(--text-2); }
   /* One height for the first-run screens, so the buttons stay put. */
   :global(.sheet) > .setup.steady { min-height: 500px; }
-  .steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
-  .steps strong { display: block; font-weight: 600; }
-  .steps small { font-size: 12px; color: var(--text-2); }
   .pick.off { opacity: .55; }
+  .takeover { list-style: none; margin: 0; }
+  .takeover li { display: flex; gap: 10px; padding: 8px 0; font-size: 13px; }
+  .takeover strong { display: block; font-weight: 400; }
+  .takeover small { font-size: 12px; color: var(--text-2); }
+  .takeover .num { flex: none; width: 15px; height: 15px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--text-3); display: grid; place-items: center; font-size: 10px; color: var(--text-2); }
+  .takeover .num.done { background: var(--ok); box-shadow: none; color: #fff; }
+  .value { color: var(--text-2); }
   .question { margin: 8px 0 0; font-size: 13px; }
   .plain label { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
   .plain input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }

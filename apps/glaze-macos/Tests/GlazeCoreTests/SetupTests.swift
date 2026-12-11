@@ -351,6 +351,17 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertEqual(c.intent, .takeover)
     }
 
+    func testContinuingWithTakeoverOpensItsPageAndBackReturns() {
+        let c = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h", hasBackblazeApp: true)
+        c.continueFromWelcome()
+        XCTAssertEqual(c.step, .takeover)
+        XCTAssertFalse(c.isShowingNotBuilt)
+        c.takeOver()
+        XCTAssertEqual(c.step, .takeover, "nothing to take over before the check")
+        c.back()
+        XCTAssertEqual(c.step, .welcome)
+    }
+
     func testRejectedCredentialsAreWorded() {
         XCTAssertEqual(Strings.friendlySigninError(#"credential problem: {"type":"bad_password"}"#), Strings.badPassword)
         XCTAssertEqual(Strings.friendlySigninError(#"credential problem: {"code":"bad_code","message":"incorrect code"}"#), Strings.badCode)
@@ -599,5 +610,101 @@ final class SetupSafetyTests: XCTestCase {
         XCTAssertTrue(c.isBackblaze)
         XCTAssertEqual(c.serverDisplayName, "Backblaze")
         XCTAssertFalse(c.recoveryKeySaved)
+    }
+}
+
+
+@MainActor
+final class TakeoverTests: XCTestCase {
+    var dir: URL!
+    var log: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("glaze-takeover-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        log = dir.appendingPathComponent("argv.log")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// A `bzclient` whose `inherit` check prints `check` and whose takeover runs `apply`.
+    func coordinator(check: String, apply: String) throws -> SetupCoordinator {
+        let bin = dir.appendingPathComponent("bzclient")
+        try """
+        #!/bin/sh
+        echo "$*" >> "$FAKE_LOG"
+        case "$*" in
+          *--dry-run*) \(check) ;;
+          *inherit*) \(apply) ;;
+        esac
+        """.write(to: bin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let runner = BZClientRunner(binary: bin, environment: ["FAKE_LOG": log.path, "PATH": "/usr/bin:/bin"])
+        let c = SetupCoordinator(runner: runner, backupName: "Mac", homeFolder: "/h", hasBackblazeApp: true)
+        c.continueFromWelcome()
+        return c
+    }
+    func lines() throws -> [String] { try String(contentsOf: log).split(separator: "\n").map(String.init) }
+
+    func report(live: Int) -> String {
+        """
+        echo '{"v":1,"kind":"inherit-dry-run","paths":{"live":\(live)},"disk":{"would_import":{"count":4,"bytes":4000},"would_upload":{"count":1,"bytes":10}}}'
+        """
+    }
+
+    func testCheckThenTakeOverGoesOnToTheFolders() async throws {
+        let c = try coordinator(check: report(live: 5), apply: "echo '{}'")
+        var refreshed = false
+        c.onFinished = { refreshed = true }
+        c.checkTakeover()
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.takeoverFindings, Takeover.Findings(inLog: 5, unchanged: 4, unchangedBytes: 4000, changed: 1, changedBytes: 10))
+        XCTAssertEqual(c.step, .takeover, "the check changes nothing")
+        c.takeOver()
+        XCTAssertTrue(c.isTakingOver)
+        c.back()
+        c.reset()
+        XCTAssertEqual(c.step, .takeover, "it can't be cancelled while it writes")
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.step, .folders)
+        XCTAssertTrue(c.tookOver)
+        XCTAssertTrue(c.isBackblaze)
+        XCTAssertEqual(c.backupInUse, "Mac")
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(try lines(), ["--profile Mac inherit --dry-run --json", "--profile Mac inherit --json"])
+    }
+
+    func testARunningBackblazeAppIsSaidPlainlyAndCanBeRetried() async throws {
+        let refusal = "echo 'inherit refused (1 reason(s)):\n  - the official Backblaze client is running (bzserv).' >&2; exit 2"
+        let c = try coordinator(check: report(live: 5), apply: refusal)
+        c.checkTakeover()
+        await c.takeoverTask?.value
+        c.takeOver()
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.step, .takeover)
+        XCTAssertEqual(c.takeoverProblem, Takeover.Problem(Strings.takeoverStillRunning))
+        XCTAssertNotNil(c.takeoverFindings, "no need to check again")
+        XCTAssertFalse(c.isBusy)
+    }
+
+    func testNoAccessOffersFullDiskAccess() async throws {
+        let c = try coordinator(check: "echo 'error: /x/bzdatacenter: permission denied.' >&2; exit 1", apply: "exit 1")
+        c.checkTakeover()
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.takeoverProblem, Takeover.Problem(Strings.takeoverNoAccess, needsFullDiskAccess: true))
+        XCTAssertNil(c.takeoverFindings)
+    }
+
+    func testAnEmptyBackupHasNothingToTakeOver() async throws {
+        let c = try coordinator(check: report(live: 0), apply: "exit 1")
+        c.checkTakeover()
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.takeoverProblem?.message, Strings.takeoverNothingThere)
+        XCTAssertNil(c.takeoverFindings)
+    }
+
+    func testAnUnknownRefusalIsShownAsTheEngineSaidIt() {
+        XCTAssertEqual(Takeover.Problem.from("inherit refused (1 reason(s)):\n  - split log").message,
+                       "inherit refused (1 reason(s)):\n  - split log")
+        XCTAssertEqual(Takeover.Problem.from("error: /x: no such directory").message, Strings.takeoverNotFound)
     }
 }

@@ -10,6 +10,8 @@ public final class SetupCoordinator: ObservableObject {
     public enum Step: Equatable {
         /// First run: "What would you like to do?"
         case welcome
+        /// Carrying on the Backblaze app's backup: a read-only check, then the takeover.
+        case takeover
         case signIn
         /// The server asked for a second factor: `totp`, `sms`, `email`, …
         case code(String)
@@ -45,9 +47,9 @@ public final class SetupCoordinator: ObservableObject {
         case restore
         case replace
 
-        /// Only a new backup is built so far. The screen shows the full design; continuing with
-        /// another answer says it isn't built.
-        public var isAvailable: Bool { self == .backup }
+        /// Restore and replace aren't built yet. The screen shows the full design; continuing
+        /// with them says so.
+        public var isAvailable: Bool { self == .backup || self == .takeover }
     }
 
     @Published public private(set) var step: Step = .welcome
@@ -57,6 +59,14 @@ public final class SetupCoordinator: ObservableObject {
     @Published public var isShowingNotBuilt = false
     /// The official Backblaze app is installed, so taking over from it is offered.
     public let hasBackblazeApp: Bool
+    /// What the read-only check of the Backblaze app's backup found.
+    @Published public private(set) var takeoverFindings: Takeover.Findings?
+    @Published public private(set) var takeoverProblem: Takeover.Problem?
+    /// The takeover itself is running: it writes, so it can't be cancelled.
+    @Published public private(set) var isTakingOver = false
+    /// This backup was taken over from the Backblaze app.
+    @Published public private(set) var tookOver = false
+    public private(set) var takeoverTask: Task<Void, Never>?
     @Published public var choice: DestinationChoice = .backblaze
     @Published public var serverURL = ""
     @Published public var email = ""
@@ -225,7 +235,70 @@ public final class SetupCoordinator: ObservableObject {
     public func continueFromWelcome() {
         guard step == .welcome else { return }
         guard intent.isAvailable else { isShowingNotBuilt = true; return }
-        step = .signIn
+        step = intent == .takeover ? .takeover : .signIn
+    }
+
+    // MARK: Taking over
+
+    /// `inherit --dry-run`: reads the Backblaze app's backup and changes nothing.
+    public func checkTakeover() {
+        guard step == .takeover, !isBusy else { return }
+        guard let runner else { takeoverProblem = Takeover.Problem("Can't find the Glaze engine (bzclient)"); return }
+        takeoverProblem = nil
+        isBusy = true
+        let arguments = Takeover.checkArguments(backup: backupName)
+        takeoverTask = Task { [weak self] in
+            let outcome: Result<CommandResult, Error>
+            do { outcome = .success(try await runner.run(arguments, timeout: CommandTimeout.none)) }
+            catch { outcome = .failure(error) }
+            // Cancelled: the person left the page.
+            guard let self, !Task.isCancelled else { return }
+            self.isBusy = false
+            switch outcome {
+            case .success(let r) where r.succeeded:
+                guard let found = Takeover.Findings.parse(r.stdout) else {
+                    self.takeoverProblem = Takeover.Problem(Strings.takeoverFailed)
+                    return
+                }
+                if found.inLog == 0 { self.takeoverProblem = Takeover.Problem(Strings.takeoverNothingThere) }
+                else { self.takeoverFindings = found }
+            case .success(let r): self.takeoverProblem = .from(r.failureMessage)
+            case .failure(let e): self.takeoverProblem = Takeover.Problem("Can't run bzclient: \(e.localizedDescription)")
+            }
+        }
+    }
+
+    /// `inherit`: creates the Glaze backup that carries on the Backblaze app's. The engine refuses,
+    /// writing nothing, while that app is running.
+    public func takeOver() {
+        guard step == .takeover, takeoverFindings != nil, !isBusy else { return }
+        guard let runner else { takeoverProblem = Takeover.Problem("Can't find the Glaze engine (bzclient)"); return }
+        takeoverProblem = nil
+        isBusy = true
+        isTakingOver = true
+        let name = backupName
+        // Not cancelled by closing the window, and the app is told even if the window is gone.
+        takeoverTask = Task { [self, finished = onFinished] in
+            let outcome: Result<CommandResult, Error>
+            do { outcome = .success(try await runner.run(Takeover.applyArguments(backup: name), timeout: CommandTimeout.none)) }
+            catch { outcome = .failure(error) }
+            isBusy = false
+            isTakingOver = false
+            switch outcome {
+            case .success(let r) where r.succeeded:
+                tookOver = true
+                registration = SigninRegistration(backup: name, server: "production", destination: "backblaze")
+                step = .folders
+                finished()
+            case .success(let r): takeoverProblem = .from(r.failureMessage)
+            case .failure(let e): takeoverProblem = Takeover.Problem("Can't run bzclient: \(e.localizedDescription)")
+            }
+        }
+    }
+
+    private func clearTakeover() {
+        if !isTakingOver { takeoverTask?.cancel(); takeoverTask = nil }
+        takeoverFindings = nil; takeoverProblem = nil
     }
 
     // MARK: Signing in
@@ -287,8 +360,15 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     /// From the code, back to editing the details (the sign-in in progress is dropped).
-    /// From a first run's sign-in page, back to the welcome screen.
+    /// From a first run's sign-in or takeover page, back to the welcome screen.
     public func back() {
+        if step == .takeover {
+            guard !isTakingOver else { return }
+            clearTakeover()
+            isBusy = false
+            step = .welcome
+            return
+        }
         let previous: Step
         switch step {
         case .code: previous = .signIn
@@ -553,8 +633,10 @@ public final class SetupCoordinator: ObservableObject {
     /// Back to a clean first step (sheet closed). Cancels a sign-in in progress. A key the user
     /// hasn't confirmed is NOT lost: the app holds it (`onRecoveryKeyHeld`) until it's confirmed.
     public func reset() {
-        guard step != .finishing else { return }
+        guard step != .finishing, !isTakingOver else { return }
         abortSession()
+        clearTakeover()
+        tookOver = false
         step = .welcome
         purpose = .setup
         intent = hasBackblazeApp ? .takeover : .backup
@@ -577,7 +659,9 @@ public final class SetupCoordinator: ObservableObject {
                                recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
                                recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false,
                                displayName: String = "", existingBackups: [BackupStatus] = [],
-                               hasBackblazeApp: Bool = false) -> SetupCoordinator {
+                               hasBackblazeApp: Bool = false,
+                               takeoverFindings: Takeover.Findings? = nil, takeoverProblem: Takeover.Problem? = nil,
+                               tookOver: Bool = false) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me",
                                  hasBackblazeApp: hasBackblazeApp)
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
@@ -587,9 +671,10 @@ public final class SetupCoordinator: ObservableObject {
         c.recoveryWarning = recoveryWarning
         c.displayName = displayName; c.existingBackups = existingBackups
         c.errorMessage = errorMessage; c.isBusy = isBusy
+        c.takeoverFindings = takeoverFindings; c.takeoverProblem = takeoverProblem; c.tookOver = tookOver
         // Nothing is registered while signing in.
         switch step {
-        case .welcome, .signIn, .code: break
+        case .welcome, .takeover, .signIn, .code: break
         default:
             c.registration = SigninRegistration(
                 server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),

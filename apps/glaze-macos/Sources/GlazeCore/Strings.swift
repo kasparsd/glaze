@@ -118,6 +118,31 @@ public enum Strings {
     public static func backUpNowFinished(anyBackblaze: Bool) -> String {
         anyBackblaze ? uploadFinishedAction : backupFinishedAction
     }
+    // Taking over from the Backblaze app.
+    public static let takeoverTitle = "Take Over from the Backblaze App"
+    public static let takeoverIntro = "No sign-in needed. Glaze reads the backup already on this Mac and carries it on."
+    public static let takeoverStepCheck = "Check the existing backup"
+    public static let takeoverStepCheckDetail = "Glaze only reads it. Nothing changes yet."
+    public static let takeoverStepQuit = "Stop the Backblaze app"
+    public static let takeoverStepQuitDetail = "Quit it and turn off its login item. Only one app can run this backup."
+    public static let takeoverStepCarryOn = "Take over"
+    public static let takeoverStepCarryOnDetail = "Files already uploaded aren’t sent again."
+    public static let takeoverChecking = "Reading the backup…"
+    public static let takeoverApplying = "Taking over…"
+    public static let takeoverStillRunning = "The Backblaze app is still running. Quit it and turn off its login item, then try again."
+    public static let takeoverNoAccess = "Glaze can’t read the Backblaze app’s files. Give Glaze Full Disk Access, then try again."
+    public static let takeoverNotFound = "Glaze couldn’t find the Backblaze app’s backup on this Mac."
+    public static let takeoverNothingThere = "The Backblaze app hasn’t uploaded anything yet, so there’s nothing to take over. Go back and start a new backup."
+    public static let takeoverFailed = "Glaze couldn’t take over this backup."
+    public static let takeoverFoldersDetail = "Files Backblaze already has aren’t sent again. Your whole home folder is a good start."
+    public static let takeoverDoneDetail = "Glaze has taken over from the Backblaze app. Don’t start that app again: two apps would damage the backup."
+
+    /// "12,345 files, 4 GB".
+    public static func filesAndSize(_ files: Int, _ bytes: Int64) -> String {
+        let n = "\(count(files)) \(files == 1 ? "file" : "files")"
+        return files == 0 ? n : "\(n), \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+    }
+
     public static let setupDoneDetailBackblaze = "Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work."
 
     public static func challengePrompt(_ type: String) -> String {

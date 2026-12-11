@@ -94,9 +94,18 @@ let fixtures: [(String, StatusReport?, String?)] = [
 typealias SetupFixture = (String, SetupCoordinator)
 @MainActor func setupFixtures() -> [SetupFixture] {
     let key = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
+    let found = Takeover.Findings(inLog: 120_345, unchanged: 120_102, unchangedBytes: 412_000_000_000,
+                                  changed: 243, changedBytes: 1_300_000_000)
     return [
         ("setup-welcome", .fixture(step: .welcome)),
         ("setup-welcome-backblaze-app", .fixture(step: .welcome, hasBackblazeApp: true)),
+        ("setup-takeover", .fixture(step: .takeover, hasBackblazeApp: true)),
+        ("setup-takeover-found", .fixture(step: .takeover, hasBackblazeApp: true, takeoverFindings: found)),
+        ("setup-takeover-running", .fixture(step: .takeover, hasBackblazeApp: true, takeoverFindings: found,
+                                            takeoverProblem: .init(Strings.takeoverStillRunning))),
+        ("setup-takeover-no-access", .fixture(step: .takeover, hasBackblazeApp: true,
+                                              takeoverProblem: .init(Strings.takeoverNoAccess, needsFullDiskAccess: true))),
+        ("setup-takeover-folders", .fixture(step: .folders, choice: .backblaze, tookOver: true)),
         ("setup-signin", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com", password: "hunter22")),
         ("setup-signin-server", .fixture(step: .signIn, serverURL: "https://backup.example.com")),
         ("setup-password-error", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com",

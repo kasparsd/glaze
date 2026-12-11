@@ -180,13 +180,26 @@ the engine, and users would have to know which app to open.
 **First run asks what the person came to do:** Back up this computer, Restore files, or Replace a
 computer. With the Backblaze app installed (`/Library/Backblaze.bzpkg` exists), Take over from the
 Backblaze app is added first and preselected, and starting a new backup stays available. The screen
-shows the full design, but only the new backup is built: Continue on another choice shows "This isn't
-built yet".
+shows the full design, but Restore files and Replace a computer aren't built: Continue on them shows
+"This isn't built yet".
+
+**Taking over** (`Takeover.swift`) has no sign-in:
+
+1. **Check Backup** runs `inherit --dry-run --json`, which only reads, and shows how many files are
+   already uploaded and how many changed since.
+2. The person stops the Backblaze app.
+3. **Take Over** runs `inherit --json`. The engine refuses, writing nothing (exit 2), while that app
+   is running or its state is inconsistent. It can't be cancelled once started.
+4. The folders page follows, then the background service. Deletions are only detected inside the
+   chosen folders, so choosing fewer than the Backblaze app had records nothing as deleted.
+
+Denied access offers Full Disk Access. **Not yet run against a real Mac install:** where the app
+keeps `userPub.pem` and `bzinstall.xml` on macOS is assumed (spec, "What `inherit` reads"), whether
+Full Disk Access is enough to read them is unknown, and so is the best way for a person to stop it.
 
 Planned:
 
-- **Take over, restore and replace from the welcome screen** (mocked in `apps/mocks`). Takeover is
-  `inherit` and needs no sign-in. Restore and replace go to a page
+- **Restore and replace from the welcome screen** (mocked in `apps/mocks`). They go to a page
   headed by the choice, with the destination and its sign-in fields.
 - **Restore from another computer** (mocked in `apps/mocks`). On Backblaze, Restore files goes: sign in, pick a computer on the account,
   browse its files (`restore-account`; not yet run on production, and computers with a private
