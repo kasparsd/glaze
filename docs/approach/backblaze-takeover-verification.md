@@ -18,8 +18,9 @@ upload today) and its files appear in View/Restore Files. A file Glaze uploaded,
 and what is still open is in
 [protocol-parity.md](protocol-parity.md#production-results-2026-12-11).
 
-Still to do before the Backblaze app can be uninstalled anywhere: the stage 2 matrix below, the
-round trip back to the official client (R1 there), the 30-day re-check (due 2027-01-10) and
+The round trip back to the official client passed (P13 there), and the official Restore App
+restores a Glaze upload byte for byte (P16). Still to do before the Backblaze app can be
+uninstalled anywhere: the stage 2 matrix below, the 30-day re-check (due 2027-01-10) and
 licensing.
 
 ## Steps (about 20 minutes, plus Backblaze's restore preparation time)

@@ -564,12 +564,12 @@ Production evidence covers these restore steps for the official-client fixture.
 | download + assemble | `GET b2_url` (zip object) **or** `restorezipdownloadex` byte ranges (bzftp) | ✓ zip live; bzftp framing known |
 | **login** (B2 session, 2FA) | `b2_create_session` → `b2_present_credentials` ×2 (password, sms) | ✓ **LIVE** this session — authenticated `authToken` + `clientToken` (§8h) |
 | **create** the restore job (web) | `POST /user_restore.htm` (Struts2 form) on the tree host | ◑ **captured; web-session gated** (§8g) |
-| **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ◑ **RE (restore-app 10.0.4.1082); needs the `secure.backblaze.com` web/SSO session — Cloudflare-walled from a datacenter IP** (§8h) |
-| download (app transport) | `api/download_b1_files_from_vault` → local hunk reassembly | **RE** (§8h) |
+| **create** the restore job (app) | `api2/user_b1_build_file_tree` AssignRestoreId+CreateCandidateList | ✓ **captured live 2026-12-11** (Windows `bzrestore.exe` 10.0.4.1081, machine 3, residential connection; 23 calls, JSESSIONID-bound selection; spec §6) |
+| download (app transport) | candidate list hunk from `b2-restoreCandidateList-{cluster}`, then `api/download_b1_files_from_vault` | ✓ **captured live 2026-12-11**: a zip with the file already decrypted (`<fguid>.dat` + `response.json`) for a host without a private key; restored byte-identical (spec §6, protocol-parity P16) |
 
 Web restore creation used the signed-in browser session and its page-scoped CSRF
 token (§8g). The production check verified that a client token could list and
-download the resulting ZIP. Native creation and vault download remain unverified.
+download the resulting ZIP. Native creation and vault download were captured live on 2026-12-11 (rows above).
 
 **Encryption on restore.** The default-account ZIP downloaded as cleartext even
 though its `<restore>` entry included `enc_pass_key`. The role of that field and

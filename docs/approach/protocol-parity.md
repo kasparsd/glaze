@@ -66,12 +66,14 @@ restorable from Backblaze's own web restore (P9, P10), and Glaze back to the off
 
 | # | Check | State |
 |---|---|---|
-| R2 | Restore through Glaze from Backblaze, the way the Restore App does (P16) | Built: `bzclient restore-account`, decoded in spec section 6 and tested against the emulator. Not yet run on production. Unknown: computers with a private encryption key, several files per vault request, large files, a Mac host's tree |
+| R2 | Restore through Glaze from Backblaze, the way the Restore App does (P16) | Built: `bzclient restore-account`, decoded in spec section 6 and tested against the emulator. Not yet run on production. Unknown: computers with a private encryption key, several files per vault request, large files, a Mac host's tree; on production the B2 sign-in (password + TOTP) and `list_b1_computers` work (all five test computers listed, 2026-12-11), file download not yet run |
 | R4 | Progress Glaze reports in `sync_host_info` right after a takeover ("1,219 files / 188 MB remaining" while Glaze ran the computer) | Recheck on the next Glaze takeover; the official client's count after the round trip is right (P15) |
-| R5 | `onlinename` is a random 12-hex id, not `<hostname>_YYYY_MM_DD` | Open |
-| R6 | `clientversion.xml` not sent | Body encoding unknown |
+| R5 | `onlinename` is a random 12-hex id, not `<hostname>_YYYY_MM_DD`; `signin --host` is ignored (the Windows benchmark computer signed in with `--host glaze-win-bench` is listed as `788b672b6777_2026_12_11`) | Open |
+| R6 | `clientversion.xml` not sent by Glaze | Captured: the official client sends it on every pass and hourly (machine 3 flows, 2026-12-11); to build |
 | R7 | Large files moved to a new path are re-uploaded (no dedup over 100 MiB) | Official behaviour UNKNOWN |
 | R8 | 30-day re-check that Glaze-only uploads don't age out or go stale | Due 2027-01-10 |
+| R9 | One batch got HTTP 500 from two upload targets before the third accepted it (machine 2 Glaze pass with the catalog, 2026-12-11) | Glaze's retry moved on as designed; whether the official client retries the same way (target order, delays, give-up point) is not checked |
+| R10 | The official client also uploads speed tests (`speed_test_to_vault`): about 25.7 MB of 57.9 MB in the Windows benchmark pilot, 2026-12-11; Glaze sends none | A client-side behaviour, so Glaze may skip it; confirm that skipping has no server-side effect (throttling, the `is_speed_test` field in `sync_host_info`) |
 
 ## Gaps today (2026-12-08)
 
