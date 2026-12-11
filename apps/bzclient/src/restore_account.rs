@@ -61,8 +61,8 @@ enum Target {
 
 /// Walk `path` from the root (`load_tree` then `folders_and_files` per level, the app's order).
 /// The segments are matched case-insensitively against folder names; `C:\users\me` and
-/// `C:/users/me` are the same. Folder and drive naming of a macOS host is UNVERIFIED: use
-/// `--browse` to see what the server calls things.
+/// `C:/users/me` are the same. A macOS host's tree has one top folder named `/` (production,
+/// 2026-12-11), so an absolute path such as `/Users/me/a.txt` starts in it.
 fn resolve(
     rt: &tokio::runtime::Runtime,
     c: &LiveClient,
@@ -70,8 +70,11 @@ fn resolve(
     hguid: &str,
     path: &str,
 ) -> AnyResult<Target> {
-    let segs: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     let mut level: Vec<TreeFolder> = rt.block_on(c.tree_load(s, hguid, "0", true))?;
+    let mut segs: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    if path.starts_with('/') && level.iter().any(|f| f.name == "/") {
+        segs.insert(0, "/");
+    }
     let _ = rt.block_on(c.tree_folders_and_files(s, hguid, "0"))?;
     let mut parent = "0".to_string();
     for (i, seg) in segs.iter().enumerate() {
@@ -81,7 +84,9 @@ fn resolve(
                 return Ok(Target::Folder(f.id.clone()));
             }
             parent.clone_from(&f.id);
+            // The app's order on opening a folder: its subfolders, then its own listing.
             level = rt.block_on(c.tree_load(s, hguid, &parent, false))?;
+            let _ = rt.block_on(c.tree_folders_and_files(s, hguid, &parent))?;
             continue;
         }
         if last {
@@ -150,8 +155,7 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
     let hguid = comp.hguid.clone();
 
     if let Some(b) = &a.browse {
-        let segs: Vec<&str> = b.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
-        let (folders, files) = if segs.is_empty() {
+        let (folders, files) = if b.is_empty() {
             let f = rt.block_on(client.tree_load(&s, &hguid, "0", true))?;
             (f, Vec::new())
         } else {
@@ -204,7 +208,6 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
         return Err("nothing to restore: the selection holds no files".into());
     }
 
-    let single_file = cands.len() == 1 && !to.is_dir();
     let mut st = RestoreStats {
         start_ms: start,
         selected_files: cands.len() as u64,
@@ -213,13 +216,21 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
     st.selected_bytes = cands.iter().map(|c| c.size).sum();
     let mut failures = Vec::new();
     for c in &cands {
-        let dest = if single_file {
-            to.to_path_buf()
-        } else {
-            to.join(relative(&c.path))
-        };
+        // As the Restore App: `--to` is a folder, and each file lands under its full path.
+        let dest = to.join(relative(&c.path));
         match fetch_one(&rt, &client, &s, &hguid, c, &dest) {
             Ok(n) => {
+                // The modification time, as the Restore App restores it (Unix ms, CONFIRMED).
+                if let Ok(ms) = u64::from_str_radix(&c.modified, 16) {
+                    let t = std::time::UNIX_EPOCH + Duration::from_millis(ms);
+                    if let Err(e) = std::fs::File::options()
+                        .write(true)
+                        .open(&dest)
+                        .and_then(|f| f.set_modified(t))
+                    {
+                        eprintln!("warning: {}: modification time not set ({e})", dest.display());
+                    }
+                }
                 st.restored_files += 1;
                 st.restored_bytes += n;
                 println!(
@@ -263,7 +274,11 @@ fn fetch_one(
 ) -> Result<u64, (String, bool)> {
     let plain = |e: String| (e, false);
     if dest.exists() {
-        return Err(plain(format!("{} already exists", dest.display())));
+        return Err(plain(format!(
+            "{} already exists (server path {:?})",
+            dest.display(),
+            cand.path
+        )));
     }
     let got = rt
         .block_on(c.download_from_vault(s, hguid, &[(cand.fguid.clone(), cand.sha1.clone())]))
@@ -297,4 +312,23 @@ fn fetch_one(
     std::fs::write(&tmp, data).map_err(|e| plain(e.to_string()))?;
     std::fs::rename(&tmp, dest).map_err(|e| plain(e.to_string()))?;
     Ok(data.len() as u64)
+}
+
+#[cfg(test)]
+mod dest_tests {
+    use super::relative;
+    use std::path::Path;
+
+    #[test]
+    fn files_land_under_their_full_path() {
+        let to = Path::new("/tmp/out");
+        assert_eq!(
+            to.join(relative("/Users/me/a-b/c.txt")),
+            Path::new("/tmp/out/Users/me/a-b/c.txt")
+        );
+        assert_eq!(
+            to.join(relative("C:\\users\\wine\\x.txt")),
+            Path::new("/tmp/out/C/users/wine/x.txt")
+        );
+    }
 }

@@ -389,7 +389,7 @@ impl LiveClient {
             .flatten()
             .map(|f| TreeFolder {
                 id: f["folderId"].as_str().unwrap_or("").into(),
-                name: f["folderName"].as_str().unwrap_or("").into(),
+                name: html_unescape(f["folderName"].as_str().unwrap_or("")),
             })
             .collect()
     }
@@ -441,7 +441,7 @@ impl LiveClient {
             .flatten()
             .map(|f| TreeFile {
                 fid: f["fid"].as_str().unwrap_or("").into(),
-                name: f["filename"].as_str().unwrap_or("").into(),
+                name: html_unescape(f["filename"].as_str().unwrap_or("")),
                 path: f["path"].as_str().unwrap_or("").into(),
                 size: u64_of(&f["sizeLong"]),
             })
@@ -626,4 +626,59 @@ struct SignIn {
     cluster: String,
     tree_url: String,
     restore_info_url: Option<String>,
+}
+
+/// The tree service HTML-escapes file names (`-` arrives as `&#45;`; production, 2026-12-11).
+/// Decodes numeric (`&#45;`, `&#x2d;`) and the five XML named entities; anything else is kept.
+fn html_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let decoded = tail.find(';').filter(|&j| j <= 10).and_then(|j| {
+            let ent = &tail[1..j];
+            let ch = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => ent
+                    .strip_prefix("#x")
+                    .or_else(|| ent.strip_prefix("#X"))
+                    .map(|h| u32::from_str_radix(h, 16))
+                    .or_else(|| ent.strip_prefix('#').map(str::parse::<u32>))
+                    .and_then(|r| r.ok())
+                    .and_then(char::from_u32),
+            };
+            ch.map(|c| (c, j))
+        });
+        match decoded {
+            Some((c, j)) => {
+                out.push(c);
+                rest = &tail[j + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod html_tests {
+    use super::html_unescape;
+
+    #[test]
+    fn decodes_tree_names() {
+        assert_eq!(html_unescape("catalog&#45;check.txt"), "catalog-check.txt");
+        assert_eq!(html_unescape("a&#x2D;b &amp; c&lt;d&gt;"), "a-b & c<d>");
+        assert_eq!(html_unescape("plain.txt"), "plain.txt");
+        assert_eq!(html_unescape("odd & name;"), "odd & name;");
+        assert_eq!(html_unescape("&#99999999;x"), "&#99999999;x");
+    }
 }

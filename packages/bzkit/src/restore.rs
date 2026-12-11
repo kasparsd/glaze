@@ -22,7 +22,8 @@ pub struct Candidate {
     pub fguid: String,
     /// 40 hex SHA-1 of the file's bytes.
     pub sha1: String,
-    /// 16 hex (create and modification times; unit not yet verified).
+    /// 16 hex: creation and modification times in Unix milliseconds (CONFIRMED: the captured
+    /// line's value is the file's mtime to the millisecond).
     pub create: String,
     pub modified: String,
     pub size: u64,

@@ -47,4 +47,5 @@ h=hmac.new(base64.b32decode(s),struct.pack(">Q",int(time.time())//30),hashlib.sh
 o=h[-1]&15; print("%06d"%((struct.unpack(">I",h[o:o+4])[0]&0x7fffffff)%1000000))')
 
 [ -x "$BIN" ] || cargo build -q -p bzclient --manifest-path "$ROOT/Cargo.toml"
+echo "using $BIN" >&2
 BZ_PASSWORD="$BZ_PASSWORD" BZ_CODE="$code" exec "$BIN" restore-account --server "$SERVER" --email "$BZ_EMAIL" "$@"

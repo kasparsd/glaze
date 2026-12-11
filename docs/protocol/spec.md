@@ -691,7 +691,7 @@ decrypted by the server and needs no key on the client.)
      zip length, `bzhnkZZB`, the zip, `bzhnksha` + 40 hex SHA-1 **of the zip alone**, `bzhnkend`.
      The zip holds `candidate_list.txt`: one line per file, 11 tab-separated columns: `1`, `5`,
      `s--`, fileId (16 hex), `k0_n<5 hex>`, fguid (83 chars), SHA-1 (40 hex), create (16 hex),
-     modification (16 hex), size, path. (Time units of the two hex columns are not decoded.)
+     modification (16 hex), size, path. The two times are Unix milliseconds (CONFIRMED: the captured value is the file's mtime to the millisecond). A macOS host's tree has one top folder named `/`, and file names in tree replies are HTML-escaped (`-` as `&#45;`); folder names were not (production, 2026-12-11).
   5. **`POST https://api003.backblazeb2.com/api/download_b1_files_from_vault`**: `{"accountId",
      "clusterNum","hguid","listOfFileIdsToRestore":[{"fguid","sha1"}],"version":"10.0.4.1081"}`.
      Reply `application/zip`: `<fguid>.dat` holding **the plain file bytes** (SHA-1 equal to the
