@@ -16,6 +16,9 @@ The images are generated, not drawn: regenerate them after changing a mock with
 cd apps/mocks && npm run screenshots
 ```
 
+`npm run screenshots:check` compares the mocks with these images without changing them. Text renders slightly differently
+on each operating system, so run both on macOS.
+
 Layout of [`docs/mocks/`](mocks/): `showcase/` and `overview/` for the big pictures, then one folder per platform with one
 folder per surface. File names are the scenario, setup step or settings pane shown; `-dark` marks the dark appearance.
 Everything else is light. Simulated data (names, dates, CPU samples) is placeholder.
@@ -84,15 +87,15 @@ Every step of the setup flow, plus the same window reused for resuming setup, ch
 
 | Light | Dark |
 |---|---|
-| ![Setup window, destination, light](mocks/macos/setup/destination.png) | ![Setup window, destination, dark](mocks/macos/setup/destination-dark.png) |
+| ![Setup window, sign in, light](mocks/macos/setup/signin.png) | ![Setup window, sign in, dark](mocks/macos/setup/signin-dark.png) |
 
 |  |  |  |
 |---|---|---|
-| ![Destination](mocks/macos/setup/destination.png)<br>Destination | ![Email](mocks/macos/setup/email.png)<br>Email | ![Password](mocks/macos/setup/password.png)<br>Password |
-| ![Password (wrong password)](mocks/macos/setup/password-error.png)<br>Password (wrong password) | ![Verification code](mocks/macos/setup/code.png)<br>Verification code | ![Recovery key](mocks/macos/setup/recovery-key.png)<br>Recovery key |
-| ![Folders](mocks/macos/setup/folders.png)<br>Folders | ![Finishing](mocks/macos/setup/finishing.png)<br>Finishing | ![Done](mocks/macos/setup/done.png)<br>Done |
-| ![Done (Backblaze)](mocks/macos/setup/done-backblaze.png)<br>Done (Backblaze) | ![Finish setup (resume at folders)](mocks/macos/setup/finish-folders.png)<br>Finish setup (resume at folders) | ![Choose Folders…](mocks/macos/setup/edit-folders.png)<br>Choose Folders… |
-| ![New Recovery Key… (warning)](mocks/macos/setup/new-key-intro.png)<br>New Recovery Key… (warning) | ![New Recovery Key (shown)](mocks/macos/setup/new-key.png)<br>New Recovery Key (shown) | ![New Recovery Key (with engine warning)](mocks/macos/setup/new-key-warning.png)<br>New Recovery Key (with engine warning) |
+| ![Sign in](mocks/macos/setup/signin.png)<br>Sign in | ![Wrong password](mocks/macos/setup/password-error.png)<br>Wrong password | ![Verification code](mocks/macos/setup/code.png)<br>Verification code |
+| ![Texted code](mocks/macos/setup/code-sms.png)<br>Texted code | ![Wrong code](mocks/macos/setup/code-error.png)<br>Wrong code | ![Recovery key](mocks/macos/setup/recovery-key.png)<br>Recovery key |
+| ![Folders](mocks/macos/setup/folders.png)<br>Folders | ![Finishing](mocks/macos/setup/finishing.png)<br>Finishing | ![Finish setup (resume at folders)](mocks/macos/setup/finish-folders.png)<br>Finish setup (resume at folders) |
+| ![Choose Folders…](mocks/macos/setup/edit-folders.png)<br>Choose Folders… | ![New Recovery Key… (warning)](mocks/macos/setup/new-key-intro.png)<br>New Recovery Key… (warning) | ![New Recovery Key (shown)](mocks/macos/setup/new-key.png)<br>New Recovery Key (shown) |
+| ![New Recovery Key (with engine warning)](mocks/macos/setup/new-key-warning.png)<br>New Recovery Key (with engine warning) |  |  |
 
 ### Restore Files window · Implemented
 
@@ -106,20 +109,16 @@ With more than one backed-up folder (here an external drive), the window opens o
 
 ### Settings window · Future
 
+The sidebar lists the app-wide panes, then one page per backup with its destination, folders and exclusions.
+
 | Light | Dark |
 |---|---|
-| ![Settings window, General, light](mocks/macos/settings/general.png) | ![Settings window, General, dark](mocks/macos/settings/general-dark.png) |
+| ![Settings window, a backup, light](mocks/macos/settings/backups.png) | ![Settings window, a backup, dark](mocks/macos/settings/backups-dark.png) |
 
 |  |  |  |
 |---|---|---|
-| ![Account](mocks/macos/settings/account.png)<br>Account | ![Folders & Drives](mocks/macos/settings/folders.png)<br>Folders & Drives | ![Exclusions](mocks/macos/settings/exclusions.png)<br>Exclusions |
-| ![Performance](mocks/macos/settings/performance.png)<br>Performance | ![Activity](mocks/macos/settings/activity.png)<br>Activity | ![Restore](mocks/macos/settings/restore.png)<br>Restore |
-
-Exclusions, scrolled to Folders & files:
-
-![Excluded folders and files](mocks/macos/settings/exclusions-folders.png)
-
-![Exclusions in dark mode](mocks/macos/settings/exclusions-dark.png)
+| ![General](mocks/macos/settings/general.png)<br>General | ![Performance](mocks/macos/settings/performance.png)<br>Performance | ![Activity](mocks/macos/settings/activity.png)<br>Activity |
+| ![Backup, folders](mocks/macos/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/macos/settings/backups-exclusions.png)<br>Backup, exclusions |  |
 
 ## Windows
 
@@ -137,7 +136,7 @@ Not built yet: the engine and CLI run on Windows; native UI pending.
 
 ### Settings window · Not built yet
 
-Setup is embedded in the Account pane while the computer is not set up (last image).
+The same split as macOS: app-wide pages, then one page per backup.
 
 | Light | Dark |
 |---|---|
@@ -145,13 +144,9 @@ Setup is embedded in the Account pane while the computer is not set up (last ima
 
 |  |  |  |
 |---|---|---|
-| ![Account](mocks/windows/settings/account.png)<br>Account | ![Folders & Drives](mocks/windows/settings/folders.png)<br>Folders & Drives | ![Exclusions](mocks/windows/settings/exclusions.png)<br>Exclusions |
 | ![Performance](mocks/windows/settings/performance.png)<br>Performance | ![Activity](mocks/windows/settings/activity.png)<br>Activity | ![Restore](mocks/windows/settings/restore.png)<br>Restore |
-| ![Account, not set up](mocks/windows/settings/account-not-set-up.png)<br>Account, not set up |  |  |
-
-Exclusions, scrolled to Folders & files:
-
-![Excluded folders and files](mocks/windows/settings/exclusions-folders.png)
+| ![Backup](mocks/windows/settings/backups.png)<br>Backup | ![Backup, folders](mocks/windows/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/windows/settings/backups-exclusions.png)<br>Backup, exclusions |
+| ![Not set up](mocks/windows/settings/not-set-up.png)<br>Not set up |  |  |
 
 ## Linux
 
@@ -169,7 +164,7 @@ Not built yet: the engine and CLI run on Linux; native UI pending.
 
 ### Preferences window · Not built yet
 
-Setup is embedded in the Account pane while the computer is not set up (last image).
+The same split as macOS: app-wide pages, then one page per backup.
 
 | Light | Dark |
 |---|---|
@@ -177,13 +172,9 @@ Setup is embedded in the Account pane while the computer is not set up (last ima
 
 |  |  |  |
 |---|---|---|
-| ![Account](mocks/linux/settings/account.png)<br>Account | ![Folders & Drives](mocks/linux/settings/folders.png)<br>Folders & Drives | ![Exclusions](mocks/linux/settings/exclusions.png)<br>Exclusions |
 | ![Performance](mocks/linux/settings/performance.png)<br>Performance | ![Activity](mocks/linux/settings/activity.png)<br>Activity | ![Restore](mocks/linux/settings/restore.png)<br>Restore |
-| ![Account, not set up](mocks/linux/settings/account-not-set-up.png)<br>Account, not set up |  |  |
-
-Exclusions, scrolled to Folders & files:
-
-![Excluded folders and files](mocks/linux/settings/exclusions-folders.png)
+| ![Backup](mocks/linux/settings/backups.png)<br>Backup | ![Backup, folders](mocks/linux/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/linux/settings/backups-exclusions.png)<br>Backup, exclusions |
+| ![Not set up](mocks/linux/settings/not-set-up.png)<br>Not set up |  |  |
 
 ## iOS
 

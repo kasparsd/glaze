@@ -35,11 +35,13 @@ npm install
 npm run dev        # http://localhost:5173
 npm run check      # svelte-check (types + a11y)
 npm run build      # static build in dist/
-npm run screenshots  # regenerate docs/mocks/*.png (needs `npx playwright-core install chromium` once)
+npm run screenshots        # regenerate docs/mocks/*.png (needs `npx playwright install chromium` once)
+npm run screenshots:check  # fail if a mock no longer matches its image
 ```
 
 [`docs/mocks.md`](../../docs/mocks.md) embeds every screenshot. Run `npm run screenshots` after changing a mock and commit the
-images with the change.
+images with the change. They are Playwright screenshot tests, one per image, listed in `screenshots/docs.spec.ts`. When a check
+fails, `npx playwright show-report node_modules/.screenshots/report` shows the old and new image side by side.
 
 The gallery shows every app surface on every platform side by side ("All platforms").
 Click a cell to open it full size with design notes. **Showcase** puts the main surfaces of each desktop platform on one
