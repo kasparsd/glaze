@@ -2001,6 +2001,10 @@ fn watch(
         next_heartbeat: Instant::now() + HEARTBEAT,
     };
 
+    // Arm the watcher before the initial scan: a change made while the scan runs is then
+    // queued for the loop below instead of falling between the scan and the watch (where only
+    // the next periodic rescan, hours away, would find it).
+    let armed = bzengine::watch::Armed::new(roots, Duration::from_millis(debounce_ms))?;
     full_scan()?;
     // The daemon makes the first pass from the watch loop's first tick, so changes are already
     // being watched while it uploads or waits for its turn.
@@ -2027,7 +2031,7 @@ fn watch(
             " — Ctrl-C to stop"
         }
     );
-    bzengine::watch::watch_with_tick(roots, Duration::from_millis(debounce_ms), TICK, |event| {
+    armed.run(TICK, |event| {
         // Checked on every event, not just ticks: a busy folder may never leave a quiet one.
         if ctx.leaving() {
             return Ok(false);

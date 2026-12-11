@@ -691,8 +691,8 @@ async function checkMissingSource(): Promise<void> {
     return j.daemon.running && j.daemon.state === 'idle' && photosOf(j).absent_sources.length === 1 && j;
   });
   check(ready !== false, 'daemon: starts with one source missing and reports it in absent_sources', fs.readFileSync(logPath, 'utf8'));
-  // Only edit once the watcher is armed: a file written between the startup scan and the watch is
-  // left to the next scheduled rescan, by design.
+  // The daemon arms its watcher before the startup scan and logs "watching" once it is armed, so a
+  // write from here on is either seen by the scan or queued by the watcher.
   const armed = ready && await waitFor('the photos watcher to start', () => /\[photos\] watching /.test(fs.readFileSync(logPath, 'utf8')), 20_000);
   if (ready && armed) {
     const before = photosOf(ready).uploaded;
