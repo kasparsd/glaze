@@ -271,7 +271,7 @@ The mark is a **glazed muffin**: a big cream glaze with a caramel shine arc, dri
 | Variant | Where | Notes |
 |---|---|---|
 | Colour | App icon, window chrome, notifications, favicon, setup | Caramel-orange rounded square, big cream glaze, wide chocolate cup. The macOS app icon is the layered Icon Composer file `apps/glaze-macos/Resources/AppIcon.icon`, so the system adds Liquid Glass and the dark, clear and tinted looks |
-| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`): solid glaze with the shine arc cut out, over a wide solid cup. The arc is bold so it reads at 16 px. Static, never animated |
+| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`): solid glaze with the shine arc cut out, over a wide solid cup. The arc is bold so it reads at 16 px. Animated only while uploading, on Windows and Linux (design, in the mocks): inside a still dome the drips and shine arc slide sideways, the arc bending to match the curve, so the muffin seems to turn. With Reduce Motion it stays still and shows a ring |
 
 Usage rules:
 
