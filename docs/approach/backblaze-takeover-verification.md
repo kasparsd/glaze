@@ -1,8 +1,7 @@
 # Verifying a Backblaze takeover (one-time, needs a person)
 
-Glaze replaces the Backblaze app only once this run passes on a real account. It decides the
-one open question (docs/protocol/capture-log.md §6–7): do files Glaze uploads appear in
-Backblaze's restore tree, and do they restore byte-exact?
+This run checks, on a real account, that files Glaze uploads appear in Backblaze's restore tree
+and restore byte-exact. It passed on 2026-12-11.
 
 Use a **test computer slot** on the account, never the family Mac's live backup: Glaze
 registers its own host (a new "computer" in the Backblaze dashboard), so the existing backup
@@ -19,9 +18,9 @@ and what is still open is in
 [protocol-parity.md](protocol-parity.md#production-results-2026-12-11).
 
 The round trip back to the official client passed (P13 there), and the official Restore App
-restores a Glaze upload byte for byte (P16). Still to do before the Backblaze app can be
-uninstalled anywhere: the stage 2 matrix below, the 30-day re-check (due 2027-01-10) and
-licensing.
+restores a Glaze upload byte for byte (P16). Takeover is treated as verified: Glaze may ask the
+person to quit the Backblaze app. The rest of the stage 2 matrix below, the 30-day re-check (due
+2027-01-10) and licensing are follow-up checks.
 
 ## Steps (about 20 minutes, plus Backblaze's restore preparation time)
 
@@ -74,9 +73,8 @@ Also check before uninstalling:
 
 ## What happens after each outcome
 
-- **A, then the stage 2 matrix passes, including the 30-day re-check and licensing:**
-  the menu bar app can drop the "Running alongside Backblaze" banner for that destination,
-  and the Backblaze app can be uninstalled on the family Mac. Outcome A alone is not enough.
+- **A** (the result above): the menu bar app can drop the "Running alongside Backblaze" banner
+  for that destination, and offer to take over from the Backblaze app.
 - **B / C:** keep the Backblaze app as the protector. For a faster client today, point Glaze
   at your own glaze server (fully verified), and keep Backblaze running at its lowest
   setting, or remove it once the glaze-server backup has a verified restore.

@@ -39,8 +39,9 @@ Eight states (`OverallState`), each with its own shape so status never relies on
 | Not set up | Glaze isn't set up yet | Sign in to start your first backup | Set Up Glaze… |
 | Backblaze alongside | Uploaded to Backblaze | Uploaded 25 minutes ago · Backblaze app still protects this Mac | Back Up Now |
 
-The **Backblaze safety rule** (macos-app.md): a `backblaze` destination is never "backed up" and the app never
-suggests quitting the Backblaze app. Restore for Glaze uploads there is unverified.
+Restore of Glaze uploads from Backblaze is verified ([macos-app.md](../approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)),
+so Glaze may ask to quit the Backblaze app on takeover. The app still shows the older wording above and
+never calls a `backblaze` destination "backed up".
 
 **Restore Files…** opens the Restore Files window (`GlazeUI/RestoreView.swift`,
 `GlazeCore/RestoreBrowser.swift`): browse or search what `bzclient ls` lists, pick a version, choose a

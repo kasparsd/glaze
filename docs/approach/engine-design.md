@@ -51,8 +51,8 @@ Every upload, to Backblaze or to a Glaze server, uses the recovered RSA envelope
 RSA public key inside each chunk, so the index keeps no key for a version and names it with
 a random 16-byte tag. Restore unseals the first 256 bytes of each chunk with the private key.
 Versions uploaded before this keep a sealed file key in the index and the old
-`flag + IV + ciphertext` payload. Restore still reads them. Backblaze's native inner
-records and restore of a Glaze upload remain unverified; `bz_comb` publication is built and awaits the production check. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
+`flag + IV + ciphertext` payload. Restore still reads them. Restore of a Glaze upload from
+Backblaze is verified ([production results](protocol-parity.md#production-results-2026-12-11)). [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Uploading
 

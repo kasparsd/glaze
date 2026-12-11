@@ -31,8 +31,9 @@ The data dir is `BZCLIENT_DATA` or `~/.bzclient`. Setup runs in the app, as a sh
 it drives `bzclient signin --json` and then `sources set <folders>` and `service install`
 (`GlazeCore/Signin.swift`, `SetupCoordinator.swift`, `GlazeUI/SetupView.swift`).
 
-## Safety rule
+## Backblaze destinations
 
-For a `backblaze` destination the app says "Running alongside Backblaze (verification pending)"
-and never suggests quitting or removing the Backblaze app. Whether Glaze uploads show up in
-Backblaze's restore tree is unverified; see the contract doc.
+Restore of Glaze uploads from Backblaze is verified
+([contract doc](../../docs/approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)). The
+app hasn't caught up: for a `backblaze` destination it still says "Running alongside Backblaze
+(verification pending)".

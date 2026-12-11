@@ -41,7 +41,7 @@
   if (initial.step && setupJumps.some((j) => j.id === initial.step)) setup.jump(initial.step);
 
   $effect(() => {
-    const step = setup.jumpId === 'signin' ? '' : `&step=${setup.jumpId}`;
+    const step = setup.jumpId === 'welcome' ? '' : `&step=${setup.jumpId}`;
     const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}${step}`;
     const path = focus ? `${focus.platform}/${focus.surface}` : icons ? 'icons' : showcase ? 'showcase' : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);

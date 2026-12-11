@@ -148,7 +148,7 @@ falls back to the absolute path when the file no longer exists.
 - **Deleted files** (`exists_locally: false`) are greyed with a "Deleted" tag. A file with `state` other than `uploaded` and no versions says "Not backed up yet" and can't be restored.
 - **Versions.** Choosing a file lists `versions` newest first; the latest is chosen by default. Restoring the latest passes no `--version`; an older one passes `--version <uploaded_at>`.
 - **Destination.** `~/Downloads/Restored from Glaze` by default, Change… picks another folder. The app never overwrites: `restore --to` takes a path that doesn't exist, so a taken name becomes "name 2.ext", and an older version is named by its date ("name (2026-12-03 14.02).ext"). The folder is created if needed.
-- **Several backups.** A backup picker joins the toolbar when more than one Glaze backup can restore. Backblaze backups are not offered (restore there is unverified).
+- **Several backups.** A backup picker joins the toolbar when more than one Glaze backup can restore. Backblaze backups are not offered yet.
 - Errors are bzclient's own stderr text, shown in the window.
 - Folders restore one file at a time: `restore` takes one file.
 
@@ -179,13 +179,18 @@ the engine, and users would have to know which app to open.
 
 Planned:
 
-- **Restore from another computer** (mocked in `apps/mocks`). First-run setup gets a
-  Backup tab and a Restore tab. On Backblaze, Restore goes: sign in, pick a computer on the account,
+- **First run asks what the person came to do** (mocked in `apps/mocks`): Back up this computer,
+  Restore files, or Replace a computer. With the Backblaze app installed, Take over from the
+  Backblaze app (`inherit`, no sign-in) is added first and preselected; starting a new backup stays
+  available. The other choices go to a
+  page headed by the choice, with the destination and its sign-in fields.
+- **Restore from another computer** (mocked in `apps/mocks`). On Backblaze, Restore files goes: sign in, pick a computer on the account,
   browse its files (`restore-account`; not yet run on production, and computers with a private
   encryption key are refused). On a Glaze server: sign in, pick one of the account's backups,
   enter the recovery key, then browse it in Restore Files. It doesn't add a computer to the account, start the daemon
-  or ask for Full Disk Access. The recovered backup stays read-only on this Mac until the
-  user chooses to continue it (`takeover`). The engine part exists:
+  or ask for Full Disk Access. Restore files leaves the recovered backup read-only on this Mac;
+  Replace a computer continues it here (`takeover`), which for another computer's Backblaze
+  backup isn't built. The engine part exists:
   `recover` rebuilds the index on a fresh machine, verified end to end against a glaze server
   ([recovery.md](recovery.md)). The app flow and the read-only guarantee are new. The app runs
   without being installed, so this path also works straight from the DMG.
@@ -194,8 +199,7 @@ Planned:
   It can list restores already created on the website (`restoreinfo`) and download each
   signed `b2_url` ZIP with the client token. This was tested against production for an
   official-client upload (§8b, §8d). Restore Files would show these under "Prepared restores",
-  with a link to create a restore on the Backblaze website. That replaces the old Downloader
-  without claiming that Backblaze can restore Glaze uploads, which is still unverified.
+  with a link to create a restore on the Backblaze website. That replaces the old Downloader.
 
 **What would justify a second app.** Restore would need privileges the main app must not have,
 or a platform (iOS, the Mac App Store sandbox) would have to forbid the backup daemon in the same
@@ -210,21 +214,19 @@ Green "Your files are backed up" requires **every** registered backup to be a Gl
 
 `status --all --json` runs every 5 s while the menu is open or the setup sheet is on screen, every 60 s otherwise, and once immediately when the menu opens (observed through `NSMenu`'s tracking notifications).
 
-## Backblaze as the destination: the safety rule
+## Backblaze as the destination: restore is verified
 
-Backblaze's pods accept Glaze uploads. Whether those files appear in Backblaze's restore
-tree is **unverified** (docs/protocol/capture-log.md §6–7; it needs `bz_done`/`bz_comb`
-catalog publication). Until a real account round trip is verified, Glaze must not be the only
-thing protecting a Mac that backs up to Backblaze:
+Verified on a real account on 2026-12-11 ([production results](protocol-parity.md#production-results-2026-12-11)): a file Glaze uploaded
+restores byte for byte through Backblaze's web restore (P10) and the official Restore App (P16),
+Glaze takes over an official install (P12, on Windows), and the official client inherits it back
+(P13). The record is in [backblaze-takeover-verification.md](backblaze-takeover-verification.md).
 
-- On a `backblaze` destination, the app shows "Running alongside Backblaze (verification
-  pending)". It never suggests quitting the Backblaze app.
+- Glaze may replace the Backblaze app, and taking over from it may ask the person to quit it.
+- Accounts with a private encryption key aren't covered.
+- The app doesn't reflect this yet: on a `backblaze` destination it still shows "Running alongside
+  Backblaze (verification pending)".
 - A glaze-server destination is fully supported: backup, restore, recovery, all verified
   end to end in CI.
-
-What unlocks the Backblaze takeover is one verification run on a real account: upload a
-known file with Glaze, then find and restore it through Backblaze's own restore. The steps
-are in [backblaze-takeover-verification.md](backblaze-takeover-verification.md).
 
 ## Design
 

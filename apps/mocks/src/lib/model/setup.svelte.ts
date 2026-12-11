@@ -5,7 +5,8 @@ import {
 } from './contract';
 
 /**
- * The implemented setup flow (apps/glaze-macos/Sources/GlazeCore/SetupCoordinator.swift):
+ * The setup flow. First run starts with what the person came to do (design, not built); from sign-in on it is the
+ * implemented flow (apps/glaze-macos/Sources/GlazeCore/SetupCoordinator.swift):
  *
  *   sign in (+ code on the same page) → recovery key → folders (starts the backup there, then closes)
  *
@@ -16,13 +17,15 @@ import {
  * for a Glaze server (Backblaze reports `recovery: unsupported`). Nothing here is a real
  * network call; timers stand in for the CLI.
  */
-export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro' | 'pick' | 'unlock' | 'ready';
+export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro' | 'welcome' | 'takeover' | 'pick' | 'unlock';
 /**
  * Why the window is open: the full setup, resuming a half-finished one, changing folders, a new recovery key, or
- * (Future) restoring another computer's backup.
+ * (Future) getting at another computer's backup.
  */
 export type Purpose = 'setup' | 'add' | 'finish' | 'edit-folders' | 'new-key' | 'restore';
 export type Choice = 'glaze' | 'backblaze';
+/** The first-run answer to “What would you like to do?”. Takeover is offered in place of backup when the Backblaze app is installed. */
+export type Intent = 'backup' | 'takeover' | 'restore' | 'replace';
 
 /** The steps in order, with their gallery labels. */
 export const setupSteps: { id: SetupStepId; label: string }[] = [
@@ -34,6 +37,9 @@ export const setupSteps: { id: SetupStepId; label: string }[] = [
 
 /** Gallery jump targets: the steps plus two snapshot variants. */
 export const setupJumps = [
+  { id: 'welcome', label: 'Welcome (Future)' },
+  { id: 'welcome-takeover', label: 'Welcome, Backblaze app installed (Future)' },
+  { id: 'takeover', label: 'Take over from the Backblaze app (Future)' },
   setupSteps[0],
   { id: 'password-error', label: 'Sign in (wrong password)' },
   { id: 'code', label: 'Code from an authenticator app' },
@@ -46,12 +52,12 @@ export const setupJumps = [
   { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
   { id: 'new-key', label: 'New Recovery Key (shown)' },
   { id: 'new-key-warning', label: 'New Recovery Key (with warning)' },
-  { id: 'restore-signin', label: 'Restore from another computer: sign in (Future)' },
-  { id: 'restore-pick', label: 'Restore: choose the backup (Future)' },
-  { id: 'restore-unlock', label: 'Restore: recovery key (Future)' },
-  { id: 'restore-unlock-error', label: 'Restore: wrong recovery key (Future)' },
-  { id: 'restore-ready', label: 'Restore: what next (Future)' },
-  { id: 'restore-continue', label: 'Restore: continue the backup here (Future)' },
+  { id: 'restore-signin', label: 'Restore files: sign in (Future)' },
+  { id: 'restore-pick', label: 'Restore files: choose the backup (Future)' },
+  { id: 'restore-unlock', label: 'Restore files: recovery key (Future)' },
+  { id: 'restore-unlock-error', label: 'Restore files: wrong recovery key (Future)' },
+  { id: 'replace-signin', label: 'Replace a computer: sign in (Future)' },
+  { id: 'replace-folders', label: 'Replace a computer: folders (Future)' },
 ];
 
 /**
@@ -76,7 +82,7 @@ export const FOLDER_SUGGESTIONS = ['~/Documents', '/Volumes/Photos SSD', '~/Pict
 class SetupStore {
   /** Which platform's Settings window has the setup sheet up. */
   sheetOn = $state<string | null>(null);
-  step = $state<SetupStepId>('signin');
+  step = $state<SetupStepId>('welcome');
   purpose = $state<Purpose>('setup');
   /** The close-without-saving prompt is up (the app shows an alert). */
   closePrompt = $state(false);
@@ -101,10 +107,11 @@ class SetupStore {
   /** Restore: the chosen backup on the account, and its recovery key as typed. */
   remote = $state(remoteBackups[0].name);
   typedKey = $state('');
-  /** Restore: just get files back (nothing changes on the server), or carry the backup on from here. */
-  then = $state<'files' | 'continue'>('files');
-  /** What the Back Up side was doing, for switching back from Restore. */
-  private cameFrom: Purpose = 'setup';
+  intent = $state<Intent>('backup');
+  /** The official Backblaze app was found on this computer. */
+  backblazeApp = $state(false);
+  /** Takeover: the existing backup has been read and can be carried on. */
+  takeoverChecked = $state(false);
   private timers: ReturnType<typeof setTimeout>[] = [];
   private later(ms: number, fn: () => void) {
     this.timers.push(setTimeout(fn, ms));
@@ -137,13 +144,28 @@ class SetupStore {
   /** 32 base32 characters, however they are spaced. */
   get canUnlock() { return /^[A-Z2-7]{32}$/i.test(this.typedKey.replace(/[\s-]/g, '')) && !this.busy; }
 
-  /** Future: sign in to get at another computer’s backup (`restore-account` on Backblaze, `recover` on a Glaze server). */
-  startRestore() {
-    this.cameFrom = this.purpose;
-    this.purpose = 'restore'; this.step = 'signin';
-    this.error = null; this.password = ''; this.typedKey = ''; this.then = 'files'; this.remote = remoteBackups[0].name;
+  /** Leave the welcome screen: takeover has its own steps, everything else signs in. */
+  continueFromWelcome() {
+    this.error = null;
+    if (this.intent === 'takeover') { this.step = 'takeover'; return; }
+    this.purpose = this.intent === 'backup' ? 'setup' : 'restore';
+    this.step = 'signin';
   }
-  leaveRestore() { this.purpose = this.cameFrom; this.error = null; this.password = ''; }
+
+  backToWelcome() {
+    this.clear(); this.busy = false; this.error = null; this.password = ''; this.typedKey = '';
+    this.takeoverChecked = false; this.purpose = 'setup'; this.step = 'welcome';
+  }
+
+  /** Future: `bzclient inherit --dry-run` first, then `bzclient inherit` once the Backblaze app has been quit. */
+  advanceTakeover() {
+    if (this.busy) return;
+    this.busy = true;
+    this.later(1200, () => {
+      this.busy = false;
+      if (this.takeoverChecked) { this.choice = 'backblaze'; this.step = 'done'; } else this.takeoverChecked = true;
+    });
+  }
 
   /** A key starting “AAAA” is rejected in the mock. */
   unlock() {
@@ -153,12 +175,13 @@ class SetupStore {
     this.later(1200, () => {
       this.busy = false;
       if (/^aaaa/i.test(this.typedKey.trim())) { this.error = 'That key doesn’t open this backup. Check it and try again.'; return; }
-      this.step = 'ready';
+      this.openRemote();
     });
   }
 
-  continueFromReady() {
-    if (this.then === 'files') { this.step = 'done'; return; }
+  /** The chosen backup is readable: show its files, or (replacing a computer) choose where they go. */
+  openRemote() {
+    if (this.intent === 'restore') { this.step = 'done'; return; }
     this.folders = this.chosen.sources.map((s) => s.replace(/^\/Users\/me/, '~'));
     this.step = 'folders';
   }
@@ -275,7 +298,7 @@ class SetupStore {
     if (this.purpose === 'add' && store.pendingKey) {
       this.pendingAdd = { name: this.name, choice: this.choice, serverURL: this.serverURL, email: this.email, folders: this.folders };
     }
-    this.closePrompt = false; this.step = 'signin'; this.purpose = 'setup';
+    this.closePrompt = false; this.step = 'welcome'; this.purpose = 'setup';
   }
   private pendingAdd: { name: string; choice: 'glaze' | 'backblaze'; serverURL: string; email: string; folders: string[] } | null = null;
 
@@ -305,7 +328,9 @@ class SetupStore {
     if (mode === 'finish') this.step = 'folders';
     else if (mode === 'edit-folders') this.step = 'folders';
     else if (mode === 'new-key') this.step = 'new-key-intro';
-    else this.step = 'signin';
+    else this.step = mode ? 'signin' : 'welcome';
+    this.intent = this.backblazeApp ? 'takeover' : 'backup';
+    this.takeoverChecked = false;
   }
 
   /** Design: “Add Backup…”, or “Copy to Another Destination…” with that backup’s folders filled in. */
@@ -314,6 +339,7 @@ class SetupStore {
     if (store.pendingKey) { this.openFor(null); return; }
     this.reset();
     this.purpose = 'add';
+    this.step = 'signin';
     const source = store.report.backups.find((b) => b.name === copyFrom);
     this.name = source ? `${source.name} copy` : '';
     this.folders = source ? source.sources.map((s) => s.replace(/^\/Users\/me/, '~')) : [];
@@ -343,7 +369,7 @@ class SetupStore {
         // On a computer with nothing set up, the sheet's `done` shows the first backup instead.
         if (store.report.backups.some((b) => b.registered)) {
           store.addBackup({
-            name: this.remote, destination: 'glaze', server: this.serverURL.trim(), account: this.email.trim(),
+            name: this.remote, destination: this.choice, server: this.serverURL.trim(), account: this.email.trim(),
             sources: this.folders.map((f) => f.replace(/^~/, '/Users/me')),
           });
         }
@@ -354,7 +380,7 @@ class SetupStore {
 
   reset() {
     this.clear();
-    this.step = 'signin';
+    this.step = 'welcome';
     this.purpose = 'setup'; this.closePrompt = false;
     this.choice = 'backblaze';
     this.name = '';
@@ -362,7 +388,8 @@ class SetupStore {
     this.folders = ['~'];
     this.recoveryConfirmed = false; this.recoveryWarning = null;
     this.error = null; this.busy = false; this.finishStatus = '';
-    this.remote = remoteBackups[0].name; this.typedKey = ''; this.then = 'files';
+    this.remote = remoteBackups[0].name; this.typedKey = '';
+    this.intent = 'backup'; this.backblazeApp = false; this.takeoverChecked = false;
   }
 
   /** Gallery: jump to a step with the same fixture values the app's snapshots use. */
@@ -376,22 +403,25 @@ class SetupStore {
     this.finishStatus = '';
     this.recoveryConfirmed = false;
     this.recoveryWarning = null;
-    this.choice = ['signin', 'password-error', 'code-sms'].includes(id) ? 'backblaze' : 'glaze';
+    this.choice = ['welcome', 'welcome-takeover', 'takeover', 'signin', 'password-error', 'code-sms'].includes(id) ? 'backblaze' : 'glaze';
+    this.backblazeApp = id === 'welcome-takeover' || id === 'takeover';
+    this.intent = this.backblazeApp ? 'takeover' : 'backup';
+    this.takeoverChecked = false;
     this.serverURL = 'https://backup.example.com';
     this.email = this.email || 'mum@example.com';
     this.folders = ['~', '/Volumes/Photos SSD/Family'];
     this.purpose = 'setup';
-    this.remote = remoteBackups[0].name; this.typedKey = ''; this.then = 'files';
-    if (id.startsWith('restore-')) {
-      this.purpose = 'restore'; this.choice = 'glaze'; this.cameFrom = 'setup';
-      const step = id.split('-')[1];
-      this.step = step === 'continue' ? 'folders' : (step as SetupStepId);
-      if (step === 'continue') { this.then = 'continue'; this.folders = ['~/Documents', '~/Pictures']; }
-      if (step === 'unlock') this.typedKey = id.endsWith('error') ? 'AAAA-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567' : '';
-      if (id.endsWith('error')) this.error = 'That key doesn’t open this backup. Check it and try again.';
+    this.remote = remoteBackups[0].name; this.typedKey = '';
+    if (id.startsWith('restore-') || id.startsWith('replace-')) {
+      const [intent, step] = id.split('-') as ['restore' | 'replace', SetupStepId];
+      this.intent = intent; this.purpose = 'restore'; this.choice = 'glaze'; this.step = step;
+      if (step === 'folders') this.folders = ['~/Documents', '~/Pictures'];
+      if (id.endsWith('error')) { this.typedKey = 'AAAA-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567'; this.error = 'That key doesn’t open this backup. Check it and try again.'; }
       return;
     }
     switch (id) {
+      case 'welcome':
+      case 'welcome-takeover': this.step = 'welcome'; break;
       case 'finish-folders': this.purpose = 'finish'; this.step = 'folders'; this.folders = ['~']; break;
       case 'edit-folders': this.purpose = 'edit-folders'; this.step = 'folders'; this.folders = ['~/Documents', '~/Pictures']; break;
       case 'new-key-intro': this.purpose = 'new-key'; this.step = 'new-key-intro'; break;
@@ -410,11 +440,12 @@ class SetupStore {
 
   /** The id the gallery selector shows for the current step. */
   get jumpId() {
+    if (this.step === 'welcome') return this.backblazeApp ? 'welcome-takeover' : 'welcome';
     if (this.purpose === 'restore') {
-      if (this.step === 'folders') return 'restore-continue';
+      if (this.step === 'folders') return 'replace-folders';
       if (this.step === 'unlock') return this.error ? 'restore-unlock-error' : 'restore-unlock';
-      if (this.step === 'pick' || this.step === 'ready') return `restore-${this.step}`;
-      return 'restore-signin';
+      if (this.step === 'pick') return 'restore-pick';
+      return `${this.intent}-signin`;
     }
     if (this.step === 'signin' && this.error) return 'password-error';
     if (this.step === 'code' && this.isBackblaze) return 'code-sms';

@@ -91,8 +91,9 @@ The state model is the macOS app's `OverallState`, derived from the `status --al
 
 *Backed up, Backing up, Paused, Needs attention, Full Disk Access, Daemon stopped, Not set up, Backblaze alongside.*
 
-Backblaze alongside reads "Uploaded to Backblaze … Backblaze app still protects this Mac". It is never "backed up"
-and never suggests removing Backblaze, because restore of Glaze uploads there is unverified. Two more scenarios,
+Backblaze alongside reads "Uploaded to Backblaze … Backblaze app still protects this Mac", never "backed up",
+as the app does today. Restore of Glaze uploads there is verified, so the takeover screens ask to quit the
+Backblaze app. Two more scenarios,
 *First backup* and *Offline*, are Future (design only). Full Disk Access is macOS-only; elsewhere the same
 unreadable files read as Needs attention.
 

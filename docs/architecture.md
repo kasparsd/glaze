@@ -36,7 +36,7 @@ implementation is checked against shared byte vectors so the apps cannot drift.
 | Native filesystem watcher | — | ✅ notify (all 3 OS) | — (Rust engine) |
 | Glaze-format restore | ✅ (validator) | ✅ | — (Rust engine) |
 | Backblaze upload | experimental | experimental | experimental |
-| Backblaze restore of a Glaze upload | unverified | unverified | unverified |
+| Backblaze restore of a Glaze upload | unverified | verified | unverified |
 | Own-server destination (`--server`) | — | ✅ | ❌ |
 | E2E against own server (CI) | serves it | ✅ `npm run e2e` | ❌ |
 

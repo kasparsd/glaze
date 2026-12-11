@@ -103,8 +103,9 @@ bounded-parallel. Design: [`docs/approach/engine-design.md`](docs/approach/engin
 
 Production testing reached pod acknowledgement for a Glaze upload and restored a
 separate official-client file byte-for-byte. Glaze implements the recovered
-Backblaze default-account encryption envelope. Native file and catalog records
-and Backblaze restore of a Glaze upload remain unverified. See the [wire
+Backblaze default-account encryption envelope. A file Glaze
+uploaded restores byte for byte through Backblaze's web restore and its Restore
+App. See the [wire
 specification](docs/protocol/spec.md#4-payload-formats-and-pod-acceptance) and
 [coverage](docs/protocol/coverage.md). The wire format is the same in every macOS client
 from 8.5.0.686 (2023) to 10.0.4.1082 (2026); the [client revisions](docs/protocol/client-revisions.md)

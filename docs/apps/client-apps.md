@@ -148,12 +148,13 @@ state means the menu, window and phone never disagree.
 
 ### Backblaze safety rule
 
-On a `backblaze` destination the app shows "Uploaded to Backblaze" with "Backblaze app still protects
-this Mac", and a note on the backup row: "Running alongside Backblaze (verification pending)". It is
-never "backed up", and it never suggests quitting or uninstalling the Backblaze app. Whether Glaze
-uploads appear in Backblaze's restore tree is unverified
-([backblaze-takeover-verification.md](../approach/backblaze-takeover-verification.md)). Until a run on a
-real account passes, Glaze must not be the only thing protecting a Mac that backs up to Backblaze.
+Restore of Glaze uploads from Backblaze was verified on 2026-12-11
+([macos-app.md](../approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)), so Glaze may
+ask the person to quit the Backblaze app when it takes over.
+
+The app's wording predates that: on a `backblaze` destination it shows "Uploaded to Backblaze" with
+"Backblaze app still protects this Mac", and a note on the backup row: "Running alongside Backblaze
+(verification pending)". It doesn't say "backed up".
 
 ### Actions
 

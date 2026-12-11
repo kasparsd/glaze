@@ -1,8 +1,8 @@
 # Destinations: one app, any backup server
 
 Glaze backs up to a **destination**: your own Glaze server (fully supported: backup, restore and recovery
-are verified end to end in CI) or Backblaze Personal Backup (experimental: it runs alongside the Backblaze
-app, and restore of Glaze uploads there is unverified). In the macOS app "My Glaze server" is the first,
+are verified end to end in CI) or Backblaze Personal Backup (restore of Glaze uploads there is
+verified; the app still labels it experimental). In the macOS app "My Glaze server" is the first,
 preselected choice. Screens read capabilities and never assume either. This page is how that shapes every app,
 above all setup and sign-in.
 
@@ -31,20 +31,18 @@ destination instead of hard-coding it.
 | Second factor | optional TOTP (`replica`: TOTP or SMS) | SMS or TOTP |
 | Create account, reset password | none in the app; the owner uses the server's admin CLI | links to backblaze.com |
 | Cost per backup | free | one licence per backup (computer) |
-| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`, **transitional**: the official `download_b1_files_from_vault` isn't captured, see [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)), verifies and decrypts them | Backblaze's web ZIP restored an official-client upload. Restore for Glaze uploads remains unverified |
+| Restore | **in the app, today**: the client fetches its chunks (`/glaze/v1/get_chunk`, **transitional**: the official `download_b1_files_from_vault` isn't captured, see [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)), verifies and decrypts them | Backblaze's web restore and Restore App, verified for Glaze uploads; not in the Glaze app yet |
 | What the server can read | file contents never; paths stay in the encrypted catalog (proposed) | contents and paths of files the official client uploads |
 | Recovery key | 32 base32 characters in 8 groups of 4, shown once at setup (`recovery: ready`) | none: `recovery: unsupported` |
 | What the app says about status | "Your files are backed up" | "Uploaded to Backblaze … Backblaze app still protects this Mac", never "backed up" |
 | Move to a new computer | future (`adopt`) | inherit backup state |
 
-**Backblaze restore for Glaze uploads remains unverified.** The recovered
+**Backblaze restore of Glaze uploads is verified** ([production results](../approach/protocol-parity.md#production-results-2026-12-11)). The recovered
 default-account envelope carries the AES key and IV encrypted to the escrowed RSA
 public key. Glaze writes that envelope to both destinations. For a Glaze server the key
 is sealed to the backup's own data key instead, which only the client holds. Backblaze can
-read chunks written for it using the escrowed private key. The production integration still needs
-to establish the required inner records and catalog publication, then demonstrate
-restore-tree visibility and byte-exact download for a Glaze upload. The standalone
-Restore app's vault response also remains unverified. [Production capture and
+read chunks written for it using the escrowed private key. With the inner records and catalog
+publication in place, Glaze uploads show in Backblaze's restore tree and download byte for byte. [Production capture and
 restore evidence](../protocol/capture-log.md#8-restore-and-download)
 
 ## Capabilities, not brand checks
