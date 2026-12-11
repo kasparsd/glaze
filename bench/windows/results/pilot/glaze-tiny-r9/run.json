@@ -1,0 +1,21 @@
+{
+ "client": "glaze",
+ "name": "tiny-r9",
+ "marks": {
+  "sampler_started": 1797001104.015756,
+  "trigger": 1797001104.175269,
+  "end": 1797001634.9577003
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 20000,
+ "set": "tiny-r9",
+ "files": 20000,
+ "bytes": 51222618,
+ "tar_sha256": "633964d6ca427f0fce6bbcd665f7f30c755d44c7c68d19d4d3e419f024bc210b",
+ "exit": 0,
+ "stdout_tail": "scan: 20000 files \u2014 0 unchanged, 20000 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nupload: 21 batch(es) accepted (28979839 bytes), 0 refused; index: 20000 uploaded, 0 pending, 0 rejected\n  catalog: 20000 file(s) recoverable\n",
+ "stderr_tail": "",
+ "wall_files_s": 530.8,
+ "wall_total_s": 530.8
+}

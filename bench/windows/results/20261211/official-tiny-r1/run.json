@@ -1,0 +1,22 @@
+{
+ "client": "official",
+ "name": "tiny-r1",
+ "marks": {
+  "sampler_started": 1797003336.434842,
+  "trigger": 1797003336.8107502,
+  "scan_returned": 1797003454.9846404,
+  "files_done": 1797006519.6056206,
+  "end": 1797006571.0130236
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 20000,
+ "set": "tiny-r1",
+ "files": 20000,
+ "bytes": 51275018,
+ "tar_sha256": "c2dce5d6e8d9f585bc41c5df4abefc36d0ef919356708e164183ea6ed2667c8d",
+ "done_lines": 20000,
+ "quiet": true,
+ "wall_files_s": 3182.8,
+ "wall_total_s": 3234.2
+}

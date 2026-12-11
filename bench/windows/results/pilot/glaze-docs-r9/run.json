@@ -1,0 +1,21 @@
+{
+ "client": "glaze",
+ "name": "docs-r9",
+ "marks": {
+  "sampler_started": 1797001678.6249447,
+  "trigger": 1797001678.7685726,
+  "end": 1797001899.4679105
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r9",
+ "files": 1500,
+ "bytes": 77548080,
+ "tar_sha256": "d74ffd79d64e7f9de458340b4d42cec92a29b7fe8f87820433d47de4d71c2415",
+ "exit": 0,
+ "stdout_tail": "scan: 21500 files \u2014 20000 unchanged, 1500 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nupload: 8 batch(es) accepted (19310208 bytes), 0 refused; index: 21500 uploaded, 0 pending, 0 rejected\n  catalog: 21500 file(s) recoverable\n",
+ "stderr_tail": "",
+ "wall_files_s": 220.7,
+ "wall_total_s": 220.7
+}

@@ -1,0 +1,12 @@
+{
+ "requests": 0,
+ "req_body": 0,
+ "resp_body": 0,
+ "req_hdr": 0,
+ "resp_hdr": 0,
+ "endpoints": [],
+ "endpoint_req_bytes": [],
+ "status": {},
+ "host_prefix": [],
+ "tail_error": 0
+}

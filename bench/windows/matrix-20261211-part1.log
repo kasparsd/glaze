@@ -1,0 +1,9 @@
+17:32:39 rescan official baseline-empty
+17:34:43 official-rescan-baseline-empty: wall_total=100.1 s, requests=0, req_body=0
+17:34:43 rescan glaze baseline-empty
+17:35:17 glaze-rescan-baseline-empty: wall_total=10.1 s, requests=3, req_body=13781
+17:35:27 run official tiny-r1: 20000 files, 51.3 MB
+18:29:39 official-tiny-r1: wall_total=3234.2 s, requests=115, req_body=76993647
+18:29:41 run glaze tiny-r1: 20000 files, 51.3 MB
+18:30:48 glaze-tiny-r1: wall_total=51.5 s, requests=25, req_body=20006828
+18:30:50 run official docs-r1: 1500 files, 79.1 MB

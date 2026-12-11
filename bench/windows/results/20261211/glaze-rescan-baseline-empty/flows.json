@@ -1,0 +1,45 @@
+{
+ "requests": 3,
+ "req_body": 13781,
+ "resp_body": 1413,
+ "req_hdr": 684,
+ "resp_hdr": 873,
+ "endpoints": [
+  [
+   "sync_host_info",
+   1
+  ],
+  [
+   "host_testimony",
+   1
+  ],
+  [
+   "upload_backup_state_extras",
+   1
+  ]
+ ],
+ "endpoint_req_bytes": [
+  [
+   "upload_backup_state_extras",
+   7452
+  ],
+  [
+   "sync_host_info",
+   3270
+  ],
+  [
+   "host_testimony",
+   3059
+  ]
+ ],
+ "status": {
+  "200": 3
+ },
+ "host_prefix": [
+  [
+   "45",
+   3
+  ]
+ ],
+ "tail_error": 0
+}

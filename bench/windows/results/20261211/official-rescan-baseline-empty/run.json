@@ -1,0 +1,19 @@
+{
+ "client": "official",
+ "name": "rescan-baseline-empty",
+ "marks": {
+  "sampler_started": 1797003166.6334634,
+  "trigger": 1797003166.7952447,
+  "scan_returned": 1797003191.197772,
+  "files_done": 1797003191.6586835,
+  "end": 1797003266.8567796
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 0,
+ "kind": "rescan",
+ "done_lines": 0,
+ "quiet": true,
+ "wall_files_s": 24.9,
+ "wall_total_s": 100.1
+}

@@ -1,0 +1,21 @@
+{
+ "client": "glaze",
+ "name": "tiny-r1",
+ "marks": {
+  "sampler_started": 1797006588.8895981,
+  "trigger": 1797006589.0365753,
+  "end": 1797006640.5486395
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 20000,
+ "set": "tiny-r1",
+ "files": 20000,
+ "bytes": 51275018,
+ "tar_sha256": "c2dce5d6e8d9f585bc41c5df4abefc36d0ef919356708e164183ea6ed2667c8d",
+ "exit": 0,
+ "stdout_tail": "scan: 20000 files \u2014 0 unchanged, 20000 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: 4 batch(es) accepted (4458804 bytes), 3 refused; index: 3996 accepted by upload service, 13007 pending, 2997 rejected\n  log: 1 bz_comb file(s) sent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2037-10.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261211_m163012_c003_v0312037_t0025; https://pod-031-2050-17.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n",
+ "stderr_tail": "",
+ "wall_files_s": 51.5,
+ "wall_total_s": 51.5
+}

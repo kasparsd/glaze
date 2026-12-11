@@ -1,0 +1,18 @@
+{
+ "client": "glaze",
+ "name": "rescan-baseline-empty",
+ "marks": {
+  "sampler_started": 1797003296.670675,
+  "trigger": 1797003297.0707414,
+  "end": 1797003307.193422
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 0,
+ "kind": "rescan",
+ "exit": 0,
+ "stdout_tail": "scan: 0 files \u2014 0 unchanged, 0 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: nothing to do (0 files recorded as accepted by the upload service)\n",
+ "stderr_tail": "",
+ "wall_files_s": 10.1,
+ "wall_total_s": 10.1
+}

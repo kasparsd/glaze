@@ -1,0 +1,14 @@
+{
+ "client": "glaze",
+ "name": "idle-2m",
+ "marks": {
+  "sampler_started": 1797002395.1574457,
+  "trigger": 1797002576.3283317,
+  "end": 1797002696.5232222
+ },
+ "container": "glaze-bzwine2",
+ "kind": "idle",
+ "minutes": 2,
+ "wall_total_s": 120,
+ "settled": true
+}
