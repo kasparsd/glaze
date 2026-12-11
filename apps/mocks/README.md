@@ -23,7 +23,7 @@ Every mock surface carries one of three tags in the gallery, and the design note
 
 | Tag | Meaning |
 |---|---|
-| **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup window. |
+| **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup sheet. |
 | **Future** | Designed, not built (macOS Settings window, CPU sparkline, restore browser, first-backup and offline states). Kept so the idea isn't lost; never presented as shipped. |
 | **Not implemented yet** | Windows, Linux and iOS have no native app. The engine and CLI run on Windows and Linux; native UI pending. Their mocks are guidance, aligned with the macOS wording and state model. |
 
@@ -74,15 +74,15 @@ and that they can trust. In order of importance:
 
 | | Glance surface | Setup | Configuration surface |
 |---|---|---|---|
-| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup window. **Implemented** | Settings window. **Future** |
+| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup sheet over Settings. **Implemented** | Settings window. **Partly built** (backups; the rest **Future**) |
 | Windows | Tray flyout. Not implemented yet | Embedded in Settings › Account | Settings window. Not implemented yet |
 | Linux | AppIndicator / StatusNotifierItem. Not implemented yet | Embedded in Preferences › Account | libadwaita Preferences. Not implemented yet |
 | iOS | Home screen widget. Not implemented yet | Sign-in in the companion app | Companion app. Not implemented yet |
 
-Today the macOS app is a **menu bar menu plus a setup window**. Folders are chosen at setup, restore is
-**Restore a File…** in the menu, and logs open from **Open Logs…**. The Settings window, exclusions,
-performance and activity panes are Future. The phone does not back itself up: it is the safety net that watches
-every computer on the account and gets files back from anywhere (not implemented yet).
+Today the macOS app is a **menu bar menu, a Settings window listing the backups (with setup as a sheet
+over it) and a restore window**; logs open from **Open Logs…**. Exclusions, performance and activity
+panes are Future. The phone does not back itself up: it is the safety net that watches every computer on
+the account and gets files back from anywhere (not implemented yet).
 
 ### Scenarios
 

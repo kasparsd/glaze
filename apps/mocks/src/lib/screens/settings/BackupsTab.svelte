@@ -36,7 +36,7 @@
 <!-- A key that was shown but never confirmed has to be findable from here, not only the menu. -->
 {#snippet pendingKey()}
   {#if store.pendingKey}
-    <p class="pending"><Icon name="alert-triangle" size={14} />Your recovery key hasn’t been saved yet.
+    <p class="pending"><Icon name="alert-triangle" size={14} /><span>Your recovery key hasn’t been saved yet</span>
       <button class="btn" onclick={() => onsetup?.(null)}>{label('Show Recovery Key…')}</button></p>
   {/if}
 {/snippet}
@@ -53,19 +53,23 @@
     {:else}
       <div class="scroll">
           {@render pendingKey()}
+          {#if problems.length}
+            <dl class="gap">
+              {#each problems as t (t)}<div class="problem"><Icon name="alert-triangle" size={14} /><dt>{t}</dt></div>{/each}
+            </dl>
+          {/if}
           <h3>Destination</h3>
-          <p class="state">
-            <Icon name={paused ? 'pause-circle' : problems.length ? 'alert-triangle' : bb ? 'info' : b.last_backup_at ? 'check-circle' : 'clock'} size={15}
-              class={paused ? 'blue' : problems.length ? 'warn' : !bb && b.last_backup_at ? 'ok' : 'blue'} />
-            {paused ? 'Paused' : backupDetailLine(b, nowMs)}
-          </p>
-          {#each problems as t (t)}<p class="problem">{t}</p>{/each}
           <dl>
             <div><dt>Type</dt><dd>{bb ? 'Backblaze (experimental)' : 'Glaze server'}</dd></div>
             {#if !bb}<div><dt>Server</dt><dd>{destinationName(b)}</dd></div>{/if}
             <div><dt>Account</dt><dd>{b.account ?? '—'}</dd></div>
+            <div><dt>{bb ? 'Last upload' : 'Last backup'}</dt><dd>{paused ? 'Paused' : backupDetailLine(b, nowMs).replace(/^(Backed up|Uploaded) /, '')}</dd></div>
+            {#if !bb}
+              <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>{label('New Recovery Key…')}</button></dd></div>
+            {/if}
+            <div><button class="btn" onclick={() => onadd?.(b.name)}>{platform === 'windows' ? 'Copy to another destination' : 'Copy to Another Destination…'}</button></div>
           </dl>
-          {#if bb}<p class="foot">Runs alongside the Backblaze app, which keeps protecting {osText(platform, 'this Mac')}.</p>{/if}
+          {#if bb}<p class="foot">Running alongside Backblaze (verification pending)</p>{/if}
 
           <dl class="gap">
             <div>
@@ -78,16 +82,12 @@
               <dt>Pause this backup <em>Future</em></dt>
               <dd><Toggle checked={paused} label="Pause this backup" onchange={(v) => (backupsView.paused[b.name] = v)} /></dd>
             </div>
-            {#if !bb}
-              <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>{label('New Recovery Key…')}</button></dd></div>
-            {/if}
           </dl>
 
-          <div class="actions">
-            <button class="btn" onclick={() => onadd?.(b.name)}>{platform === 'windows' ? 'Copy to another destination' : 'Copy to Another Destination…'}</button>
-            <!-- macOS removes with − under the sidebar; Windows and Linux have the button on the page. -->
-            {#if platform !== 'macos'}<button class="btn" onclick={() => (backupsView.removing = true)}>{platform === 'windows' ? 'Remove backup' : 'Remove Backup…'}</button>{/if}
-          </div>
+          <!-- macOS removes with − under the sidebar; Windows and Linux have the button on the page. -->
+          {#if platform !== 'macos'}
+            <div class="actions"><button class="btn" onclick={() => (backupsView.removing = true)}>{platform === 'windows' ? 'Remove backup' : 'Remove Backup…'}</button></div>
+          {/if}
           <h3>Folders</h3>
           <dl>
             {#each b.sources as s (s)}
@@ -97,12 +97,10 @@
                 <dt>{shortPath(s)}{#if also}<small>{also}</small>{/if}</dt>
               </div>
             {:else}
-              <div><dt>No folders chosen yet</dt></div>
+              <div><dt>No folders chosen</dt></div>
             {/each}
+            <div><button class="btn" onclick={() => onsetup?.('edit-folders')}>{label(b.sources.length ? 'Change Folders…' : 'Choose Folders…')}</button></div>
           </dl>
-          <div class="actions">
-            <button class="btn" onclick={() => onsetup?.('edit-folders')}>{label(b.sources.length ? 'Change Folders…' : 'Choose Folders…')}</button>
-          </div>
           <h3>Exclusions</h3>
           <p class="foot top">These apply to “{b.name}” only.</p>
           <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
@@ -135,11 +133,7 @@
   h3:first-child { margin-top: 4px; }
   .exclusions { display: flex; flex-direction: column; gap: 18px; }
   .scroll { flex: 1; overflow: auto; }
-  .state { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; font-size: 13px; color: var(--text-2); }
-  .state :global(.ok) { color: var(--ok); }
-  .state :global(.warn) { color: var(--warn); }
-  .problem { margin: -4px 0 10px 22px; font-size: 12px; color: var(--text-2); }
-  .state :global(.blue) { color: var(--accent); }
+  .problem > :global(.g-icon) { color: var(--warn); flex: none; }
   dl { margin: 0; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); padding: 0 12px; }
   dl.gap { margin-top: 14px; }
   dl > div { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 13px; }
@@ -152,7 +146,8 @@
   .foot { margin: 6px 0 0; font-size: 11px; color: var(--text-2); }
   .foot.top { margin: 0 0 10px; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-  .pending { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; font-size: 13px; }
+  .pending { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; padding: 6px 12px; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); font-size: 13px; }
+  .pending span { flex: 1; }
   .pending :global(.g-icon) { color: var(--warn); flex: none; }
   .btn { color: var(--text); font-size: 13px; padding: 5px 14px; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
   .btn.primary { background: var(--accent); color: var(--accent-text); box-shadow: none; }

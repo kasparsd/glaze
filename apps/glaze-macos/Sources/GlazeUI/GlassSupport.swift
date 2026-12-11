@@ -25,6 +25,12 @@ extension View {
         if #available(macOS 14, *), !legacy { self.buttonBorderShape(.capsule) } else { self }
     }
 
+    /// A settings sidebar stays put, so it has no button to hide it. Before macOS 14 the system's
+    /// button can't be removed.
+    @ViewBuilder func glazeNoSidebarToggle() -> some View {
+        if #available(macOS 14, *) { self.toolbar(removing: .sidebarToggle) } else { self }
+    }
+
     /// Pulse the symbol while work is in flight, unless Reduce Motion is on.
     @ViewBuilder public func glazeActivityPulse(_ active: Bool, reduceMotion: Bool) -> some View {
         if #available(macOS 15, *) { self.symbolEffect(.pulse, options: .repeating, isActive: active && !reduceMotion) }

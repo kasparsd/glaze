@@ -1,14 +1,14 @@
 <script lang="ts">
   /**
    * First-run setup, one step per screen. Mirrors the implemented flow
-   * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift), except that destination, email,
-   * password and code are one sign-in page here (design): then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
+   * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift); destination, email,
+   * password and code are one sign-in page, then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
-   * The desktops show it as a sheet over Settings (SetupSheet), which passes `oncancel`; the
-   * app still uses its own window. The iOS companion embeds it. The sheet is design only.
+   * The desktops show it as a sheet over Settings (SetupSheet), which passes `oncancel`; the iOS
+   * companion embeds it. The macOS layout follows what SwiftUI draws: a grouped Form with a radio
+   * group, a link under it and the fields in a second group.
    */
   import { tick, untrack } from 'svelte';
-  import { slide } from 'svelte/transition';
   import { AppIcon, Checkbox, Icon } from '../ui';
   import { setup, type SetupStepId } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
@@ -58,7 +58,6 @@
   /** The details can't change while a sign-in is under way. */
   const locked = $derived(step === 'code' || setup.busy);
   const submit = () => (step === 'code' ? setup.submitCode(viewer) : setup.signIn());
-  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
   /** Radio group name, so two mocks on one page don't share a selection. */
   const name = `destination-${Math.random().toString(36).slice(2)}`;
   const destinations = $derived([
@@ -124,35 +123,31 @@
 {/snippet}
 
 {#snippet credentials()}
-  {#if setup.error && step === 'signin'}{@render problem(setup.error)}{/if}
-  {#if setup.nameTaken && step === 'signin'}{@render problem('You already have a backup with this name.')}{/if}
   <div class="lines">
+    {#if setup.error && step === 'signin'}{@render problem(setup.error)}{/if}
+    {#if setup.nameTaken && step === 'signin'}{@render problem('You already have a backup with this name.')}{/if}
     {#if !setup.isBackblaze}
       <label class="line"><span>Server</span><input placeholder={serverPlaceholder} bind:value={setup.serverURL} disabled={locked} onkeydown={enter(submit)} /></label>
     {/if}
-    <label class="line"><span>Email</span><input type="email" autocomplete="username" placeholder="you@example.com" bind:value={setup.email} disabled={locked} onkeydown={enter(submit)} /></label>
+    <label class="line"><span>Email</span><input type="email" autocomplete="username" placeholder="name@example.com" bind:value={setup.email} disabled={locked} onkeydown={enter(submit)} /></label>
     <label class="line"><span>Password</span><input type="password" autocomplete="current-password" placeholder="Required" bind:value={setup.password} disabled={locked} onkeydown={enter(submit)} /></label>
     {#if setup.purpose === 'add' && !viewer}
       <label class="line"><span>Name</span><input placeholder={setup.defaultName} aria-label="Backup name" bind:value={setup.name} disabled={locked} onkeydown={enter(submit)} /></label>
     {/if}
-  </div>
-  {#if step === 'code'}
     <!-- Shown once the server asks: whether there is a code, and what kind, isn't known before. -->
-    <div class="twofactor" transition:slide={{ duration }}>
+    {#if step === 'code'}
       {#if setup.error}{@render problem(setup.error)}{/if}
-      <p class="note">
-        {challengePrompt(setup.codeType)}.
+      <p class="ask">
+        <span>{challengePrompt(setup.codeType)}.</span>
         {#if setup.codeType === 'sms'}
-          {#if setup.codeResent}Sent a new one.{:else}<button class="link" onclick={() => setup.resendCode()}>Send a new code</button>{/if}
+          {#if setup.codeResent}<span>Sent a new one.</span>{:else}<button class="link" onclick={() => setup.resendCode()}>{label('Send a New Code')}</button>{/if}
         {/if}
       </p>
-      <div class="lines">
-        <!-- svelte-ignore a11y_autofocus -->
-        <label class="line"><span>Code</span><input inputmode="numeric" autocomplete="one-time-code" placeholder="6 digits" aria-label="Code" autofocus bind:value={setup.answer} onkeydown={enter(submit)} /></label>
-      </div>
-    </div>
-  {/if}
-  {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />{step === 'code' ? 'Checking…' : 'Signing in…'}</p>{/if}
+      <!-- svelte-ignore a11y_autofocus -->
+      <label class="line"><span>Code</span><input inputmode="numeric" autocomplete="one-time-code" placeholder="6 digits" aria-label="Code" autofocus bind:value={setup.answer} onkeydown={enter(submit)} /></label>
+    {/if}
+    {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />{step === 'code' ? 'Checking…' : 'Signing in…'}</p>{/if}
+  </div>
 {/snippet}
 
 <div class="setup" bind:this={root}>
@@ -171,25 +166,18 @@
   <div class="content">
     {#if setup.error && !signingIn}{@render problem(setup.error)}{/if}
     {#if signingIn}
-      <div class="options" role="radiogroup" aria-label="Where to back up">
+      <div class="choices" role="radiogroup" aria-label="Where to back up">
         {#each destinations as d (d.id)}
-          <!-- Once a code is asked for, only the chosen one stays, to make room. -->
-          {#if step === 'signin' || setup.choice === d.id}
-            <div class="option" class:selected={setup.choice === d.id} transition:slide={{ duration }}>
-              <label class="pick">
-                <input type="radio" {name} value={d.id} bind:group={setup.choice} disabled={locked} />
-                <span>
-                  <strong>{d.title}</strong>
-                  <small>{d.detail} <a href={d.href} target="_blank" rel="noreferrer">{d.link}</a></small>
-                </span>
-              </label>
-              {#if setup.choice === d.id}
-                <div class="creds" transition:slide={{ duration }}>{@render credentials()}</div>
-              {/if}
-            </div>
-          {/if}
+          <label class="pick">
+            <input type="radio" {name} value={d.id} bind:group={setup.choice} disabled={locked} />
+            <span><strong>{d.title}</strong><small>{d.detail}</small></span>
+          </label>
         {/each}
       </div>
+      {#each destinations.filter((d) => d.id === setup.choice) as d (d.id)}
+        <a class="more" href={d.href} target="_blank" rel="noreferrer">{d.link}</a>
+      {/each}
+      {@render credentials()}
     {:else if step === 'folders'}
       <ul class="folders">
         {#each setup.folders as path (path)}
@@ -205,8 +193,7 @@
           </li>
         {/each}
         {#if !setup.folders.length}<li class="none">No folders chosen</li>{/if}
-      </ul>
-      <div class="row2">
+        <li class="row2">
         <button class="btn" disabled={starting} onclick={() => setup.addFolder()}>{p === 'windows' ? 'Add folder' : 'Add Folder…'}</button>
         {#if setup.purpose === 'add'}
           <select class="btn" disabled={starting} aria-label="Same folders as" value="" onchange={(e) => { setup.addFoldersFrom(e.currentTarget.value); e.currentTarget.value = ''; }}>
@@ -214,7 +201,8 @@
             {#each store.report.backups as b (b.name)}<option value={b.name}>{b.name}</option>{/each}
           </select>
         {/if}
-      </div>
+        </li>
+      </ul>
       {#if starting}
         <p class="busy" role="status"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>
       {:else if setup.purpose !== 'edit-folders'}
@@ -279,25 +267,25 @@
   header p { margin: 0; font-size: 13px; color: var(--text-2); }
   .content { margin-top: 18px; flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 
-  .options { display: flex; flex-direction: column; gap: 8px; }
-  .option { flex: none; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); }
-  .option.selected { box-shadow: inset 0 0 0 1.5px var(--accent); }
-  .pick { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; }
-  .pick input { margin: 2px 0 0; accent-color: var(--accent); color-scheme: light; }
+  .choices, .lines { flex: none; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); padding: 0 10px; }
+  .pick { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; }
+  .pick + .pick { border-top: 1px solid var(--separator); }
+  /* A radio group in a grouped macOS Form puts its buttons at the trailing edge. */
+  .pick input { order: 1; margin: 2px 0 0; accent-color: var(--accent); color-scheme: light; }
   :global(.dark) .pick input { color-scheme: dark; }
-  .pick span { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .pick span { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .pick strong { font-weight: 400; }
   .pick small { font-size: 12px; color: var(--text-2); }
-  .pick a { color: var(--accent); white-space: nowrap; }
-  .creds { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 10px 35px; }
-  .twofactor { display: flex; flex-direction: column; gap: 6px; }
-  .lines { flex: none; border-radius: var(--r-md); background: var(--control-bg); box-shadow: inset 0 0 0 1px var(--border); padding: 0 10px; }
+  .more { align-self: flex-start; padding: 0 10px; margin-bottom: 6px; font-size: 12px; color: var(--accent); }
+  .lines > :global(* + *) { border-top: 1px solid var(--separator); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 13px; }
-  .line + .line { border-top: 1px solid var(--separator); }
   .line > span { flex: none; }
   .line input { flex: 1; min-width: 0; border: 0; background: none; padding: 4px 0; font: inherit; text-align: right; color: var(--text); outline: none; }
   .line:focus-within { box-shadow: 0 1px 0 var(--accent); }
   .line input::placeholder { color: var(--text-3); }
   .line input:disabled { opacity: .55; }
+  .lines > .problem, .lines > .busy, .ask { min-height: 32px; margin: 0; padding: 0; align-items: center; }
+  .ask { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-2); }
   .note { margin: 0; padding: 0 10px; font-size: 12px; color: var(--text-2); }
   .link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: default; }
   .problem { display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0 10px; font-size: 12px; color: var(--error); }
@@ -332,8 +320,8 @@
   .content > .row2 { align-self: flex-start; }
   .content > .center { align-self: center; }
 
-  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a Picker
-     for the destination, LabeledContent rows, standard bordered buttons;
+  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a radio
+     group Picker and LabeledContent rows, standard bordered buttons;
      the primary is the default action. */
   :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--accent); }
   :global(.p-macos) header > :global(.g-icon.done) { color: var(--ok); }
@@ -345,23 +333,25 @@
 
   /* Windows (Fluent): boxed text fields with a stronger bottom edge, tight corners, and dialog
      buttons together at the right with the primary one first. */
-  :global(.p-windows) .option, :global(.p-windows) .folders, :global(.p-windows) .key { border-radius: 4px; }
+  :global(.p-windows) .choices, :global(.p-windows) .folders, :global(.p-windows) .key { border-radius: 4px; }
+  :global(.p-windows) .pick input, :global(.p-linux) .pick input, :global(.p-ios) .pick input { order: -1; }
+  :global(.p-windows) .lines > :global(* + *) { border: 0; }
   :global(.p-windows) .lines { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   :global(.p-windows) .line { min-height: 30px; border: 0; box-shadow: none; }
   :global(.p-windows) .line > span { width: 70px; }
   :global(.p-windows) .line input { text-align: left; padding: 4px 8px; border-radius: 4px; background: var(--control-bg); border: 1px solid var(--control-border); border-bottom-color: var(--text-3); }
   :global(.p-windows) .line input:focus { border-bottom: 2px solid var(--accent); }
-  :global(.p-windows) .note, :global(.p-windows) .problem { padding: 0; }
+  :global(.p-windows) .note, :global(.p-windows) .more { padding: 0; }
   :global(.p-windows) footer { flex-direction: row-reverse; justify-content: flex-start; gap: 8px; }
   :global(.p-windows) footer .row2 { flex-direction: row-reverse; gap: 8px; }
 
   /* Linux (libadwaita): entry rows in a boxed list, the label small above the text. */
-  :global(.p-linux) .option, :global(.p-linux) .lines, :global(.p-linux) .folders, :global(.p-linux) .key { border-radius: 12px; }
+  :global(.p-linux) .choices, :global(.p-linux) .lines, :global(.p-linux) .folders, :global(.p-linux) .key { border-radius: 12px; }
   :global(.p-linux) .line { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 3px 0; }
   :global(.p-linux) .line > span { font-size: 11px; color: var(--text-2); }
   :global(.p-linux) .line input { text-align: left; padding: 0; }
 
-  :global(.p-ios) .option, :global(.p-ios) .lines { border-radius: 12px; }
+  :global(.p-ios) .choices, :global(.p-ios) .lines { border-radius: 12px; }
   :global(.p-ios) .line { min-height: 40px; }
   :global(.p-ios) .btn { border-radius: 999px; padding: 10px 20px; }
   :global(.p-ios) .setup { padding: 0; background: transparent; }

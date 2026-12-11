@@ -1,16 +1,16 @@
 import Foundation
 
-/// The setup flow: destination → email → challenges → recovery key → folders → finishing → done.
-/// The recovery key comes first on purpose: it exists the moment the backup is registered, so it is
-/// shown then, and nothing else can lose it. The same window also resumes an interrupted setup,
-/// changes folders later, and shows a new recovery key (`Purpose`).
+/// The setup flow: sign in (destination, email, password and any code on one page) → recovery key →
+/// folders → finishing → done. The recovery key comes first on purpose: it exists the moment the
+/// backup is registered, so it is shown then, and nothing else can lose it. The same sheet also
+/// resumes an interrupted setup, changes folders later, and shows a new recovery key (`Purpose`).
 /// Holds no backup logic: sign-in, the folder scan and the service install are all bzclient commands.
 @MainActor
 public final class SetupCoordinator: ObservableObject {
     public enum Step: Equatable {
-        case destination
-        case email
-        case challenge(String)
+        case signIn
+        /// The server asked for a second factor: `totp`, `sms`, `email`, …
+        case code(String)
         case recoveryKey
         case folders
         case finishing
@@ -19,7 +19,7 @@ public final class SetupCoordinator: ObservableObject {
         case newKeyIntro
     }
 
-    /// What this run of the window is for.
+    /// What this run of the sheet is for.
     public enum Purpose: Equatable {
         /// Sign in and set up from the start.
         case setup
@@ -35,18 +35,22 @@ public final class SetupCoordinator: ObservableObject {
 
     public enum DestinationChoice: Equatable { case glazeServer, backblaze }
 
-    @Published public private(set) var step: Step = .destination
+    @Published public private(set) var step: Step = .signIn
     @Published public private(set) var purpose: Purpose = .setup
-    @Published public var choice: DestinationChoice = .glazeServer
+    @Published public var choice: DestinationChoice = .backblaze
     @Published public var serverURL = ""
     @Published public var email = ""
+    /// Kept in memory only until the backup is registered, so a new text message can be asked for.
+    @Published public var password = ""
+    /// A new text message was just asked for.
+    @Published public private(set) var codeResent = false
     @Published public var backupName: String
     /// What the user calls a backup being added.
     @Published public var displayName = ""
     /// The backups already there, while adding one.
     @Published public private(set) var existingBackups: [BackupStatus] = []
     private let defaultName: String
-    /// The text field for the current challenge (password or code).
+    /// The two-factor code.
     @Published public var answer = ""
     @Published public private(set) var folders: [String]
     @Published public private(set) var recoveryKey: String?
@@ -74,6 +78,12 @@ public final class SetupCoordinator: ObservableObject {
     @Published public private(set) var savedFolders: [String] = []
     private var session: SigninSession?
     private var sessionTask: Task<Void, Never>?
+    /// What the running sign-in was started with; a change means starting again.
+    private var sessionArguments: [String] = []
+    /// The password still to send when the engine asks for it.
+    private var passwordToSend: String?
+    /// The engine asked for the password again (the last one was wrong).
+    private var awaitingPassword = false
 
     public init(runner: BZClientRunner?, backupName: String = SetupCoordinator.defaultBackupName(),
                 homeFolder: String = NSHomeDirectory()) {
@@ -124,6 +134,16 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     private var trimmedDisplayName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// What a new backup is called if the name is left empty: where it goes.
+    public var defaultDisplayName: String {
+        let base = choice == .backblaze ? "Backblaze" : Self.validateServerURL(serverURL)?.host ?? "My server"
+        let used = Set(existingBackups.map { $0.displayName.lowercased() })
+        var name = base
+        var n = 1
+        while used.contains(name.lowercased()) { n += 1; name = "\(base) \(n)" }
+        return name
+    }
+
     /// Another backup already goes by this name.
     public var isNameTaken: Bool {
         purpose == .addBackup
@@ -153,10 +173,9 @@ public final class SetupCoordinator: ObservableObject {
     }
 
     public var isBackblaze: Bool { (registration?.destination ?? (choice == .backblaze ? "backblaze" : "glaze")) == "backblaze" }
-    public var canContinueDestination: Bool {
-        serverArgument != nil && (purpose != .addBackup || (!trimmedDisplayName.isEmpty && !isNameTaken))
+    public var canSignIn: Bool {
+        serverArgument != nil && Self.looksLikeEmail(email) && !password.isEmpty && !isNameTaken && !isBusy
     }
-    public var canSubmitEmail: Bool { Self.looksLikeEmail(email) && !isBusy }
     public var canSubmitAnswer: Bool { !answer.isEmpty && !isBusy }
     public var canContinueRecovery: Bool { recoveryConfirmed }
     /// A key is on screen or waiting that the user hasn't confirmed saving.
@@ -173,53 +192,71 @@ public final class SetupCoordinator: ObservableObject {
         return URL(string: server)?.host ?? server
     }
 
-    // MARK: Steps
+    // MARK: Signing in
 
-    public func continueFromDestination() {
-        guard canContinueDestination else {
-            errorMessage = serverArgument == nil ? "Enter the address of your Glaze server, starting with https://"
-                                                 : "Give this backup a name no other backup has."
-            return
-        }
-        errorMessage = nil
+    /// Starts `bzclient signin`, or sends a corrected password to the one already waiting for it.
+    public func signIn() {
+        guard step == .signIn, canSignIn, let server = serverArgument else { return }
         if purpose == .addBackup {
+            if trimmedDisplayName.isEmpty { displayName = defaultDisplayName }
             backupName = Self.newBackupID(trimmedDisplayName, taken: existingBackups.map(\.name))
         }
-        step = .email
-    }
-
-    public func back() {
-        guard !isBusy || step != .email else { return }
-        switch step {
-        case .email: errorMessage = nil; step = .destination
-        case .challenge: abortSession(); errorMessage = nil; step = .email
-        default: break
+        if awaitingPassword, let session, sessionArguments == arguments(server: server) {
+            errorMessage = nil
+            isBusy = true
+            awaitingPassword = false
+            session.answer(password)
+        } else {
+            startSession(server: server)
         }
     }
 
-    public func submitEmail() {
-        guard canSubmitEmail, let server = serverArgument else { return }
+    private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var label: String? { purpose == .addBackup ? trimmedDisplayName : nil }
+    private func arguments(server: String) -> [String] {
+        SigninSession.arguments(backup: backupName, server: server, email: trimmedEmail, label: label)
+    }
+
+    private func startSession(server: String) {
         guard let runner else { errorMessage = "Can't find the Glaze engine (bzclient)"; return }
+        abortSession()
         errorMessage = nil
         isBusy = true
         let s = SigninSession(binary: runner.binary, dataDirectory: runner.dataDirectory,
                               environment: runner.baseEnvironment,
-                              backup: backupName, server: server,
-                              email: email.trimmingCharacters(in: .whitespacesAndNewlines),
-                              label: purpose == .addBackup ? trimmedDisplayName : nil)
+                              backup: backupName, server: server, email: trimmedEmail, label: label)
         do { try s.start() } catch {
             isBusy = false
             errorMessage = "Can't run bzclient: \(error.localizedDescription)"
             return
         }
         session = s
+        sessionArguments = arguments(server: server)
+        passwordToSend = password
         sessionTask = Task { [weak self] in
             for await ev in s.events { self?.handle(ev, from: s) }
         }
     }
 
+    /// Back to editing the details; the sign-in in progress is dropped.
+    public func back() {
+        guard case .code = step else { return }
+        abortSession()
+        errorMessage = nil
+        codeResent = false
+        step = .signIn
+    }
+
+    /// Signing in again makes Backblaze text a new code.
+    public func resendCode() {
+        guard case .code = step, !isBusy, let server = serverArgument else { return }
+        answer = ""
+        startSession(server: server)
+        codeResent = true
+    }
+
     public func submitAnswer() {
-        guard canSubmitAnswer, case .challenge = step, let session else { return }
+        guard canSubmitAnswer, case .code = step, let session else { return }
         errorMessage = nil
         isBusy = true
         session.answer(answer)
@@ -229,17 +266,29 @@ public final class SetupCoordinator: ObservableObject {
     func handle(_ event: SigninEvent, from s: SigninSession) {
         guard s === session else { return }
         switch event {
+        case .challenge(let type) where type == "password":
+            if let p = passwordToSend {
+                passwordToSend = nil
+                s.answer(p)
+            } else {
+                isBusy = false
+                awaitingPassword = true
+                step = .signIn
+            }
         case .challenge(let type):
             isBusy = false
-            step = .challenge(type)
+            step = .code(type)
         case .error(let message, let retryable):
             isBusy = false
             errorMessage = Strings.friendlySigninError(message)
             if !retryable {
-                // Fatal: the process is gone. Back to the email step to try again.
+                // Fatal: the process is gone. Back to the details to try again.
                 session = nil
+                awaitingPassword = false
                 answer = ""
-                step = .email
+                step = .signIn
+            } else if step == .signIn {
+                password = ""
             }
         case .registered(let reg):
             session = nil
@@ -248,6 +297,7 @@ public final class SetupCoordinator: ObservableObject {
             recoveryKey = (reg.recovery == "ready") ? reg.recoveryKey : nil
             recoveryConfirmed = false
             answer = ""
+            password = ""
             errorMessage = nil
             // The key exists now. Show it now, before anything else can lose it.
             if let key = recoveryKey {
@@ -263,6 +313,8 @@ public final class SetupCoordinator: ObservableObject {
         session?.cancel()
         session = nil
         sessionTask?.cancel()
+        passwordToSend = nil
+        awaitingPassword = false
         isBusy = false
         answer = ""
     }
@@ -341,12 +393,12 @@ public final class SetupCoordinator: ObservableObject {
 
     // MARK: Resuming
 
-    /// Point a fresh window at what needs doing. Returns whether there is anything to show.
+    /// Point a fresh sheet at what needs doing. Returns whether there is anything to show.
     /// A key that was never confirmed always comes first; then the menu's request; then, with no
     /// request, a registered backup that has no folders. Ignored in the middle of a sign-in.
     @discardableResult
     public func resume(report: StatusReport?, request: SetupRequest?, pending: PendingRecoveryKey?) -> Bool {
-        guard step == .destination || step == .done else { return step != .destination }
+        guard (step == .signIn && session == nil) || step == .done else { return true }
         let registered = report?.backups.filter(\.isRegistered) ?? []
         func status(_ name: String) -> BackupStatus? { registered.first { $0.name == name } }
         // An unconfirmed key comes before adding another: the app holds only one.
@@ -391,7 +443,7 @@ public final class SetupCoordinator: ObservableObject {
             adopt(status(name), name: name); purpose = .recoveryKey(backup: name); step = .newKeyIntro
         case .showRecoveryKey?, .addBackup?:
             return false // nothing pending (already confirmed); adding was handled above
-        case nil:
+        case .start?, nil:
             guard let b = registered.first(where: \.hasNoSources) else { return false }
             adopt(b, name: b.name); purpose = .finishSetup(backup: b.name); step = .folders
         }
@@ -421,7 +473,7 @@ public final class SetupCoordinator: ObservableObject {
             let sources = try await runner.run(["--profile", name, "sources", "set"] + folders, timeout: CommandTimeout.medium)
             guard sources.succeeded else { errorMessage = sources.failureMessage; return }
             if installsService {
-                finishStatus = "Starting background backups…"
+                finishStatus = isBackblaze ? "Starting background uploads…" : "Starting background backups…"
                 let svc = try await runner.run(["service", "install"], timeout: CommandTimeout.medium)
                 guard svc.succeeded else { errorMessage = svc.failureMessage; return }
             }
@@ -435,14 +487,15 @@ public final class SetupCoordinator: ObservableObject {
         onFinished()
     }
 
-    /// Back to a clean first step (window closed). Cancels a sign-in in progress. A key the user
+    /// Back to a clean first step (sheet closed). Cancels a sign-in in progress. A key the user
     /// hasn't confirmed is NOT lost: the app holds it (`onRecoveryKeyHeld`) until it's confirmed.
     public func reset() {
         guard step != .finishing else { return }
         abortSession()
-        step = .destination
+        step = .signIn
         purpose = .setup
-        choice = .glazeServer
+        choice = .backblaze
+        password = ""; codeResent = false
         backupName = defaultName; displayName = ""; existingBackups = []
         serverURL = ""; email = ""
         folders = [NSHomeDirectory()]
@@ -454,21 +507,30 @@ public final class SetupCoordinator: ObservableObject {
     // MARK: Fixtures (snapshots, previews)
 
     public static func fixture(step: Step, purpose: Purpose = .setup, choice: DestinationChoice = .glazeServer,
-                               serverURL: String = "", email: String = "", answer: String = "",
+                               serverURL: String = "", email: String = "", password: String = "", answer: String = "",
                                folders: [String] = ["/Users/me"], recoveryKey: String? = nil,
                                recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
                                recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false,
                                displayName: String = "", existingBackups: [BackupStatus] = []) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me")
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
+        c.password = password
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed
         c.recoveryKeySaved = recoveryKeySaved; c.savedFolders = step == .done ? folders : []
         c.recoveryWarning = recoveryWarning
         c.displayName = displayName; c.existingBackups = existingBackups
         c.errorMessage = errorMessage; c.isBusy = isBusy
-        c.registration = SigninRegistration(
-            server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),
-            destination: choice == .backblaze ? "backblaze" : "glaze")
+        // Nothing is registered while signing in.
+        switch step {
+        case .signIn, .code: break
+        default:
+            c.registration = SigninRegistration(
+                server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),
+                destination: choice == .backblaze ? "backblaze" : "glaze")
+        }
         return c
     }
 }
+
+/// One per run of the setup sheet.
+extension SetupCoordinator: Identifiable {}

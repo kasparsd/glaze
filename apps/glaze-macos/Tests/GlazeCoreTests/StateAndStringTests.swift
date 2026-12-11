@@ -248,11 +248,6 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(Strings.backUpNowFinished(anyBackblaze: true), "Upload finished")
     }
 
-    func testSetupDoneTitleForBackblazeSaysUploading() {
-        XCTAssertEqual(Strings.setupDoneTitle(backblaze: false), "Glaze is backing up in the background.")
-        XCTAssertEqual(Strings.setupDoneTitle(backblaze: true), "Glaze is uploading in the background.")
-    }
-
     // MARK: Setup resume states
 
     func testRegisteredBackupWithoutFoldersNeedsSetupFinish() {
@@ -273,7 +268,7 @@ final class StateAndStringTests: XCTestCase {
                                       .notSetUp, .needsSetupFinish(backup: "a"), .daemonStopped,
                                       .uploadedToBackblaze(lastUploadAt: nil),
                                       .backedUpAndUploaded(lastBackupAt: nil, lastUploadAt: nil)]
-        for t in states.flatMap({ [$0.headline, $0.detail(now: now)] }) + [Strings.recoveryKeyNotSavedDetail, Strings.menuBarHint] {
+        for t in states.flatMap({ [$0.headline, $0.detail(now: now)] }) + [Strings.recoveryKeyNotSavedDetail, Strings.backgroundHint] {
             XCTAssertFalse(t.contains("..."), t)
         }
         XCTAssertEqual(OverallState.backingUp(filesLeft: 3).headline, "Backing up…")

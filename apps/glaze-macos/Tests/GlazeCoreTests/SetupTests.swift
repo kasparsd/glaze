@@ -96,27 +96,29 @@ final class SetupHelpersTests: XCTestCase {
     @MainActor
     func testDestinationChoiceMapsToServerArgument() {
         let c = SetupCoordinator(runner: nil, backupName: "m", homeFolder: "/h")
+        XCTAssertEqual(c.choice, .backblaze, "Backblaze is the default")
+        XCTAssertEqual(c.serverArgument, "production")
+        c.email = "me@example.com"
+        XCTAssertFalse(c.canSignIn, "no password yet")
+        c.password = "secret"
+        XCTAssertTrue(c.canSignIn)
+        c.choice = .glazeServer
         XCTAssertNil(c.serverArgument)
-        XCTAssertFalse(c.canContinueDestination)
-        c.continueFromDestination()
-        XCTAssertEqual(c.step, .destination)
-        XCTAssertNotNil(c.errorMessage)
+        XCTAssertFalse(c.canSignIn, "no server address yet")
         c.serverURL = "https://backup.example.com"
         XCTAssertEqual(c.serverArgument, "https://backup.example.com")
-        c.choice = .backblaze
-        XCTAssertEqual(c.serverArgument, "production")
-        XCTAssertTrue(c.canContinueDestination)
+        XCTAssertTrue(c.canSignIn)
         XCTAssertEqual(c.folders, ["/h"])
     }
 
     func testBackblazeChoiceWording() {
-        XCTAssertEqual(Strings.backblazeChoiceTitle, "Backblaze (experimental — runs alongside the Backblaze app)")
-        let d = Strings.setupDoneDetail(backblaze: true)
+        XCTAssertTrue(Strings.backblazeChoiceDetail.contains("keep the Backblaze app installed"))
+        let d = Strings.setupDoneDetailBackblaze
         XCTAssertTrue(d.contains("runs alongside the Backblaze app"))
         for word in ["remove", "uninstall", "quit", "delete", "stop using"] {
             XCTAssertFalse(d.lowercased().contains(word), word)
         }
-        XCTAssertFalse(Strings.setupDoneDetail(backblaze: false).contains("Backblaze"))
+        XCTAssertFalse(Strings.backgroundHint.contains("Backblaze"))
     }
 }
 
@@ -190,22 +192,22 @@ final class SetupFlowTests: XCTestCase {
 
     func testFullGlazeRunWithRetryableError() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/tmp/h")
+        c.choice = .glazeServer
         c.serverURL = "https://backup.example.com"
         c.email = "me@example.com"
-        c.continueFromDestination()
-        XCTAssertEqual(c.step, .email)
-        c.submitEmail()
+        c.password = "wrong"
+        c.signIn()
         XCTAssertTrue(c.isBusy)
-        try await waitUntil("password challenge") { c.step == .challenge("password") }
-
-        c.answer = "wrong"; c.submitAnswer()
         try await waitUntil("retryable error") { c.errorMessage != nil && !c.isBusy }
-        XCTAssertEqual(c.step, .challenge("password"), "error keeps the user on the step")
+        XCTAssertEqual(c.step, .signIn, "error keeps the user on the page")
         XCTAssertTrue(c.errorMessage?.contains("password didn't work") == true)
+        XCTAssertEqual(c.password, "", "a wrong password is cleared")
 
-        c.answer = "secret"; c.submitAnswer()
+        // The same sign-in takes the corrected password.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        c.password = "secret"; c.signIn()
         XCTAssertNil(c.errorMessage)
-        try await waitUntil("totp challenge") { c.step == .challenge("totp") }
+        try await waitUntil("totp challenge") { c.step == .code("totp") }
         var held: [PendingRecoveryKey] = []
         var confirmed = 0
         c.onRecoveryKeyHeld = { held.append($0) }
@@ -228,6 +230,7 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertNil(c.recoveryKey, "the key is dropped once confirmed")
         XCTAssertTrue(c.recoveryKeySaved)
         XCTAssertEqual(c.folders, ["/tmp/h"])
+        XCTAssertEqual(c.password, "", "the password isn't kept after registration")
         XCTAssertNil(c.finishTask)
 
         c.addFolders(["/tmp/My Docs", "/tmp/h"])
@@ -243,6 +246,7 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertEqual(c.serverDisplayName, "backup.example.com")
 
         let lines = try logLines()
+        XCTAssertEqual(lines.filter { $0.contains("signin") }.count, 1, "one sign-in for both passwords")
         XCTAssertEqual(lines.first, "--profile Test-Mac signin --server https://backup.example.com --email me@example.com --json")
         XCTAssertTrue(lines.contains("stdin:wrong"))
         XCTAssertTrue(lines.contains("stdin:secret"))
@@ -256,12 +260,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testBackblazeRunUsesProductionAndSafetyWording() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_DEST": "backblaze"]), backupName: "Test-Mac", homeFolder: "/tmp/h")
-        c.choice = .backblaze
         c.email = "me@example.com"
-        c.continueFromDestination()
-        c.submitEmail()
-        try await waitUntil("challenge") { c.step == .challenge("password") }
-        c.answer = "secret"; c.submitAnswer()
+        c.password = "secret"; c.signIn()
         try await waitUntil("folders") { c.step == .folders }
         XCTAssertNil(c.recoveryKey, "Backblaze has no recovery key: registration goes straight to folders")
         c.continueFromFolders()
@@ -269,29 +269,27 @@ final class SetupFlowTests: XCTestCase {
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
         XCTAssertTrue(c.isBackblaze)
-        XCTAssertTrue(Strings.setupDoneDetail(backblaze: c.isBackblaze).contains("runs alongside the Backblaze app"))
         let lines = try logLines()
         XCTAssertEqual(lines.first, "--profile Test-Mac signin --server production --email me@example.com --json")
         XCTAssertTrue(lines.contains("service install"))
     }
 
-    func testFatalSigninErrorReturnsToEmailStep() async throws {
+    func testFatalSigninErrorKeepsTheDetails() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_FATAL": "1"]), backupName: "Test-Mac", homeFolder: "/h")
-        c.serverURL = "https://x.example.com"; c.email = "me@example.com"
-        c.continueFromDestination(); c.submitEmail()
+        c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
+        c.signIn()
         try await waitUntil("fatal error") { c.errorMessage != nil }
         XCTAssertEqual(c.errorMessage, "server unreachable")
-        XCTAssertEqual(c.step, .email)
+        XCTAssertEqual(c.step, .signIn)
+        XCTAssertEqual(c.password, "secret")
         XCTAssertFalse(c.isBusy)
     }
 
     func testFinishFailureStaysOnStepAndCanRetry() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_DEST": "backblaze", "FAKE_FAIL": "1"]),
                                  backupName: "Test-Mac", homeFolder: "/tmp/h")
-        c.choice = .backblaze; c.email = "me@example.com"
-        c.continueFromDestination(); c.submitEmail()
-        try await waitUntil("challenge") { c.step == .challenge("password") }
-        c.answer = "secret"; c.submitAnswer()
+        c.email = "me@example.com"; c.password = "secret"
+        c.signIn()
         try await waitUntil("folders") { c.step == .folders }
         c.continueFromFolders()
         await c.finishTask?.value
@@ -300,16 +298,19 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertFalse(try logLines().contains("service install"), "the service is not installed after a failed scan")
     }
 
-    func testBackReturnsToEarlierSteps() async throws {
+    func testBackAndResendFromTheCodeStep() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/h")
-        c.serverURL = "https://x.example.com"; c.email = "me@example.com"
-        c.continueFromDestination(); c.back()
-        XCTAssertEqual(c.step, .destination)
-        c.continueFromDestination(); c.submitEmail()
-        try await waitUntil("challenge") { c.step == .challenge("password") }
+        c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
+        c.signIn()
+        try await waitUntil("code") { c.step == .code("totp") }
+        c.resendCode()
+        XCTAssertTrue(c.codeResent)
+        try await waitUntil("code again") { c.step == .code("totp") && !c.isBusy }
         c.back()
-        XCTAssertEqual(c.step, .email)
+        XCTAssertEqual(c.step, .signIn)
         XCTAssertFalse(c.isBusy)
+        XCTAssertEqual(c.password, "secret", "Back keeps what was typed")
+        XCTAssertEqual(try logLines().filter { $0.contains("signin") }.count, 2, "resending signs in again")
     }
 }
 
@@ -417,11 +418,12 @@ final class SetupSafetyTests: XCTestCase {
         // nothing to resume when set up
         let ok = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h")
         XCTAssertFalse(ok.resume(report: report(sources: ["/h"], running: true), request: nil, pending: nil))
-        XCTAssertEqual(ok.step, .destination)
+        XCTAssertEqual(ok.step, .signIn)
+        XCTAssertFalse(ok.resume(report: report(sources: ["/h"], running: true), request: .start, pending: nil))
         // never interrupts a sign-in in progress
-        let mid = SetupCoordinator.fixture(step: .challenge("password"))
+        let mid = SetupCoordinator.fixture(step: .code("totp"))
         XCTAssertTrue(mid.resume(report: report(sources: []), request: nil, pending: nil))
-        XCTAssertEqual(mid.step, .challenge("password"))
+        XCTAssertEqual(mid.step, .code("totp"))
     }
 
     func testFinishSetupRecordsFoldersThenStartsTheService() async throws {

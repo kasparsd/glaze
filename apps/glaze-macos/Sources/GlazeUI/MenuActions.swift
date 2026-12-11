@@ -8,7 +8,7 @@ public struct MenuActions {
     public var restoreFile: () -> Void
     public var openLogs: () -> Void
     public var openPrivacySettings: () -> Void
-    /// Opens the setup window. Menu items that want something specific set `store.setupRequest` first.
+    /// Opens setup (a sheet over Settings). Menu items that want something specific set `store.setupRequest` first.
     public var openSetup: () -> Void
     /// Opens Settings. Set `store.selectedBackup` first to show a particular backup.
     public var openSettings: () -> Void = {}
@@ -86,24 +86,5 @@ public enum BackupChooser {
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn, backups.indices.contains(popup.indexOfSelectedItem) else { return nil }
         return backups[popup.indexOfSelectedItem].name
-    }
-}
-
-/// The prompt shown when the setup window is closed before the recovery key is confirmed.
-public enum RecoveryKeyPrompt {
-    @MainActor public static func makeAlert() -> NSAlert {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = Strings.recoveryKeyNotSavedTitle
-        alert.informativeText = Strings.recoveryKeyNotSavedDetail
-        alert.addButton(withTitle: "Show Key Again")
-        alert.addButton(withTitle: "Close Anyway")
-        return alert
-    }
-
-    /// True if the user chose "Show Key Again".
-    @MainActor public static func userWantsToSeeKeyAgain() -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
-        return makeAlert().runModal() == .alertFirstButtonReturn
     }
 }

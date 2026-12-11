@@ -93,8 +93,8 @@ daemon re-opens its own file instead.
 Each backup has its own destination, sign-in, keys, folders and exclusions, and one daemon runs them all, taking turns to upload.
 
 - **Menu.** With more than one, each row shows its destination and opens it in Settings; Add Backup… and Manage Backups… replace Choose Folders… and New Recovery Key….
-- **Settings › Backups.** A list with + and −, and Destination and Folders for the selected backup. A folder says which other backups also hold it. Copy to Another Destination… starts Add Backup with the same folders.
-- **Add.** The setup window asks for a name (free text, sent as `--label`; the app derives an unused id from it), then signs in as in first-run setup.
+- **Settings.** A sidebar of backups with + and − under it, and the selected backup's Destination and Folders as sections beside it. A folder says which other backups also hold it. Copy to Another Destination… starts Add Backup with the same folders.
+- **Add.** The setup sheet has an optional name beside the sign-in fields (free text, sent as `--label`; left empty it is the destination's name; the app derives an unused id from it).
 - **One unfinished backup** (no folders) beside working ones is shown as a problem with that backup; it doesn't block the others.
 - **Not built:** General and Performance settings, per-backup exclusions in the app, per-backup pause and schedule, renaming.
 
@@ -122,12 +122,15 @@ and human text goes to stderr only.
   written to disk by the app.
 - `recovery` is `ready`, `failed` (with `recovery_error`) or `unsupported` (Backblaze).
 
-**Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: destination, email, challenges, **recovery key**, folders, finishing, done. The app then runs `bzclient --profile <name> sources set <folders…>` to record the folders (no scan, no upload, excludes kept), and `bzclient service install` (from the bundled binary) to start the daemon.
+**The sheet.** Setup runs in a sheet over Settings; on first run the app opens Settings with it already up. Destination, email and password are one page. The app answers the `password` challenge from the form, and shows a code field on the same page if a second challenge follows. A wrong password is shown above the fields and the corrected one goes to the same session; Send a New Code (text message) signs in again.
+
+**Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: sign in (and code), **recovery key**, folders. Starting the backup shows progress on the folders page, then the sheet closes. The app then runs `bzclient --profile <name> sources set <folders…>` to record the folders (no scan, no upload, excludes kept), and `bzclient service install` (from the bundled binary) to start the daemon.
 
 - The key is held in memory only (never written to disk or logged by the app; "Save as Text…" writes only where the user chooses). "I've saved my recovery key" is required to continue.
-- Closing the window before confirming asks "Your recovery key hasn't been saved yet": Show Key Again, or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu shows "Show Recovery Key…" until it is confirmed.
-- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The window also opens for Choose Folders… (`sources set`; no service restart if the daemon runs, which restarts that backup's watch itself) and New Recovery Key… (warns first, then runs `recovery setup --json`; the engine's `warning`, for example a pending catalog republish, is shown under the key, and the key is held with that warning if the window is closed).
-- The setup window sizes to each step's content; the final screen summarises folders, server, "Recovery key saved ✓" and where to find Glaze in the menu bar.
+- Cancelling before confirming asks "Your recovery key hasn't been saved yet": Show Key Again, or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu and Settings offer "Show Recovery Key…" until it is confirmed.
+- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The sheet also opens for Choose Folders… (`sources set`; no service restart if the daemon runs, which restarts that backup's watch itself) and New Recovery Key… (warns first, then runs `recovery setup --json`; the engine's `warning`, for example a pending catalog republish, is shown under the key, and the key is held with that warning if the sheet is cancelled).
+- Cancelling after sign-in keeps the registered backup; Settings shows it with Choose Folders….
+- The sheet sizes to each step's content. There is no final screen.
 
 Paths: the CLI records sources and indexes files under their **canonical** path
 (`realpath`), so the initial scan and the FSEvents-driven daemon agree, for example on
@@ -199,11 +202,11 @@ separate codebase.
 
 ## Honesty rule for mixed setups
 
-Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and the Backblaze setup finish says "Glaze is uploading in the background" with an info glyph. A Glaze backup that has never completed is "First backup in progress", never green.
+Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and setting up a Backblaze upload says it runs alongside the Backblaze app. A Glaze backup that has never completed is "First backup in progress", never green.
 
 ## Polling
 
-`status --all --json` runs every 5 s while the menu panel or the setup window is on screen, every 60 s otherwise, and once immediately when the menu opens (the panel's window visibility is observed; `MenuBarExtra` keeps its content alive while closed).
+`status --all --json` runs every 5 s while the menu panel or the setup sheet is on screen, every 60 s otherwise, and once immediately when the menu opens (the panel's window visibility is observed; `MenuBarExtra` keeps its content alive while closed).
 
 ## Backblaze as the destination: the safety rule
 
@@ -231,7 +234,8 @@ The app is built from the platform's standard SwiftUI/AppKit components, so the 
 |---|---|---|
 | Menu bar panel | `MenuBarExtra(.window)`: `Label` + SF Symbol status header, `ProgressView(value:)` while uploading, `Button(.borderedProminent)` for the one primary action, borderless `Button` rows, `Toggle(.switch)` for Pause, `Divider` | [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar): menu bar extras. The system draws the panel, glass included on 26. |
 | Restore Files | `NavigationSplitView` (sidebar `List` of backed-up folders, shown only when there are several), detail `Table` (Name, Date Modified, Size, double-click or Return opens a folder), `.toolbar` (back, forward, backup `Picker`, refresh, Details), `.searchable`, `.navigationTitle`, `.inspector` with a grouped `Form` (version `Picker(.radioGroup)`, destination `LabeledContent`, default-action Restore), `ContentUnavailableView` | [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), [Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [Windows](https://developer.apple.com/design/human-interface-guidelines/windows). The system draws toolbar, sidebar and search as glass on 26. |
-| Setup | `Form(.grouped)`, `Picker(.radioGroup)` for the destination, `TextField` / `SecureField`, `LabeledContent`, `GroupBox` with a selectable monospaced `Text` for the recovery key, `Toggle(.checkbox)`, footer `Button`s: primary `.defaultAction` + `.borderedProminent`, Cancel `.cancelAction` | [Windows](https://developer.apple.com/design/human-interface-guidelines/windows), [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos): dialog buttons and default actions. |
+| Settings | `Settings` scene with `NavigationSplitView`: sidebar `List` of backups with + and − under it, detail grouped `Form` with `LabeledContent` rows; confirmation `.alert` | [Settings](https://developer.apple.com/design/human-interface-guidelines/settings), [Sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars) |
+| Setup | `.sheet` over Settings: `Form(.grouped)`, `Picker(.radioGroup)` for the destination with a `Link` under it, `TextField` / `SecureField`, `LabeledContent`, `GroupBox` with a selectable monospaced `Text` for the recovery key, `Toggle(.checkbox)`, footer `Button`s: primary `.defaultAction` + `.borderedProminent`, Cancel `.cancelAction` | [Sheets](https://developer.apple.com/design/human-interface-guidelines/sheets), [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos): dialog buttons and default actions. |
 
 **Menu style decision: `.window`, not `.menu`.** Time Machine, Wi-Fi and Battery use plain menus because their status is a word or two. Glaze's header is a headline plus a sentence, each backup has a last-backup line, a pending count, a progress bar and several wrapped problem lines (for example the Full Disk Access instructions), and one primary action must stand out. An `NSMenu` item cannot wrap text or show a progress bar, so the same content would become truncated disabled items. A `.menu` would also drop the window-visibility probe that makes polling fast only while the panel is open. The panel therefore stays a `MenuBarExtra(.window)` that carries system controls only. Trade-off: no standard button style gives hover highlight in a window panel, so rows are `.borderless` buttons without one (accent highlight was bespoke drawing). If the status header ever shrinks to a single line, switch to `.menu`.
 
@@ -243,6 +247,7 @@ Deployment target macOS 13. The build has zero availability warnings (the compil
 |---|---|---|
 | `NavigationSplitView`, `Table`, `Form(.grouped)`, `.searchable`, `.toolbar`, `MenuBarExtra`, `Picker(.radioGroup)`, `Toggle(.switch/.checkbox)` | 13 | none needed |
 | `.inspector` | 14 | `HSplitView` with the same detail view as a trailing pane |
+| `toolbar(removing: .sidebarToggle)` in Settings | 14 | the system's sidebar button stays |
 | `ContentUnavailableView` | 14 | a `VStack` of symbol, title and detail |
 | `buttonBorderShape(.capsule)` | 14 | system default rounded-rectangle button |
 | Symbol content transition `.replace` | 14 | no transition |

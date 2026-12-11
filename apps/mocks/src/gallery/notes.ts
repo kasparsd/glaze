@@ -57,17 +57,17 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       ],
     },
     setup: {
-      availability: 'future',
-      summary: 'Partly built. The steps are implemented (SetupView.swift, SetupCoordinator.swift, the `signin --json` protocol in docs/approach/macos-app.md), but the app runs them in their own window. The sheet over Settings, and signing in on one page, are the design.',
+      availability: 'implemented',
+      summary: 'A sheet over Settings with sign-in on one page (SetupView.swift, SetupCoordinator.swift, the `signin --json` protocol in docs/approach/macos-app.md).',
       notes: [
         'A sheet over the Settings window, as when adding an account in System Settings. Cancel or Escape closes it. First run opens Settings with the sheet already up.',
         'The steps: sign in, recovery key (right after sign-in, before folders), folders. Start Backup (Start Upload for Backblaze) shows progress on that page, then the sheet closes. Use the Setup step menu to jump to any of them, or click through (a password of “wrong” shows the retry error).',
-        'Sign in is one page: two radio options, Backblaze (the default) and My Glaze server, each with a description and a web link (the server one goes to docs/apps/server.md in the repo). The fields slide open under the chosen one: email and password, plus an https:// address for a server.',
+        'Sign in is one page in a grouped form: a radio group with Backblaze (the default) and My Glaze server, each with a description; a web link for the chosen one (the server one goes to docs/apps/server.md in the repo); and below it email and password, plus an https:// address for a server.',
         'Two-factor: the code field appears on the same page once the server asks, because only then is it known whether there is a code and what kind. By text message (Backblaze) it offers Send a new code; from an authenticator app it doesn’t.',
         'Underneath, these are two `challenge` events from `signin --json`: the app answers the password one from the form. After 3 failed attempts the CLI ends the session.',
         'Folders default to the home folder. The app then runs `sources set <folders>` (records them without scanning or uploading, keeps exclusions) and `service install`.',
         'Recovery key (Glaze server only): shown the moment the backup is registered. 32 base32 characters in 8 groups of 4, two rows of four. Copy, Save as Text… (only where the user chooses), and a required “I’ve saved my recovery key” before Continue. Shown once, never written to disk by the app. Cancelling before confirming asks “Your recovery key hasn’t been saved yet”; Close Anyway keeps it in memory for Show Recovery Key… in the menu. Backblaze has no recovery key (`recovery: unsupported`).',
-        'There is no Done page. Errors and notices sit right above the fields they are about, as plain footnote text (errors in red with a symbol, notices in grey): try the password “wrong” or the code “000000”.',
+        'There is no Done page. Errors sit in the form right above the fields they are about, as plain red text with a symbol: try the password “wrong” or the code “000000”.',
         'The same sheet resumes an interrupted setup (folders step), changes folders later (Choose Folders…, via `sources set <folders>`) and creates a new recovery key (`recovery setup --json`; warns first that the old key stops working, and shows the engine’s `warning`, for example a pending catalog republish, under the key).',
         'Adding another backup (Add Backup…) has an optional name on the sign-in page, and offers the folders of an existing one.',
         'Not in the app yet: Full Disk Access and Open at Login steps (the menu offers Open Privacy Settings… when needed), naming the computer.',
@@ -87,7 +87,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
     },
     settings: {
       availability: 'future',
-      summary: 'Partly built. The app lists backups with Destination and Folders (SettingsView.swift), under a toolbar tab rather than this sidebar. General, Performance, Activity, per-backup Exclusions, schedule and pause are the design only. Pick the “Several backups” scenario.',
+      summary: 'Partly built. The sidebar of backups, each with its Destination and Folders, is in the app (SettingsView.swift). General, Performance, Activity, per-backup Exclusions, schedule and pause are the design only. Pick the “Several backups” scenario.',
       notes: [
         'A SwiftUI Settings window with a sidebar. General, Performance and Activity apply to the app. Under Backups there is a row per backup with + and − below, and each shows its Destination, Folders and Exclusions as sections of one scrolling pane.',
         'The rule for where a setting goes: if removing a backup should take it with it, it belongs to that backup. Notifications, upload speed and battery rules stay app-wide, because there is one Mac and one connection.',

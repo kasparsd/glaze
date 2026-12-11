@@ -3,7 +3,7 @@ import AppKit
 import GlazeCore
 import GlazeUI
 
-// Renders the menu panel, the setup window and the restore window for fixture states to PNGs:
+// Renders the menu panel, Settings, the setup sheet and the restore window for fixture states to PNGs:
 //   swift run GlazeSnapshot [outdir]                    (default: snapshots)
 //   GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy
 // Every scenario is hosted in a real offscreen NSWindow (NSHostingView / NSHostingController) and captured
@@ -11,7 +11,7 @@ import GlazeUI
 // toolbar, search field, inspector) are the real ones. No drawn look-alikes.
 // GLAZE_SNAPSHOT_LEGACY=1 sets `glazeLegacyStyle`: it flips the choices the views make themselves.
 // It cannot make the OS draw its pre-26 controls: on a newer system the controls are still that system's.
-// The tool must run outside a sandbox (in a sandbox the windows render empty). See docs/approach/macos-app.md.
+// Its windows stay off screen and it never takes focus. The tool must run outside a sandbox (in a sandbox the windows render empty). See docs/approach/macos-app.md.
 Strings.displayLocale = Locale(identifier: "en_US") // reproducible images
 Strings.displayTimeZone = TimeZone(identifier: "UTC")!
 let now = Date(timeIntervalSince1970: 1_765_207_200)
@@ -95,10 +95,14 @@ typealias SetupFixture = (String, SetupCoordinator)
 @MainActor func setupFixtures() -> [SetupFixture] {
     let key = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
     return [
-        ("setup-destination", .fixture(step: .destination, serverURL: "https://backup.example.com")),
-        ("setup-password", .fixture(step: .challenge("password"), answer: "hunter22",
-                                    errorMessage: "That password didn't work. Please try again.")),
-        ("setup-code", .fixture(step: .challenge("totp"), answer: "482")),
+        ("setup-signin", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com", password: "hunter22")),
+        ("setup-signin-server", .fixture(step: .signIn, serverURL: "https://backup.example.com")),
+        ("setup-password-error", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com",
+                                          errorMessage: "That password didn't work. Please try again.")),
+        ("setup-code", .fixture(step: .code("totp"), serverURL: "https://backup.example.com", email: "mum@example.com",
+                                password: "hunter22", answer: "482")),
+        ("setup-code-sms-error", .fixture(step: .code("sms"), choice: .backblaze, email: "mum@example.com", password: "hunter22",
+                                          errorMessage: "That code didn't work. Please try again.")),
         ("setup-folders", .fixture(step: .folders, folders: ["/Users/me", "/Volumes/Photos/Family"])),
         // The key arrives at registration and is shown first, before the folders.
         ("setup-recovery-key-after-signin", .fixture(step: .recoveryKey, recoveryKey: key)),
@@ -108,10 +112,9 @@ typealias SetupFixture = (String, SetupCoordinator)
                                         folders: ["/Users/me/Documents", "/Users/me/Pictures"])),
         ("setup-new-key-intro", .fixture(step: .newKeyIntro, purpose: .recoveryKey(backup: "Macbook"))),
         ("setup-new-key", .fixture(step: .recoveryKey, purpose: .recoveryKey(backup: "Macbook"), recoveryKey: key)),
-        ("setup-done", .fixture(step: .done, folders: ["/Users/me"], recoveryKeySaved: true)),
-        ("setup-done-backblaze", .fixture(step: .done, choice: .backblaze, folders: ["/Users/me"])),
-        ("setup-add-destination", .fixture(step: .destination, purpose: .addBackup, serverURL: "https://offsite.example.com",
-                                           displayName: "Photos offsite", existingBackups: [several[0]])),
+        ("setup-finishing", .fixture(step: .finishing)),
+        ("setup-add-signin", .fixture(step: .signIn, purpose: .addBackup, serverURL: "https://offsite.example.com",
+                                      displayName: "Photos offsite", existingBackups: [several[0]])),
         ("setup-add-folders", .fixture(step: .folders, purpose: .addBackup, folders: ["/Users/me/Pictures"],
                                        displayName: "Photos offsite", existingBackups: [several[0]])),
     ]
@@ -175,6 +178,19 @@ let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? (le
     return rep
 }
 
+/// Never on screen and never takes focus, so rendering doesn't interrupt other work. It reports
+/// itself as key so that controls draw as they do in the front window.
+final class OffscreenWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    func showOffscreen() {
+        setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        orderFrontRegardless()
+    }
+}
+
 func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
 @MainActor func appearance(dark: Bool) -> NSAppearance? { NSAppearance(named: dark ? .darkAqua : .aqua) }
@@ -205,12 +221,11 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
         chrome = v
     }
     chrome.frame = host.frame
-    let w = NSWindow(contentRect: chrome.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    let w = OffscreenWindow(contentRect: chrome.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     w.appearance = appearance(dark: dark)
     w.isOpaque = false; w.backgroundColor = .clear
     w.contentView = chrome
-    NSApp.activate(ignoringOtherApps: true)
-    w.makeKeyAndOrderFront(nil)
+    w.showOffscreen()
     spin()
     write(snapshot(of: chrome), name: name)
     w.orderOut(nil)
@@ -223,13 +238,12 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
     var mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
     if resizable { mask.insert(.resizable) }
     let fitted = size ?? controller.view.fittingSize
-    let w = NSWindow(contentRect: NSRect(origin: .zero, size: fitted), styleMask: mask, backing: .buffered, defer: false)
+    let w = OffscreenWindow(contentRect: NSRect(origin: .zero, size: fitted), styleMask: mask, backing: .buffered, defer: false)
     w.contentViewController = controller
     w.setContentSize(fitted)
     w.title = title
     w.appearance = appearance(dark: dark)
-    NSApp.activate(ignoringOtherApps: true)
-    w.makeKeyAndOrderFront(nil)
+    w.showOffscreen()
     spin(1.0)
     if size == nil { w.setContentSize(controller.view.fittingSize); spin(0.3) }
     if let frame = w.contentView?.superview { write(snapshot(of: frame), name: name) }
@@ -245,14 +259,17 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
             captureMenu(MenuView(store: store, actions: .none, observesWindow: false), name: name + (dark ? "-dark" : ""), dark: dark)
         }
     }
-    for (name, selected, page) in [("settings-backups", "Home-NAS", BackupsSettings.Page.destination),
-                                   ("settings-folders", "Photos-offsite", .folders),
-                                   ("settings-backblaze", "Work-documents", .destination)] {
+    for (name, selected, backups, pending) in [("settings-backups", "Home-NAS", several, false),
+                                               ("settings-photos", "Photos-offsite", several, false),
+                                               ("settings-backblaze", "Work-documents", several, false),
+                                               ("settings-unsaved-key", "Home-NAS", several, true),
+                                               ("settings-empty", "", [], false)] {
         for dark in (name == "settings-backups" ? [false, true] : [false]) {
-            let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
+            let store = StatusStore(report: report(DaemonInfo(), backups),
+                                    pendingRecoveryKey: pending ? unsavedKey : nil, now: { now })
             store.selectedBackup = selected
-            captureWindow(BackupsSettings(store: store, page: page) { _ in }.frame(width: 660, height: 440),
-                          title: "Backups", size: NSSize(width: 660, height: 440),
+            captureWindow(SettingsView(store: store) { SetupCoordinator(runner: nil) },
+                          title: "Glaze Settings", size: NSSize(width: 720, height: 500),
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
@@ -261,27 +278,18 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
                       size: NSSize(width: 1040, height: 600), name: name, dark: false)
     }
     for (name, coordinator) in setupFixtures() {
-        for dark in (name == "setup-destination" ? [false, true] : [false]) {
+        for dark in (name == "setup-signin" ? [false, true] : [false]) {
             captureWindow(SetupView(setup: coordinator), title: "Set Up Glaze", size: nil,
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
 }
 
-/// The real NSAlert the setup window shows when closed before the key is confirmed, drawn by AppKit.
-@MainActor func captureCloseAlert(dark: Bool) {
-    let alert = RecoveryKeyPrompt.makeAlert()
-    alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    alert.layout()
-    guard let view = alert.window.contentView else { print("failed: alert"); return }
-    write(snapshot(of: view), name: "setup-close-prompt\(dark ? "-dark" : "")")
-}
-
-NSApplication.shared.setActivationPolicy(.regular) // windows need a regular app to lay out toolbars
+NSApplication.shared.setActivationPolicy(.accessory) // no Dock icon, never frontmost
 NSApplication.shared.finishLaunching()
 // The renderer isn't an app bundle, so give it the icon Glaze.app would have.
 let iconFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../mocks/public/icons/caramel/Default-512.webp").standardized
 guard let appIcon = NSImage(contentsOf: iconFile) else { fatalError("missing app icon at \(iconFile.path)") }
 NSApplication.shared.applicationIconImage = appIcon
-MainActor.assumeIsolated { renderAll(); captureCloseAlert(dark: false) }
+MainActor.assumeIsolated { renderAll() }

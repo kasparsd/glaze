@@ -47,17 +47,20 @@ final class MultipleBackupTests: XCTestCase {
         let c = SetupCoordinator(runner: nil, backupName: "Test-Mac", homeFolder: "/h")
         XCTAssertTrue(c.resume(report: report([nas]), request: .addBackup(copyingFoldersFrom: nil), pending: nil))
         XCTAssertEqual(c.purpose, .addBackup)
-        XCTAssertEqual(c.step, .destination)
+        XCTAssertEqual(c.step, .signIn)
         XCTAssertTrue(c.folders.isEmpty)
         XCTAssertFalse(c.installsService)
-        c.serverURL = "https://offsite.example.com"
-        XCTAssertFalse(c.canContinueDestination, "no name yet")
+        XCTAssertEqual(c.defaultDisplayName, "Backblaze")
+        c.choice = .glazeServer
+        c.serverURL = "https://nas.local"
+        XCTAssertEqual(c.defaultDisplayName, "nas.local", "an empty name takes the destination's")
+        c.email = "me@example.com"; c.password = "secret"
+        XCTAssertTrue(c.canSignIn)
         c.displayName = "home nas"
         XCTAssertTrue(c.isNameTaken)
-        XCTAssertFalse(c.canContinueDestination)
+        XCTAssertFalse(c.canSignIn)
         c.displayName = "Offsite copy"
-        c.continueFromDestination()
-        XCTAssertEqual(c.step, .email)
+        c.signIn() // no engine here: only the naming happens
         XCTAssertEqual(c.backupName, "Offsite-copy")
         c.reset()
         XCTAssertEqual(c.backupName, "Test-Mac")

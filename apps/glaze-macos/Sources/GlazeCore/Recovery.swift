@@ -66,8 +66,10 @@ public enum RecoveryKeyParser {
     }
 }
 
-/// Why the setup window is being opened. Set by the menu; read by the setup window.
+/// Why setup is being opened. Set by the menu or Settings; read by Settings, which shows the sheet.
 public enum SetupRequest: Equatable {
+    /// Whatever needs doing: first-time setup, or finishing an interrupted one.
+    case start
     /// A registered backup with no folders: resume at the folders step and start the service.
     case finishSetup(backup: String)
     /// Change the folders of an existing backup.

@@ -50,12 +50,15 @@ public enum Strings {
 
     // MARK: Setup
 
-    public static let backblazeChoiceTitle = "Backblaze (experimental — runs alongside the Backblaze app)"
+    public static let backblazeChoiceTitle = "Backblaze"
+    public static let backblazeChoiceDetail = "Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed."
+    public static let backblazeAddDetail = "Each backup counts as a separate computer, which may need its own license."
+    public static let backblazeLink = (title: "About Backblaze", url: URL(string: "https://www.backblaze.com/")!)
+    public static let glazeChoiceDetail = "Back up to a server you or someone you trust runs. Only you hold the key to your files."
+    public static let glazeLink = (title: "How to set one up", url: URL(string: "https://github.com/kasparsd/glaze/blob/main/docs/apps/server.md")!)
+    public static let backgroundHint = "Glaze backs up in the background. Find it in the menu bar."
     public static let glazeChoiceTitle = "My Glaze server"
     public static let recoveryKeyExplanation = "Keep this somewhere safe, like a password manager. With your sign-in, it restores your files on a new Mac."
-    public static let setupDoneTitle = "Glaze is backing up in the background."
-    public static let setupDoneTitleBackblaze = "Glaze is uploading in the background."
-    public static let menuBarHint = "Find Glaze in the menu bar, at the top right of your screen."
     /// The confirmation before removing a backup from this Mac.
     public static func removeBackupDetail(_ backup: BackupStatus) -> String {
         let verb = backup.isBackblaze ? "uploading" : "backing up"
@@ -92,18 +95,11 @@ public enum Strings {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    public static func setupDoneTitle(backblaze: Bool) -> String { backblaze ? setupDoneTitleBackblaze : setupDoneTitle }
-
     /// What the store says after Back Up Now: never "Backup" for a Backblaze upload.
     public static func backUpNowFinished(anyBackblaze: Bool) -> String {
         anyBackblaze ? uploadFinishedAction : backupFinishedAction
     }
-    public static let setupDoneDetailGlaze = "You can close this window. Glaze lives in your menu bar and tells you if anything needs attention."
     public static let setupDoneDetailBackblaze = "Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work."
-
-    public static func setupDoneDetail(backblaze: Bool) -> String {
-        backblaze ? setupDoneDetailBackblaze : setupDoneDetailGlaze
-    }
 
     public static func challengePrompt(_ type: String) -> String {
         switch type {
