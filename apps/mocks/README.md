@@ -49,6 +49,11 @@ Windows tray and the iPhone widget. Two menus switch the state: **Scenario** (th
 the Future ones) and **Setup step** (every screen of the setup flow). The URL holds the view, scenario, setup
 step and theme (`#/macos/setup?scenario=not-set-up&step=recovery-key&theme=dark`), so links can be shared.
 
+**Icons** (`#/icons`) shows the mark in every form: the Liquid Glass app icon in each colour, appearance and size, the
+flat logo, the monochrome glyph and the tray states. Colours live in `src/lib/model/palettes.json`. After changing
+them or the icon's shape, run `python3 scripts/render-icons.py` (needs Xcode 26+ and ImageMagick); it re-renders
+`public/icons/` and the macOS app's `AppIcon.icon`.
+
 ## Who it's for and what they need
 
 People paying for Backblaze Personal Backup who want a client that stays out of the way

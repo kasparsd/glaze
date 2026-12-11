@@ -279,4 +279,9 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
 
 NSApplication.shared.setActivationPolicy(.regular) // windows need a regular app to lay out toolbars
 NSApplication.shared.finishLaunching()
+// The renderer isn't an app bundle, so give it the icon Glaze.app would have.
+let iconFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../mocks/public/icons/caramel/Default-512.webp").standardized
+guard let appIcon = NSImage(contentsOf: iconFile) else { fatalError("missing app icon at \(iconFile.path)") }
+NSApplication.shared.applicationIconImage = appIcon
 MainActor.assumeIsolated { renderAll(); captureCloseAlert(dark: false) }

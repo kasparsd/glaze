@@ -7,7 +7,7 @@
    * macOS shows it in its own window (shells/macos/MacSetupWindow). Windows, Linux and the
    * iOS companion embed the same flow (design only: no native app yet).
    */
-  import { Checkbox, Icon } from '../ui';
+  import { AppIcon, Checkbox, Icon } from '../ui';
   import { setup, type SetupStepId } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
   import { folderLabel, terms, usePlatform } from '../model/platform';
@@ -55,6 +55,9 @@
     }
   });
 
+  // The first screen introduces the app, so it shows the app icon (as SetupView.swift does).
+  const welcome = $derived(setup.purpose === 'setup' && (step === 'destination' || (viewer && step === 'email')));
+
   let copied = $state(false);
   async function copy() {
     try { await navigator.clipboard?.writeText(setup.recoveryKey); } catch { /* the mock still says Copied */ }
@@ -75,7 +78,11 @@
 
 <div class="setup">
   <header>
-    <Icon name={info.icon} size={34} class={step === 'done' ? (setup.isBackblaze ? 'info' : 'done') : ''} />
+    {#if welcome}
+      <AppIcon size={p === 'macos' ? 56 : 48} />
+    {:else}
+      <Icon name={info.icon} size={34} class={step === 'done' ? (setup.isBackblaze ? 'info' : 'done') : ''} />
+    {/if}
     <div>
       <h2>{info.title}</h2>
       <p>{info.sub}</p>

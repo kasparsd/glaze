@@ -1,6 +1,6 @@
 <script lang="ts">
   /** The iOS "glance": a home screen widget answering "are my computers protected?" */
-  import { Icon, Logo } from '../../ui';
+  import { AppIcon, Icon } from '../../ui';
   import { store } from '../../model/store.svelte';
   import * as f from '../../model/format';
   import { accountComputers, healthLabel, isAttention, osIcon, toneFor } from './computers';
@@ -14,7 +14,7 @@
 <div class="home">
   <button class="widget" onclick={onopen}>
     <div class="wtop">
-      <Logo size={22} />
+      <AppIcon size={22} />
       <strong>Glaze</strong>
       {#if worst}<span class="warn"><Icon name="alert-triangle" size={13} /> 1 issue</span>{/if}
     </div>
@@ -35,7 +35,7 @@
   </button>
   <div class="grid">
     {#each apps as color, i (i)}<span class="app" style:background={color}></span>{/each}
-    <button class="app glaze" onclick={onopen}><Logo size={62} /></button>
+    <button class="app glaze" onclick={onopen} aria-label="Open Glaze"><AppIcon size={62} /></button>
   </div>
   <div class="dock">{#each apps.slice(0, 4) as color, i (i)}<span class="app" style:background={color}></span>{/each}</div>
 </div>

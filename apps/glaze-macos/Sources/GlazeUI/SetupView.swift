@@ -96,7 +96,7 @@ public struct SetupView: View {
     private var header: some View {
         let i = info
         return HStack(alignment: .top, spacing: 14) {
-            stepIcon(i.symbol)
+            if isWelcome { appIcon } else { stepIcon(i.symbol) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(i.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(i.subtitle).font(.body).foregroundStyle(.secondary)
@@ -104,6 +104,18 @@ public struct SetupView: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    /// The first screen of a first-time setup introduces the app.
+    private var isWelcome: Bool { setup.step == .destination && setup.purpose == .setup }
+
+    /// The system's own copy of the app icon, so it follows the person's icon appearance
+    /// (HIG: App icons).
+    private var appIcon: some View {
+        Image(nsImage: NSApplication.shared.applicationIconImage)
+            .resizable()
+            .frame(width: 56, height: 56)
+            .accessibilityHidden(true)
     }
 
     /// The step's SF Symbol, tinted; green on completion (info-blue for a Backblaze upload: "uploading" isn't "protected").

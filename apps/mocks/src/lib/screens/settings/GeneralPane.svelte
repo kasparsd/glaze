@@ -3,6 +3,7 @@
   import { store } from '../../model/store.svelte';
   import { terms, usePlatform } from '../../model/platform';
   import PaneHeader from './PaneHeader.svelte';
+  import IconColorGroup from './IconColorGroup.svelte';
 
   const p = usePlatform();
   const s = store.settings;
@@ -43,3 +44,5 @@
     {#snippet trailing()}<Toggle checked={s.notifyOnComplete} onchange={(v) => (s.notifyOnComplete = v)} />{/snippet}
   </Row>
 </Group>
+
+<IconColorGroup />

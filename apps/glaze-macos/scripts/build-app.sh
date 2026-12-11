@@ -45,6 +45,12 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/Glaze"
 cp "$BZ_BIN" "$APP/Contents/Resources/bzclient"
+# Compiles the Icon Composer file into Assets.car (Liquid Glass, macOS 26+) and AppIcon.icns
+# (older releases). Needs Xcode 26 or later.
+echo "==> app icon"
+xcrun actool "$HERE/Resources/AppIcon.icon" --app-icon AppIcon --compile "$APP/Contents/Resources" \
+  --platform macosx --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
+  --output-partial-info-plist "$HERE/build/icon-info.plist" --errors --warnings >/dev/null
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,6 +60,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Glaze</string>
   <key>CFBundleDisplayName</key><string>Glaze</string>
   <key>CFBundleExecutable</key><string>Glaze</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>

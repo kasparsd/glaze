@@ -1,3 +1,4 @@
+export { default as AppIcon } from './AppIcon.svelte';
 export { default as Badge } from './Badge.svelte';
 export { default as Button } from './Button.svelte';
 export { default as Callout } from './Callout.svelte';

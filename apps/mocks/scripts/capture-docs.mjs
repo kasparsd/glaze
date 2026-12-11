@@ -17,7 +17,7 @@ const out = path.resolve(root, '../../docs/mocks');
 const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-mocks-'));
 await build({ root, base: './', logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } });
 fs.rmSync(out, { recursive: true, force: true });
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 2000, height: 1200 }, deviceScaleFactor: 1 });
 await ctx.route('http://mocks.local/**', (r) => {

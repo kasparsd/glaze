@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Icon } from '../../ui';
+  import { Icon, Logo } from '../../ui';
   import TrayIcon from '../TrayIcon.svelte';
   import type { Status } from '../../model/status';
 
@@ -18,6 +18,8 @@
       <span class="tb"><Icon name="search" size={18} /></span>
       <span class="tb"><Icon name="folder" size={18} /></span>
       <span class="tb"><Icon name="monitor" size={18} /></span>
+      <!-- Glaze is running when its window is open. -->
+      {#if children}<span class="tb running"><Logo size={24} /></span>{/if}
     </div>
     <div class="tray">
       <span class="tb small"><Icon name="chevron-down" size={14} class="up" /></span>
@@ -39,6 +41,8 @@
   :global(.p-windows.dark) .taskbar { --bar-bg: rgba(28,28,28,.86); border-top-color: rgba(255,255,255,.06); }
   .center { display: flex; gap: 4px; }
   .tb { display: grid; place-items: center; height: 40px; min-width: 40px; border-radius: 4px; border: 0; background: none; color: inherit; }
+  .tb.running { position: relative; background: rgba(127,127,127,.12); }
+  .tb.running::after { content: ''; position: absolute; bottom: 2px; width: 16px; height: 3px; border-radius: 2px; background: var(--accent); }
   .tb.small { min-width: 28px; height: 32px; }
   .tb.sys { display: flex; gap: 8px; padding: 0 8px; height: 32px; }
   button.tb:hover, .tb.open { background: rgba(127,127,127,.15); }

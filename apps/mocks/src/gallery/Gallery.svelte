@@ -1,6 +1,7 @@
 <script lang="ts">
   import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
+  import Icons from './Icons.svelte';
   import { Logo } from '../lib/ui';
   import Showcase, { showcaseSize } from '../lib/platforms/Showcase.svelte';
   import { availabilityLabel, availabilityShort, notes, platformAvailability } from './notes';
@@ -23,6 +24,7 @@
     const params = new URLSearchParams(q);
     return {
       showcase: a === 'showcase',
+      icons: a === 'icons',
       focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
       scenario: (params.get('scenario') ?? 'backed-up') as ScenarioId,
       dark: params.get('theme') === 'dark',
@@ -32,6 +34,7 @@
   const initial = parse();
   let focus = $state(initial.focus);
   let showcase = $state(initial.showcase && !initial.focus);
+  let icons = $state(initial.icons);
   const desktopPlatforms = ['macos', 'windows', 'linux'] as const;
   let dark = $state(initial.dark);
   store.load(initial.scenario in scenarios ? initial.scenario : 'backed-up');
@@ -40,7 +43,7 @@
   $effect(() => {
     const step = setup.step === 'destination' && !setup.error ? '' : `&step=${setup.jumpId}`;
     const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}${step}`;
-    const path = focus ? `${focus.platform}/${focus.surface}` : showcase ? 'showcase' : 'matrix';
+    const path = focus ? `${focus.platform}/${focus.surface}` : icons ? 'icons' : showcase ? 'showcase' : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);
   });
 
@@ -50,6 +53,7 @@
       const next = parse();
       focus = next.focus;
       showcase = next.showcase && !next.focus;
+      icons = next.icons;
       dark = next.dark;
       if (next.scenario !== store.scenario && next.scenario in scenarios) store.load(next.scenario);
       if (next.step && next.step !== setup.jumpId && setupJumps.some((j) => j.id === next.step)) setup.jump(next.step);
@@ -84,13 +88,14 @@
 
 <div class="gallery">
   <header class="bar">
-    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; }}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
+    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; icons = false; }}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
 
     <nav class="views">
-      <button class:on={!focus && !showcase} onclick={() => { focus = null; showcase = false; }}>All platforms</button>
-      <button class:on={!focus && showcase} onclick={() => { focus = null; showcase = true; }}>Showcase</button>
+      <button class:on={!focus && !showcase && !icons} onclick={() => { focus = null; showcase = false; icons = false; }}>All platforms</button>
+      <button class:on={!focus && showcase} onclick={() => { focus = null; showcase = true; icons = false; }}>Showcase</button>
+      <button class:on={!focus && icons} onclick={() => { focus = null; showcase = false; icons = true; }}>Icons</button>
       {#each platforms as p (p)}
-        <button class:on={focus?.platform === p} onclick={() => { showcase = false; focus = { platform: p, surface: focus?.surface ?? 'menubar' }; }}>{platformNames[p]}</button>
+        <button class:on={focus?.platform === p} onclick={() => { showcase = false; icons = false; focus = { platform: p, surface: focus?.surface ?? 'menubar' }; }}>{platformNames[p]}</button>
       {/each}
     </nav>
 
@@ -123,7 +128,9 @@
     <span class="hint">Everything is clickable. The mocks follow the implementation (apps/glaze-macos); <span class="tag implemented">Implemented</span> <span class="tag future">Future</span> <span class="tag pending">Not implemented yet</span> say where each one stands.</span>
   </p>
 
-  {#if !focus && showcase}
+  {#if !focus && icons}
+    <Icons />
+  {:else if !focus && showcase}
     <div class="showcase">
       {#each desktopPlatforms as p (p)}
         <figure class="show" data-platform={p}>

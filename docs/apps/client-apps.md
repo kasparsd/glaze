@@ -265,12 +265,12 @@ How a restore works depends on the destination ([destinations.md](destinations.m
 
 ## Brand
 
-The mark is a **glazed doughnut seen from above**: a golden dough ring under a glossy blueberry-blue glaze with an irregular edge, two or three drips and a soft highlight. The ring reads as a continuous backup loop, and a ring silhouette stays legible at 16 px in a menu bar or tray, where muffin or cake shapes turn to mush. The mark is original: the blue glaze and cream flecks are deliberate, and it avoids pink icing, rainbow sprinkles and anything that echoes another brand.
+The mark is a **glazed muffin**: a chocolate baking cup under a cream glaze that drips over its edge, with a caramel shine arc, on caramel orange. The glaze reads as a protective coat. At 16 px the solid glaze over an outlined cup keeps the shape recognisable. The mark is original: it avoids pink icing, rainbow sprinkles and anything that echoes another brand.
 
 | Variant | Where | Notes |
 |---|---|---|
-| Colour | App icon, window chrome, notifications, favicon, setup | Cream-to-peach rounded square, dough ring, blue glaze. The blue matches the apps' accent |
-| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`), a ring with a wavy glaze edge and two drips. Drips sit bottom-left so the status badge (bottom-right) never collides. Static, never animated |
+| Colour | App icon, window chrome, notifications, favicon, setup | Caramel-orange rounded square, pleated chocolate cup, cream glaze. The macOS app icon is the layered Icon Composer file `apps/glaze-macos/Resources/AppIcon.icon`, so the system adds Liquid Glass and the dark, clear and tinted looks |
+| Mono (template) | Menu bar, tray, symbolic and tinted icons | One colour (`currentColor`): solid glaze with the shine arc cut out, over an outlined cup. The arc is bold so it reads at 16 px. Static, never animated |
 
 Usage rules:
 
@@ -279,7 +279,19 @@ Usage rules:
 - Never combine the mark with a destination's logo (Backblaze or any other). Destinations appear as text and their own icon in the destination picker only.
 - Keep clear space of a quarter of the icon width. Do not rotate, outline or add sprinkles.
 
-Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop) and used by `TrayIcon` for the Windows and Linux mocks. The macOS app's menu bar icon today is the state's own SF Symbol (check, upload arrow, pause, …) with no mark; the mono ring with a badge is a Future refinement.
+**Future: custom icon colours as a paid perk.** Caramel stays the default; paying customers could pick other palettes (Blueberry, Blackberry, Mint and so on). Only the colours change, never the shape. macOS has no supported way for an app to change its icon in Finder (alternate icons are an iOS and tvOS feature), so on the Mac a chosen colour would likely apply to the mark inside Glaze only. Check this before promising it. The mocks show the picker in Settings › General, and every colour at every size under **Icons**.
+
+Where each form goes in the mocks:
+
+| Surface | Form |
+|---|---|
+| Home screen, widget, first setup screen on iOS | App icon, Liquid Glass (`AppIcon`) |
+| First setup screen, taskbar and title bar on Windows and Linux | Flat colour logo (`AppIcon`, `Logo`) |
+| Tray and top bar on Windows and Linux | Mono glyph (`TrayIcon`) |
+| First setup screen on macOS | The app icon, from the system (`SetupView.swift`) |
+| macOS menu bar and later setup steps | SF Symbols |
+
+Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop), with `AppIcon.svelte` for the per-platform app icon. The macOS app's menu bar icon today is the state's own SF Symbol (check, upload arrow, pause, …) with no mark; the mono muffin with a badge is a Future refinement.
 
 ## Decisions
 
@@ -291,6 +303,7 @@ Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop) and used by `Tr
 | 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should Glaze keep your backups?" | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens. **Superseded in part by the implementation:** "My Glaze server" is first and preselected, and Backblaze is "experimental — runs alongside the Backblaze app" |
 | 2026-12 | The implementation is the source of truth; mocks and docs follow it | `apps/glaze-macos` ships. Guidance written before it is kept as Future, and what contradicts it is changed |
 | 2026-12-08 | Brand: a glazed doughnut seen from above, blue glaze, mono ring for status items | The ring suggests a backup loop and survives 16 px; the blue harmonises with the UI accent and keeps clear of familiar pink-and-sprinkles doughnut imagery |
+| 2026-12-11 | Brand: a glazed muffin replaces the doughnut; the mono glyph keeps the shine arc | A muffin with dripping glaze reads better and says what the name means |
 | 2026-12-08 | Check App Store guideline 5.2.2 before any native iOS work | An independent client signing in with Backblaze credentials may face review questions. It does not block the mocks |
 
 ## Open questions
