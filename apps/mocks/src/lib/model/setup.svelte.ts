@@ -189,6 +189,16 @@ class SetupStore {
     if (this.unsavedKey) { this.closePrompt = true; return false; }
     return true;
   }
+  /** Cancelled after signing in: the computer is registered, so keep the backup, without folders yet. */
+  keepUnfinished() {
+    if (this.step !== 'folders' || this.busy) return;
+    if (this.purpose === 'setup') store.load('finish-setup');
+    else if (this.purpose === 'add') {
+      store.addBackup({ name: this.name.trim(), destination: this.choice, server: this.serverURL.trim(), account: this.email.trim(), sources: [] });
+      backupsView.selected = this.name.trim();
+    }
+  }
+
   showKeyAgain() { this.closePrompt = false; if (store.pendingKey) this.step = 'recovery-key'; }
   closeAnyway() {
     // A new backup closed at its recovery key is resumed as that backup, never as another one.
@@ -250,7 +260,7 @@ class SetupStore {
     this.busy = true;
     this.error = null;
     this.finishStatus = 'Looking through your folders…';
-    this.later(1100, () => { this.finishStatus = 'Starting background backups…'; });
+    this.later(1100, () => { this.finishStatus = this.isBackblaze ? 'Starting background uploads…' : 'Starting background backups…'; });
     this.later(2200, () => {
       this.finishStatus = '';
       this.busy = false;

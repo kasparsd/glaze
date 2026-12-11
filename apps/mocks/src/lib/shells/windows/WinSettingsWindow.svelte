@@ -36,7 +36,7 @@
       <TextField icon="search" placeholder="Find a setting" />
       <nav aria-label="Settings">
         {#each appPanes as p (p.id)}
-          <button class:active={p.id === current} onclick={() => onpane(p.id)}>
+          <button class:active={p.id === current} aria-current={p.id === current ? 'page' : undefined} onclick={() => onpane(p.id)}>
             <Icon name={p.icon} size={16} />{p.label}
             {#if p.id === 'activity' && issueCount}<span class="count">{issueCount}</span>{/if}
           </button>
@@ -44,7 +44,7 @@
 
         <h2>Backups</h2>
         {#each backups as b (b.name)}
-          <button class="backup" class:active={current === 'backups' && b === selected} onclick={() => onbackup(b.name)}>
+          <button class="backup" class:active={current === 'backups' && b === selected} aria-current={current === 'backups' && b === selected ? 'page' : undefined} onclick={() => onbackup(b.name)}>
             <Icon name={b.destination === 'backblaze' ? 'cloud' : 'server'} size={16} />
             <span class="name"><span>{b.name}</span><small>{backupsView.paused[b.name] ? 'Paused' : destinationName(b)}</small></span>
             {#if backupProblems(b).length}<Icon name="alert-triangle" size={14} class="warn" />{/if}

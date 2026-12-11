@@ -115,7 +115,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       summary: NATIVE_PENDING,
       notes: [
         'Windows 11 Settings-style window: NavigationView with an accent pill, settings cards. General, Performance, Activity and Restore apply to the app; under Backups there is an item per backup and Add backup. Pick the “Several backups” scenario.',
-        'Each backup’s page has Destination, Folders and Exclusions as sections. Adding one runs the same setup steps as macOS in a dialog over the window.',
+        'Each backup’s page has Destination, Folders and Exclusions as sections. Adding one runs the same setup steps as macOS in a dialog over the window, with boxed text fields, sentence-case labels and the primary button first.',
       ],
     },
   },
@@ -133,7 +133,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       summary: NATIVE_PENDING,
       notes: [
         'libadwaita split view with boxed lists. General, Performance, Activity and Restore apply to the app; under Backups there is a row per backup and Add Backup….',
-        'Each backup’s page has Destination, Folders and Exclusions as sections. Pick the “Several backups” scenario. Setup runs in a dialog over the window.',
+        'Each backup’s page has Destination, Folders and Exclusions as sections. Pick the “Several backups” scenario. Setup runs in a dialog over the window, with its fields as libadwaita entry rows.',
         'Systemd user service in place of the LaunchAgent: `bzclient service install` already writes it.',
       ],
     },
@@ -152,7 +152,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       summary: IOS_PENDING,
       notes: [
         'The phone does not back itself up. It is the safety net: it shows every computer and gets files back from anywhere.',
-        'Sign-in uses the macOS steps up to the verification code (destination, email, password, code). No folders or recovery key: those belong to the computer being backed up.',
+        'Sign-in is the same page as on the desktops: Backblaze or a Glaze server, email and password, then the code if asked. No folders or recovery key: those belong to the computer being backed up.',
         'Restoring from a Glaze server on the phone needs the recovery key (8 groups of 4), entered once and kept behind Face ID.',
       ],
     },

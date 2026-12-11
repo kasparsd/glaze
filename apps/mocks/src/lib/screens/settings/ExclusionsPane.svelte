@@ -2,9 +2,12 @@
   import { Badge, Button, Callout, Group, Row, TextField, Toggle } from '../../ui';
   import { check, skippedFolders, skippedTypes, type SkipGroup } from '../../model/excludes';
   import { store } from '../../model/store.svelte';
-  import { homePath, usePlatform } from '../../model/platform';
+  import { buttonLabel, homePath, usePlatform } from '../../model/platform';
   import type { ExcludeRule } from '../../model/types';
   import PaneHeader from './PaneHeader.svelte';
+
+  /** `embedded` in a backup's page, which has its own heading; `upload` words it for Backblaze. */
+  let { embedded = false, upload = false }: { embedded?: boolean; upload?: boolean } = $props();
 
   const p = usePlatform();
 
@@ -25,7 +28,7 @@
   }
 </script>
 
-<PaneHeader title="Exclusions" subtitle="Glaze never uploads files that match these." />
+{#if !embedded}<PaneHeader title="Exclusions" subtitle="Glaze never uploads files that match these." />{/if}
 
 <Group title="Is this file skipped?">
   <div class="probe">
@@ -53,9 +56,7 @@
 {#each sections as s (s.kind)}
   <Group
     title={s.title}
-    footer={p === 'linux'
-      ? 'Switch one off to back those files up.'
-      : 'Switch one off to back those files up. “Always” rules come from Backblaze and can’t be turned off.'}
+    footer={`Switch one off to ${upload ? 'upload those files' : 'back those files up'}.${p === 'linux' ? '' : ' “Always” rules come from Backblaze and can’t be turned off.'}`}
   >
     {#each s.list.fixed as g (g.id)}{@render entry(g, false)}{/each}
     {#each s.list.defaults as g (g.id)}{@render entry(g, true)}{/each}
@@ -66,7 +67,7 @@
     {/each}
     <form class="add" onsubmit={(e) => add(s.kind, e)}>
       <span class="field"><TextField placeholder={s.placeholder} bind:value={draft[s.kind]} /></span>
-      <Button small icon="plus" disabled={!draft[s.kind].trim()} onclick={() => add(s.kind)}>{s.add}</Button>
+      <Button small icon="plus" disabled={!draft[s.kind].trim()} onclick={() => add(s.kind)}>{buttonLabel(p, s.add)}</Button>
     </form>
   </Group>
 {/each}

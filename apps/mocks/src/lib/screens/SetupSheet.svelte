@@ -7,27 +7,33 @@
   import SetupFlow from './SetupFlow.svelte';
   import { setup } from '../model/setup.svelte';
   import { recoveryKeyNotSavedDetail, recoveryKeyNotSavedTitle } from '../model/contract';
+  import { buttonLabel, osText, usePlatform } from '../model/platform';
+  import { modal } from '../ui/modal';
+
+  const p = usePlatform();
 
   let { onclose }: { onclose: () => void } = $props();
 
   /** Asks first while a recovery key is unconfirmed. */
-  function cancel() { if (setup.requestClose()) { setup.reset(); onclose(); } }
+  function cancel() { if (setup.requestClose()) { setup.keepUnfinished(); setup.reset(); onclose(); } }
+  /** After the sheet behind has gone inert, which drops focus. */
+  const focusSoon = (node: HTMLElement) => { const t = setTimeout(() => node.focus({ preventScroll: true })); return { destroy: () => clearTimeout(t) }; };
   function closeAnyway() { setup.closeAnyway(); onclose(); }
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && !setup.closePrompt) cancel(); }} />
+<svelte:window onkeydown={(e) => { if (e.key !== 'Escape') return; if (setup.closePrompt) setup.showKeyAgain(); else cancel(); }} />
 
-<div class="scrim">
-  <div class="sheet" role="dialog" aria-modal="true" aria-label="Set up a backup">
+<div class="scrim" use:modal>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Set up a backup" inert={setup.closePrompt}>
     <SetupFlow {onclose} oncancel={cancel} />
   </div>
   {#if setup.closePrompt}
     <div class="scrim over">
       <div class="alert" role="alertdialog" aria-label={recoveryKeyNotSavedTitle}>
         <strong>{recoveryKeyNotSavedTitle}</strong>
-        <p>{recoveryKeyNotSavedDetail}</p>
-        <button class="primary" onclick={() => setup.showKeyAgain()}>Show Key Again</button>
-        <button onclick={closeAnyway}>Close Anyway</button>
+        <p>{osText(p, recoveryKeyNotSavedDetail)}</p>
+        <button class="primary" use:focusSoon onclick={() => setup.showKeyAgain()}>{buttonLabel(p, 'Show Key Again')}</button>
+        <button onclick={closeAnyway}>{buttonLabel(p, 'Close Anyway')}</button>
       </div>
     </div>
   {/if}
@@ -45,6 +51,9 @@
   .alert p { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
   .alert button { padding: 6px 0; border: 0; border-radius: 999px; background: var(--bg-selected); color: var(--text); font: inherit; font-size: 13px; }
   .alert button.primary { background: var(--accent); color: var(--accent-text); }
+  /* Windows ContentDialog and AdwAlertDialog put the buttons side by side. */
+  :global(.p-windows) .alert, :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }
+  :global(.p-windows) .alert > :not(button), :global(.p-linux) .alert > :not(button) { grid-column: 1 / -1; }
   :global(.p-windows) .alert, :global(.p-windows) .alert button { border-radius: 4px; }
   :global(.p-linux) .alert button { border-radius: 8px; font-weight: 700; }
 </style>

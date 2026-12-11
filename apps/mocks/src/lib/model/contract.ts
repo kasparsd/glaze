@@ -328,7 +328,7 @@ export const tones: Record<Health, Tone> = {
 /** A backup row in the menu: "Backed up 5 minutes ago · 45 files waiting" (Uploaded … for Backblaze). */
 export function backupDetailLine(b: BackupStatus, nowMs: number): string {
   const base = lastBackup(lastProtectedAt(b), nowMs);
-  return [b.destination === 'backblaze' ? base.replace('Backed up', 'Uploaded') : base, pendingText(b.pending)]
+  return [b.destination === 'backblaze' ? base.replace('Not backed up yet', 'Nothing uploaded yet').replace('Backed up', 'Uploaded') : base, pendingText(b.pending)]
     .filter(Boolean)
     .join(' · ');
 }

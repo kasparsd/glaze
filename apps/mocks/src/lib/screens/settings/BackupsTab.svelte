@@ -7,7 +7,8 @@
   import { untrack } from 'svelte';
   import { Icon, Select, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
-  import { usePlatform } from '../../model/platform';
+  import { buttonLabel, osText, usePlatform } from '../../model/platform';
+  import { modal } from '../../ui/modal';
   import { backupsView } from '../../model/backups.svelte';
   import { alsoIn, backupDetailLine, backupProblems, destinationName, shortPath } from '../../model/contract';
   import type { Purpose } from '../../model/setup.svelte';
@@ -16,6 +17,7 @@
   let { onadd, onsetup }: { onadd?: (copyFrom?: string) => void; onsetup?: (mode: Purpose | null) => void } = $props();
 
   const platform = usePlatform();
+  const label = (text: string) => buttonLabel(platform, text);
   const backups = $derived(store.report.backups.filter((b) => b.registered));
   const b = $derived(backups.find((x) => x.name === backupsView.selected) ?? backups[0]);
   const others = $derived(backups.filter((x) => x !== b));
@@ -29,16 +31,28 @@
   });
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') backupsView.removing = false; }} />
+
+<!-- A key that was shown but never confirmed has to be findable from here, not only the menu. -->
+{#snippet pendingKey()}
+  {#if store.pendingKey}
+    <p class="pending"><Icon name="alert-triangle" size={14} />Your recovery key hasn’t been saved yet.
+      <button class="btn" onclick={() => onsetup?.(null)}>{label('Show Recovery Key…')}</button></p>
+  {/if}
+{/snippet}
+
 <div class="tab">
   <section>
     {#if !b}
       <div class="empty">
         <Icon name="hard-drive" size={36} />
         <strong>No backups</strong>
-        <button class="btn primary" onclick={() => onsetup?.(null)}>Set Up Glaze…</button>
+        {@render pendingKey()}
+        <button class="btn primary" onclick={() => onsetup?.(null)}>{label('Set Up Glaze…')}</button>
       </div>
     {:else}
       <div class="scroll">
+          {@render pendingKey()}
           <h3>Destination</h3>
           <p class="state">
             <Icon name={paused ? 'pause-circle' : problems.length ? 'alert-triangle' : bb ? 'info' : b.last_backup_at ? 'check-circle' : 'clock'} size={15}
@@ -51,7 +65,7 @@
             {#if !bb}<div><dt>Server</dt><dd>{destinationName(b)}</dd></div>{/if}
             <div><dt>Account</dt><dd>{b.account ?? '—'}</dd></div>
           </dl>
-          {#if bb}<p class="foot">Runs alongside the Backblaze app, which keeps protecting this Mac.</p>{/if}
+          {#if bb}<p class="foot">Runs alongside the Backblaze app, which keeps protecting {osText(platform, 'this Mac')}.</p>{/if}
 
           <dl class="gap">
             <div>
@@ -65,7 +79,7 @@
               <dd><Toggle checked={paused} label="Pause this backup" onchange={(v) => (backupsView.paused[b.name] = v)} /></dd>
             </div>
             {#if !bb}
-              <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>New Recovery Key…</button></dd></div>
+              <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>{label('New Recovery Key…')}</button></dd></div>
             {/if}
           </dl>
 
@@ -82,21 +96,23 @@
                 <Icon name={s.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} size={16} />
                 <dt>{shortPath(s)}{#if also}<small>{also}</small>{/if}</dt>
               </div>
+            {:else}
+              <div><dt>No folders chosen yet</dt></div>
             {/each}
           </dl>
           <div class="actions">
-            <button class="btn" onclick={() => onsetup?.('edit-folders')}>Change Folders…</button>
+            <button class="btn" onclick={() => onsetup?.('edit-folders')}>{label(b.sources.length ? 'Change Folders…' : 'Choose Folders…')}</button>
           </div>
           <h3>Exclusions</h3>
           <p class="foot top">These apply to “{b.name}” only.</p>
-          <div class="exclusions">{#key b.name}<ExclusionsPane />{/key}</div>
+          <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
       </div>
     {/if}
   </section>
 
   {#if backupsView.removing && b}
-    <div class="scrim">
-      <div class="alert" role="alertdialog" aria-label="Remove backup">
+    <div class="scrim" use:modal>
+      <div class="alert" role="alertdialog" aria-modal="true" aria-label="Remove backup">
         <strong>Remove “{b.name}”?</strong>
         <p>
           Glaze stops {bb ? 'uploading' : 'backing up'} these folders to {destinationName(b)}. Files already uploaded stay there.
@@ -104,7 +120,7 @@
           {:else if !bb}This backup has no recovery key, so you may not be able to get them back afterwards.{/if}
         </p>
         <button class="danger" onclick={() => { store.removeBackup(b.name); delete backupsView.paused[b.name]; delete backupsView.schedule[b.name]; backupsView.selected = null; backupsView.removing = false; }}>Remove</button>
-        <button class="primary" onclick={() => (backupsView.removing = false)}>Cancel</button>
+        <button class="primary cancel" data-focus onclick={() => (backupsView.removing = false)}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -136,7 +152,9 @@
   .foot { margin: 6px 0 0; font-size: 11px; color: var(--text-2); }
   .foot.top { margin: 0 0 10px; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-  .btn { font-size: 13px; padding: 5px 14px; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
+  .pending { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; font-size: 13px; }
+  .pending :global(.g-icon) { color: var(--warn); flex: none; }
+  .btn { color: var(--text); font-size: 13px; padding: 5px 14px; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
   .btn.primary { background: var(--accent); color: var(--accent-text); box-shadow: none; }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-2); }
   /* Windows: each row is its own card, and buttons have square-ish corners. */
@@ -145,6 +163,11 @@
   :global(.p-windows) dl > div { min-height: 52px; padding: 0 16px; border: 0; border-radius: var(--r-md); background: var(--bg-group); box-shadow: 0 0 0 1px var(--border); }
   :global(.p-windows) .btn, :global(.p-windows) .alert button { border-radius: 4px; }
   :global(.p-windows) .alert { width: 380px; border-radius: 8px; }
+  /* ContentDialog: action first, Cancel last. AdwAlertDialog: Cancel first. Both side by side. */
+  :global(.p-windows) .alert, :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }
+  :global(.p-windows) .alert > :not(button), :global(.p-linux) .alert > :not(button) { grid-column: 1 / -1; }
+  :global(.p-linux) .alert > :not(button) { order: -2; }
+  :global(.p-linux) .alert .cancel { order: -1; background: var(--bg-selected); color: var(--text); }
   /* Linux: libadwaita boxed lists. */
   :global(.p-linux) .tab { padding: 0 12px 24px; }
   :global(.p-linux) dl { box-shadow: 0 0 0 1px var(--border), 0 1px 3px rgba(0,0,6,.06); }

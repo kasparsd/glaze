@@ -121,6 +121,18 @@ export function menuLabels(p: Platform): MenuLabels {
   }
 }
 
+/** Wording is the macOS app's; the other platforms swap the OS words. */
+export function osText(p: Platform, text: string): string {
+  if (p === 'macos') return text;
+  return text.replaceAll('new Mac', 'new computer').replaceAll('this Mac', 'this computer')
+    .replaceAll('your menu bar', `your ${terms[p].tray}`).replaceAll('the Glaze menu', `the Glaze ${p === 'windows' ? 'tray menu' : 'menu'}`);
+}
+
+/** A title-case button label, in sentence case on Windows. */
+export function buttonLabel(p: Platform, text: string): string {
+  return p === 'windows' ? (text[0] + text.slice(1).toLowerCase()).replaceAll('glaze', 'Glaze') : text;
+}
+
 /** Folder paths are authored as on macOS; show each OS its own form. */
 export function folderLabel(p: Platform, path: string): string {
   const vol = path.match(/^\/Volumes\/([^/]+)(\/.*)?$/);
