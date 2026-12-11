@@ -510,10 +510,6 @@ fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
 
     let output = out(bz(state.path()).args(["backup", "--dry-run"]).arg(&path));
     assert!(
-        output.contains("Backblaze upload is experimental"),
-        "{output}"
-    );
-    assert!(
         output.contains("at most") && output.contains("bytes on the wire"),
         "{output}"
     );

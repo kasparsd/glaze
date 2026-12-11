@@ -193,7 +193,7 @@ async function checkNativeUpload(): Promise<void> {
   const input = crypto.randomBytes(3 * 1024 * 1024);
   fs.writeFileSync(source, input);
   const upload = bz(['push', source], {}, nativeData);
-  check(upload.ok && upload.out.includes('experimental') && upload.out.includes('0 refused'), 'Rust CLI uploads native envelopes to the local pod', upload.out);
+  check(upload.ok && upload.out.includes('0 refused'), 'Rust CLI uploads native envelopes to the local pod', upload.out);
   if (!upload.ok) return;
 
   const fileIds = chunkIds(hguid);

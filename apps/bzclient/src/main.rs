@@ -1,6 +1,6 @@
 //! bzclient — cross-platform (Windows / macOS / Linux) Backblaze personal-backup client.
 //!
-//! Protocol: bzkit (self-hosted backups and experimental Backblaze upload).
+//! Protocol: bzkit (self-hosted backups and Backblaze upload).
 //! Engine: bzengine (kernel change feeds, SQLite dirty gate, parallel sealing).
 //!
 //! Upload passes pipeline CPU and network: a worker thread seals the next batch (parallel AES)
@@ -34,8 +34,6 @@ use std::time::{Duration, Instant};
 mod restore_account;
 
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const BACKBLAZE_UPLOAD_SCOPE: &str =
-    "Backblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.";
 
 #[derive(Parser)]
 #[command(
@@ -112,7 +110,7 @@ enum Cmd {
     },
     /// Scan, then upload everything new or changed. Records the paths and excludes in the
     /// profile, so a later bare `backup` (or `backup --all`) replays them.
-    /// Uploads to Backblaze are experimental.
+    /// Uploads to Backblaze use the official client's format.
     Backup {
         #[command(flatten)]
         sources: Sources,
@@ -141,7 +139,7 @@ enum Cmd {
         #[command(flatten)]
         upload: UploadArgs,
     },
-    /// Restore a file from a self-hosted glaze server and verify it before writing to --to.
+    /// Restore a file from a self-hosted glaze server and verify it before writing to --to (Backblaze: `restore-account`).
     Restore {
         /// The file as it was backed up.
         path: PathBuf,
@@ -1362,9 +1360,9 @@ fn signin(
         ctx.profile.root.display()
     );
     match reg.recovery {
-        RecoveryOutcome::Unsupported => println!(
-            "{BACKBLAZE_UPLOAD_SCOPE} `bzclient restore` requires a self-hosted glaze server."
-        ),
+        RecoveryOutcome::Unsupported => {
+            println!("restore files from Backblaze with `bzclient restore-account`")
+        }
         RecoveryOutcome::Ready(rk) => print_recovery_key(&rk),
         RecoveryOutcome::Failed(e) => println!(
             "warning: recovery not set up ({e}); run `bzclient recovery setup` once the server\n  \
@@ -1818,7 +1816,6 @@ fn pass(
         let backblaze = ctx.profile.targets_backblaze();
         // Chunks are compressed on both destinations, so the size is an upper bound.
         let p = if backblaze {
-            say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
             upload::preview_backblaze(ix, &opts)?
         } else {
             upload::preview(ix, &opts)?
@@ -1850,9 +1847,6 @@ fn pass(
     ctx.profile.require_this_machine()?;
     let id = ctx.profile.identity()?;
     let backblaze = id.endpoints.cluster_hosts;
-    if backblaze {
-        say!(ctx, "{BACKBLAZE_UPLOAD_SCOPE}");
-    }
     let public_key = ctx.profile.public_key()?;
     let catalog_key = ctx.profile.catalog_key();
     let bz_done_dir = bzengine::bzdone::log_dir(&ctx.profile.root);
