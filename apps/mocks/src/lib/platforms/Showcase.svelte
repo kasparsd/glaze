@@ -18,7 +18,9 @@
   import SettingsContent from '../screens/settings/SettingsContent.svelte';
   import RestoreBrowser from '../screens/RestoreBrowser.svelte';
   import MacDesktop from '../shells/macos/MacDesktop.svelte';
-  import MacSettingsWindow from '../shells/macos/MacSettingsWindow.svelte';
+  import MacSettings from '../screens/settings/MacSettings.svelte';
+  import { backupsView } from '../model/backups.svelte';
+  import { store } from '../model/store.svelte';
   import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
   import WinSettingsWindow from '../shells/windows/WinSettingsWindow.svelte';
@@ -30,21 +32,29 @@
   // svelte-ignore state_referenced_locally
   providePlatform(platform);
 
-  let pane = $state<PaneId>('general');
+  // svelte-ignore state_referenced_locally
+  let pane = $state<PaneId>(platform === 'macos' && store.scenario === 'multiple' ? 'backups' : 'general');
   let trayOpen = $state(true);
   const s = $derived(status(platform));
   const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
-  const windows = { macos: MacSettingsWindow, windows: WinSettingsWindow, linux: AdwSettingsWindow };
+  const windows = { windows: WinSettingsWindow, linux: AdwSettingsWindow };
   const Desktop = $derived(desktops[platform]);
-  const Win = $derived(windows[platform]);
+  const Win = $derived(platform === 'macos' ? null : windows[platform]);
   const onpane = (p: PaneId) => (pane = p);
 </script>
 
 <div class="p-root p-{platform} mock" class:dark>
   <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-    {#snippet popover()}<StatusMenu onsetup={() => onpane('account')} onrestore={() => {}} />{/snippet}
+    {#snippet popover()}<StatusMenu onsetup={() => onpane('account')} onrestore={() => {}} onadd={() => onpane('backups')}
+      onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} />{/snippet}
     <div class="layout {platform}">
-      <div class="settings"><Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win></div>
+      <div class="settings">
+        {#if Win}
+          <Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win>
+        {:else}
+          <MacSettings {pane} {onpane} />
+        {/if}
+      </div>
       {#if platform === 'macos'}
         <div class="app">
           <MacRestoreWindow onclose={() => {}}>{#snippet children({ sidebar })}<RestoreBrowser {sidebar} />{/snippet}</MacRestoreWindow>

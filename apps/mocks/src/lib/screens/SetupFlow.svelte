@@ -13,7 +13,7 @@
   import { folderLabel, terms, usePlatform } from '../model/platform';
   import {
     backblazeChoiceTitle, challengePrompt, glazeChoiceTitle, menuBarHint, newRecoveryKeyDetail, newRecoveryKeyExplanation,
-    newRecoveryKeyTitle, recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
+    alsoIn, destinationName, newRecoveryKeyTitle, recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
     setupDoneDetailGlaze, setupDoneTitle, setupDoneTitleBackblaze,
   } from '../model/contract';
 
@@ -29,13 +29,16 @@
 
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
-      case 'destination': return { icon: 'hard-drive', title: 'Set up Glaze', sub: 'Where should Glaze keep your backups?' };
+      case 'destination': return setup.purpose === 'add'
+        ? { icon: 'plus', title: 'Add a backup', sub: 'Name it and choose where Glaze should keep it. Your other backups carry on as they are.' }
+        : { icon: 'hard-drive', title: 'Set up Glaze', sub: 'Where should Glaze keep your backups?' };
       case 'email': return { icon: 'user', title: 'Sign in', sub: 'Enter the email address of your account.' };
       case 'password': return { icon: 'lock', title: 'Your password', sub: 'Enter the password for your account.' };
       case 'code': return { icon: 'shield-check', title: 'Verification code', sub: challengePrompt(setup.codeType) };
       case 'folders':
-        if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: 'Glaze backs up these folders. Changes apply to your next backup.' };
+        if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: setup.isBackblaze ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.' };
         if (setup.purpose === 'finish') return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
+        if (setup.purpose === 'add') return { icon: 'folder', title: `What should go in “${setup.name.trim()}”?`, sub: 'A folder can be in more than one backup, so you have a second copy somewhere else.' };
         return { icon: 'folder', title: 'What should Glaze back up?', sub: 'Choose the folders to protect. Your whole home folder is a good start.' };
       case 'recovery-key': return rotating
         ? { icon: 'key', title: 'Your new recovery key', sub: os(newRecoveryKeyExplanation) }
@@ -44,7 +47,7 @@
       case 'finishing': return { icon: 'refresh', title: 'Almost there', sub: 'Getting everything ready.' };
       case 'done':
         if (viewer) return { icon: 'check-circle', title: "You're signed in.", sub: 'Your computers appear in the Computers tab.' };
-        if (setup.purpose === 'edit-folders') return { icon: 'check-circle', title: 'Folders updated', sub: 'Glaze will back up the new folders in the background.' };
+        if (setup.purpose === 'edit-folders') return { icon: 'check-circle', title: 'Folders updated', sub: setup.isBackblaze ? 'Glaze will upload the new folders in the background.' : 'Glaze will back up the new folders in the background.' };
         if (setup.purpose === 'new-key') return { icon: 'check-circle', title: 'Recovery key saved', sub: 'Your previous recovery key no longer works. Keep this one somewhere safe.' };
         return setup.isBackblaze
           ? { icon: 'info', title: setupDoneTitleBackblaze, sub: os(setupDoneDetailBackblaze) }
@@ -81,6 +84,10 @@
 
   <div class="content">
     {#if step === 'destination'}
+      {#if setup.purpose === 'add'}
+        <input class="field" placeholder="Name, e.g. Photos offsite" aria-label="Backup name" bind:value={setup.name} />
+        {#if setup.nameTaken}<p class="warnnote"><Icon name="alert-triangle" size={14} />You already have a backup with this name.</p>{/if}
+      {/if}
       <div class="choices">
         <button class="choice" aria-pressed={setup.choice === 'glaze'} onclick={() => (setup.choice = 'glaze')}>
           <i class="radio" class:on={setup.choice === 'glaze'}></i>{glazeChoiceTitle}
@@ -93,6 +100,9 @@
           <i class="radio" class:on={setup.choice === 'backblaze'}></i>{backblazeChoiceTitle}
         </button>
       </div>
+      {#if setup.purpose === 'add' && setup.choice === 'backblaze'}
+        <p class="busy">Backblaze lists each backup as a separate computer, which may need its own license.</p>
+      {/if}
     {:else if step === 'email'}
       <input class="field" placeholder="Email" aria-label="Email" bind:value={setup.email} onkeydown={enter(() => setup.submitEmail())} />
       {#if setup.busy}<p class="busy"><Icon name="refresh" size={14} />Signing in…</p>{/if}
@@ -105,13 +115,26 @@
         {#each setup.folders as path (path)}
           <li>
             <Icon name="folder" size={16} />
-            <span>{folderLabel(p, path)}</span>
+            <span>{folderLabel(p, path)}
+              {#if setup.purpose === 'add'}
+                {@const also = alsoIn(path.replace(/^~/, '/Users/me'), store.report.backups)}
+                {#if also}<small>{also}</small>{/if}
+              {/if}
+            </span>
             <button class="rm" aria-label="Remove {folderLabel(p, path)}" onclick={() => setup.removeFolder(path)}><Icon name="minus" size={14} /></button>
           </li>
         {/each}
         {#if !setup.folders.length}<li class="none">No folders chosen</li>{/if}
       </ul>
-      <button class="btn" onclick={() => setup.addFolder()}>Add Folder…</button>
+      <div class="row2">
+        <button class="btn" onclick={() => setup.addFolder()}>Add Folder…</button>
+        {#if setup.purpose === 'add'}
+          <select class="btn" aria-label="Same folders as" value="" onchange={(e) => { setup.addFoldersFrom(e.currentTarget.value); e.currentTarget.value = ''; }}>
+            <option value="" disabled>Same Folders As…</option>
+            {#each store.report.backups as b (b.name)}<option value={b.name}>{b.name}</option>{/each}
+          </select>
+        {/if}
+      </div>
     {:else if step === 'recovery-key'}
       <div class="key" aria-label="Recovery key: {setup.recoveryKey.replaceAll('-', ' ')}">
         {#each recoveryKeyRows(setup.recoveryKey) as row, i (i)}
@@ -133,7 +156,7 @@
       <ul class="summary">
         {#if setup.purpose !== 'new-key'}
           <li><Icon name="folder" size={16} /><div><strong>{setup.isBackblaze ? 'Uploading' : 'Backing up'}</strong><span>{setup.folders.map((f) => folderLabel(p, f)).join(' · ')}</span></div></li>
-          <li><Icon name="hard-drive" size={16} /><div><strong>{setup.isBackblaze ? 'Destination' : 'Server'}</strong><span>{setup.isBackblaze ? 'Backblaze' : 'backup.example.com'}</span></div></li>
+          <li><Icon name="hard-drive" size={16} /><div><strong>{setup.isBackblaze ? 'Destination' : 'Server'}</strong><span>{setup.isBackblaze ? 'Backblaze' : setup.purpose === 'add' ? destinationName(store.report.backups[store.report.backups.length - 1]) : 'backup.example.com'}</span></div></li>
         {/if}
         {#if !setup.isBackblaze && setup.purpose !== 'edit-folders'}
           <li><Icon name="check-circle" size={16} class="ok" /><div><strong>Recovery key saved ✓</strong></div></li>
@@ -151,7 +174,7 @@
 
   <footer>
     {#if step === 'destination'}
-      <span></span>
+      {#if setup.purpose === 'add'}<button class="btn" onclick={done}>Cancel</button>{:else}<span></span>{/if}
       <button class="btn primary" disabled={!setup.canContinueDestination} onclick={() => setup.continueFromDestination()}>Continue</button>
     {:else if step === 'email'}
       <button class="btn" disabled={setup.busy} onclick={() => setup.back()}>Back</button>
@@ -206,6 +229,7 @@
   .folders li + li { border-top: 1px solid var(--separator); }
   .folders li :global(.g-icon) { color: var(--accent); }
   .folders li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folders small { display: block; font-size: 11px; color: var(--text-2); }
   .folders .none { color: var(--text-2); padding: 10px; }
   .rm { border: 1px solid var(--text-3); width: 16px; height: 16px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--text-2); cursor: default; }
 
@@ -232,7 +256,7 @@
   }
   .btn.primary { background: var(--accent); color: var(--accent-text); font-weight: 500; }
   .btn:disabled { opacity: .4; pointer-events: none; }
-  .content > .btn { align-self: flex-start; }
+  .content > .row2 { align-self: flex-start; }
   .content > .center { align-self: center; }
 
   /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a Picker(.radioGroup)

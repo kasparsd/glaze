@@ -126,10 +126,17 @@ await windowShot(`macos/setup${q('not-set-up', true, 'destination')}`, 'macos/se
 await windowShot(`macos/restore${q('backed-up', false)}`, 'macos/restore/browser.png');
 await windowShot(`macos/restore${q('backed-up', true)}`, 'macos/restore/browser-dark.png');
 await windowShot(`macos/restore${q('drive-absent', false)}`, 'macos/restore/folder-list.png');
-for (const [id, label] of panes) await windowShot(`macos/settings${q('backed-up', false)}`, `macos/settings/${id}.png`, clickPane(label));
-await windowShot(`macos/settings${q('backed-up', true)}`, 'macos/settings/general-dark.png');
-await windowShot(`macos/settings${q('backed-up', false)}`, 'macos/settings/exclusions-folders.png', exclusionFolders);
-await windowShot(`macos/settings${q('backed-up', true)}`, 'macos/settings/exclusions-dark.png', clickPane('Exclusions'));
+// macOS Settings has app tabs and a per-backup Backups tab; shown with several backups.
+const macSettings = `macos/settings${q('multiple', false)}`;
+const click = (...names) => async () => { for (const name of names) await page.getByRole('dialog', { name: 'Settings' }).getByRole(name.role, { name: name.label, exact: true }).click(); };
+const tab = (label) => ({ role: 'button', label });
+const section = (label) => ({ role: 'radio', label });
+await windowShot(macSettings, 'macos/settings/general.png', click(tab('General')));
+await windowShot(macSettings, 'macos/settings/backups.png', click(tab('Backups'), section('Destination')));
+await windowShot(macSettings, 'macos/settings/backups-folders.png', click(tab('Backups'), section('Folders')));
+await windowShot(macSettings, 'macos/settings/backups-exclusions.png', click(tab('Backups'), section('Exclusions')));
+await windowShot(macSettings, 'macos/settings/performance.png', click(tab('Performance')));
+await windowShot(`macos/settings${q('multiple', true)}`, 'macos/settings/backups-dark.png', click(tab('Backups'), section('Destination')));
 // Windows and Linux
 for (const p of ['windows', 'linux']) {
   for (const s of ['backed-up', 'backing-up', 'needs-attention', 'not-set-up', 'backblaze']) await trayShot(p, s, false, `${p}/tray/${s}.png`);

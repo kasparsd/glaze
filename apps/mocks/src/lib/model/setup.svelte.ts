@@ -1,4 +1,5 @@
 import { store } from './store.svelte';
+import { backupsView } from './backups.svelte';
 import {
   badPasswordMessage, badServerMessage, catalogRepublishPending, exampleRecoveryKey, looksLikeEmail, validateServerURL,
 } from './contract';
@@ -15,7 +16,7 @@ import {
  */
 export type SetupStepId = 'destination' | 'email' | 'password' | 'code' | 'recovery-key' | 'folders' | 'finishing' | 'done' | 'new-key-intro';
 /** Why the window is open: the full setup, resuming a half-finished one, changing folders, or a new recovery key. */
-export type Purpose = 'setup' | 'finish' | 'edit-folders' | 'new-key';
+export type Purpose = 'setup' | 'add' | 'finish' | 'edit-folders' | 'new-key';
 export type Choice = 'glaze' | 'backblaze';
 
 /** The steps in order, with their gallery labels. */
@@ -52,6 +53,8 @@ class SetupStore {
   /** The close-without-saving prompt is up (the app shows an alert). */
   closePrompt = $state(false);
   choice = $state<Choice>('glaze');
+  /** Design (`add`): what to call the new backup. */
+  name = $state('');
   serverURL = $state('');
   email = $state('');
   /** The text field of the current challenge (password or code). */
@@ -77,7 +80,11 @@ class SetupStore {
   /** What the second challenge is: Backblaze texts a code, a Glaze server asks for an authenticator code. */
   get codeType() { return this.isBackblaze ? 'sms' : 'totp'; }
   get serverValid() { return this.isBackblaze || validateServerURL(this.serverURL) !== null; }
-  get canContinueDestination() { return this.serverValid; }
+  get nameTaken() {
+    const n = this.name.trim().toLowerCase();
+    return this.purpose === 'add' && store.report.backups.some((b) => b.name.toLowerCase() === n);
+  }
+  get canContinueDestination() { return this.serverValid && (this.purpose !== 'add' || (this.name.trim() !== '' && !this.nameTaken)); }
   get canSubmitEmail() { return looksLikeEmail(this.email) && !this.busy; }
   get canSubmitAnswer() { return this.answer.length > 0 && !this.busy; }
   get canContinueRecovery() { return this.recoveryConfirmed; }
@@ -148,6 +155,7 @@ class SetupStore {
   continueFromRecoveryKey() {
     if (!this.canContinueRecovery) return;
     store.confirmKey();
+    this.pendingAdd = null;
     this.step = this.purpose === 'new-key' ? 'done' : 'folders';
   }
 
@@ -170,25 +178,59 @@ class SetupStore {
     return true;
   }
   showKeyAgain() { this.closePrompt = false; if (store.pendingKey) this.step = 'recovery-key'; }
-  closeAnyway() { this.closePrompt = false; this.step = 'destination'; this.purpose = 'setup'; }
+  closeAnyway() {
+    // A new backup closed at its recovery key is resumed as that backup, never as another one.
+    if (this.purpose === 'add' && store.pendingKey) {
+      this.pendingAdd = { name: this.name, choice: this.choice, serverURL: this.serverURL, email: this.email, folders: this.folders };
+    }
+    this.closePrompt = false; this.step = 'destination'; this.purpose = 'setup';
+  }
+  private pendingAdd: { name: string; choice: 'glaze' | 'backblaze'; serverURL: string; email: string; folders: string[] } | null = null;
+
+  /** The backup being changed: the one picked in Settings › Backups, else the first. */
+  private get target() {
+    return store.report.backups.find((b) => b.name === backupsView.selected) ?? store.report.backups[0];
+  }
 
   /** The menu asked for something: resume an unconfirmed key first, then the request. */
   openFor(mode: Purpose | null) {
     this.clear(); this.busy = false; this.error = null; this.closePrompt = false; this.recoveryConfirmed = false;
-    this.choice = store.report.backups[0]?.destination === 'backblaze' ? 'backblaze' : 'glaze';
+    const target = this.target;
+    this.choice = target?.destination === 'backblaze' ? 'backblaze' : 'glaze';
+    const known = target?.sources ?? [];
+    this.folders = known.length ? known : ['~'];
     if (store.pendingKey) {
       this.recoveryKey = store.pendingKey;
-      this.purpose = mode === 'new-key' ? 'new-key' : 'finish';
+      if (this.pendingAdd) {
+        Object.assign(this, this.pendingAdd);
+        this.purpose = 'add';
+      } else this.purpose = mode === 'new-key' ? 'new-key' : 'finish';
       this.step = 'recovery-key';
       return;
     }
-    const known = store.report.backups[0]?.sources ?? [];
-    this.folders = known.length ? known : ['~'];
+    this.pendingAdd = null;
     this.purpose = mode ?? 'setup';
     if (mode === 'finish') this.step = 'folders';
     else if (mode === 'edit-folders') this.step = 'folders';
     else if (mode === 'new-key') this.step = 'new-key-intro';
     else this.step = 'destination';
+  }
+
+  /** Design: “Add Backup…”, or “Copy to Another Destination…” with that backup’s folders filled in. */
+  startAdd(copyFrom?: string) {
+    // One recovery key can be waiting at a time, so finish that one first.
+    if (store.pendingKey) { this.openFor(null); return; }
+    this.reset();
+    this.purpose = 'add';
+    const source = store.report.backups.find((b) => b.name === copyFrom);
+    this.name = source ? `${source.name} copy` : '';
+    this.folders = source ? source.sources.map((s) => s.replace(/^\/Users\/me/, '~')) : [];
+    this.email = source?.account ?? '';
+  }
+
+  addFoldersFrom(name: string) {
+    const more = store.report.backups.find((b) => b.name === name)?.sources.map((s) => s.replace(/^\/Users\/me/, '~')) ?? [];
+    this.folders = [...new Set([...this.folders, ...more])];
   }
 
   /** `sources set <folders>` records the folders (keeping the excludes); then `service install` starts the daemon. */
@@ -197,7 +239,16 @@ class SetupStore {
     this.error = null;
     this.finishStatus = 'Looking through your folders…';
     this.later(1100, () => { this.finishStatus = 'Starting background backups…'; });
-    this.later(2200, () => { this.finishStatus = ''; store.foldersSaved(this.folders); this.step = 'done'; });
+    this.later(2200, () => {
+      this.finishStatus = '';
+      if (this.purpose === 'add') {
+        store.addBackup({
+          name: this.name.trim(), destination: this.choice, server: this.serverURL.trim(), account: this.email.trim(),
+          sources: this.folders.map((f) => f.replace(/^~/, '/Users/me')),
+        });
+      } else store.foldersSaved(this.folders.map((f) => f.replace(/^~/, '/Users/me')), this.target?.name);
+      this.step = 'done';
+    });
   }
 
   reset() {
@@ -205,6 +256,7 @@ class SetupStore {
     this.step = 'destination';
     this.purpose = 'setup'; this.closePrompt = false;
     this.choice = 'glaze';
+    this.name = '';
     this.serverURL = ''; this.email = ''; this.answer = '';
     this.folders = ['~'];
     this.recoveryConfirmed = false; this.recoveryWarning = null;

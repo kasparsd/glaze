@@ -2,8 +2,8 @@ import { store } from './store.svelte';
 
 /**
  * The "Restore Files" window (apps/glaze-macos/Sources/GlazeCore/RestoreBrowser.swift,
- * GlazeUI/RestoreView.swift). Everything it shows is `bzclient --backup N ls --under <dir> --json`;
- * Restore runs `bzclient --backup N restore <path> --to <dest> [--version <uploaded_at>]`.
+ * GlazeUI/RestoreView.swift). Everything it shows is `bzclient --profile N ls --under <dir> --json`;
+ * Restore runs `bzclient --profile N restore <path> --to <dest> [--version <uploaded_at>]`.
  * The file list below stands in for what `ls --json` returns.
  */
 export interface RestoreVersion { uploadedAt: number; size: number }

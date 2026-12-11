@@ -27,9 +27,10 @@ export const scenarios = {
   mixed: { label: 'Server + Backblaze', future: false, blurb: 'A Glaze server backup and a Backblaze upload side by side: “Backed up to your server · Uploaded to Backblaze”, with a blue (never green) badge.' },
   'first-backup': { label: 'First backup', future: false, blurb: 'Nothing has completed yet: “First backup in progress” with the files left. The engine reports it as pending progress; a legacy “no completed backup recorded” is progress too.' },
   'finish-setup': { label: 'Finish setup', future: false, blurb: 'Registered, but setup stopped before any folder was chosen. The primary action is “Finish setting up Glaze”, which opens setup at the folders step.' },
-  moved: { label: 'Moved to another Mac', future: false, blurb: 'The backup belongs to another Mac. “Take Over Backup…” runs `bzclient --backup N takeover`.' },
+  moved: { label: 'Moved to another Mac', future: false, blurb: 'The backup belongs to another Mac. “Take Over Backup…” runs `bzclient --profile N takeover`.' },
   'drive-absent': { label: 'Drive not connected', future: false, blurb: 'A recorded folder lives on an unplugged drive. A calm line, “Photos SSD not connected — will back up when plugged in”: still green, no warning. After the grace period the engine reports `drives`, a problem.' },
   seeding: { label: 'First backup (ETA)', future: true, blurb: 'Future: the implemented first-backup state plus bytes, an ETA and a progress bar. The app shows only the files left.' },
+  multiple: { label: 'Several backups', future: true, blurb: 'Future: three backups to three places. Everything to a NAS at home, photos duplicated off-site, work documents to a Backblaze account. Manage them in Settings › Backups.' },
   offline: { label: 'Offline', future: true, blurb: 'Future: no network. The app has no offline state yet; a failed status read shows “Needs attention”.' },
 } as const;
 
@@ -133,12 +134,29 @@ class MockStore {
     }
     this.rules = fx.rules();
     this.keptDefaults = [];
+    this.exclusionSets.clear();
+    this.exclusionOwner = null;
     this.settings = fx.settings();
     this.settings.destination = id === 'backblaze' ? 'backblaze' : 'glaze';
     if (id === 'finish-setup') this.sources.forEach((s) => (s.included = false));
     this.account = fx.account();
     this.activity = fx.activity();
     this.others = fx.otherComputers();
+  }
+
+  private exclusionSets = new Map<string, { rules: ExcludeRule[]; kept: string[] }>();
+  private exclusionOwner: string | null = null;
+
+  /** Each backup has its own exclusions: swap that backup's list into `rules` / `keptDefaults`. */
+  showExclusionsOf(name: string) {
+    if (name === this.exclusionOwner) return;
+    if (this.exclusionOwner !== null) {
+      this.exclusionSets.set(this.exclusionOwner, { rules: this.rules, kept: this.keptDefaults });
+      const next = this.exclusionSets.get(name);
+      this.rules = next?.rules ?? fx.rules();
+      this.keptDefaults = next?.kept ?? [];
+    }
+    this.exclusionOwner = name;
   }
 
   /** Visible issues for a platform (some issues only exist on one OS). */
@@ -155,7 +173,7 @@ class MockStore {
    * concept: elsewhere the same unreadable files read as “Needs attention”.
    */
   overall(p: Platform): Overall | { kind: 'seeding' | 'offline' } {
-    if (this.future) return { kind: this.scenario as 'seeding' | 'offline' };
+    if (this.scenario === 'seeding' || this.scenario === 'offline') return { kind: this.scenario };
     const o = deriveOverall(this.report);
     if (o.kind === 'needs-full-disk-access' && p !== 'macos') {
       return { kind: 'needs-attention', reason: this.report.backups[0]?.health.find((h) => h.condition === 'unreadable')?.detail?.replace('Operation not permitted', 'Permission denied') ?? 'Some files can’t be read' };
@@ -242,19 +260,35 @@ class MockStore {
     this.message = { text: 'Backups started', isError: false };
   }
 
-  /** `bzclient --backup N takeover` */
+  /** `bzclient --profile N takeover` */
   takeOver() {
     const b = this.report.backups[0];
     b.health = b.health.filter((h) => h.condition !== 'moved');
     this.message = { text: `This Mac now owns ${b.name}`, isError: false };
   }
 
+  /** Design: `bzclient --profile N remove`. Uploaded files stay on the server. */
+  removeBackup(name: string) {
+    this.report.backups = this.report.backups.filter((b) => b.name !== name);
+    this.message = null;
+  }
+
+  /** Design: a backup added to the ones already there. */
+  addBackup(b: { name: string; destination: 'glaze' | 'backblaze'; server: string; account: string; sources: string[] }) {
+    const glaze = b.destination === 'glaze';
+    this.report.backups.push({
+      name: b.name, registered: true, server: glaze ? b.server : null, account: b.account, destination: b.destination,
+      recovery: glaze ? 'ready' : 'unsupported', sources: b.sources, files: 0, uploaded: 0, pending: 0, rejected: 0,
+      last_backup_at: null, health: [],
+    });
+  }
+
   /** The user confirmed they saved the key. */
   confirmKey() { this.pendingKey = null; }
 
   /** Setup finished (or folders changed): the backup now has folders. */
-  foldersSaved(folders: string[]) {
-    const b = this.report.backups[0];
+  foldersSaved(folders: string[], name?: string) {
+    const b = this.report.backups.find((x) => x.name === name) ?? this.report.backups[0];
     b.sources = folders;
     if (this.report.daemon.state === 'stopped') { const d = this.report.daemon; d.running = true; d.pid = 4242; d.state = 'idle'; }
   }

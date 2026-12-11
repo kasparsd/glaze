@@ -71,6 +71,8 @@
   $effect(() => {
     const pane: PaneId = store.scenario === 'not-set-up' ? 'account' : 'general';
     for (const p of platforms) panes[p] = pane;
+    // With several backups, macOS Settings opens on the tab that is about them.
+    if (store.scenario === 'multiple') panes.macos = 'backups';
   });
   let surfaceOverride = $state<Partial<Record<Platform, Surface>>>({});
 

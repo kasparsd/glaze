@@ -21,10 +21,12 @@
   import { status } from '../model/status';
   import { menuLabels, thisComputer, usePlatform } from '../model/platform';
   import {
-    absentDriveTexts, backblazeNote, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
+    absentDriveTexts, backblazeNote, destinationName, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
   } from '../model/contract';
 
-  let { onsetup, onprivacy, onrestore }: { onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void } = $props();
+  let { onsetup, onprivacy, onrestore, onbackups, onadd }: {
+    onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void; onbackups?: (name?: string) => void; onadd?: () => void;
+  } = $props();
 
   const p = usePlatform();
   const L = menuLabels(p);
@@ -36,6 +38,8 @@
   const canEdit = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze') && kind !== 'needs-setup-finish' && kind !== 'not-set-up');
   const nowMs = $derived(store.now.getTime());
   const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
+  /** Design: with several backups, each row says where it goes and opens in Settings › Backups. */
+  const several = $derived(p === 'macos' && backups.length > 1);
   const quitKey = p === 'macos' ? '⌘Q' : p === 'linux' ? 'Ctrl+Q' : '';
 
   function privacy() {
@@ -60,8 +64,10 @@
       {#each backups as b (b.name)}
         <div class="backup">
           <div class="name">
-            <strong>{name(b.name)}</strong>
-            {#if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
+            <strong>{several ? b.name : name(b.name)}</strong>
+            {#if several}<span class="dest">{destinationName(b)}</span>
+              <button class="info" aria-label="Show {b.name}" onclick={() => onbackups?.(b.name)}><Icon name="chevron-right" size={12} /></button>
+            {:else if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
           </div>
           <span class="line">{backupDetailLine(b, nowMs)}</span>
           {#each backupProblems(b, working) as t (t)}
@@ -70,7 +76,7 @@
           {#each absentDriveTexts(b) as t (t)}
             <span class="note quiet"><Icon name="hard-drive" size={11} />{t}</span>
           {/each}
-          {#if b.destination === 'backblaze'}
+          {#if b.destination === 'backblaze' && !several}
             <span class="note quiet"><Icon name="info" size={11} />{backblazeNote}</span>
           {/if}
         </div>
@@ -121,7 +127,12 @@
     {/if}
     <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
     <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
-    {#if store.pendingKey || canEdit}
+    {#if several}
+      <hr />
+      {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
+      <button class="row" onclick={() => onadd?.()}><Icon name="plus" size={15} />Add Backup…</button>
+      <button class="row" onclick={() => onbackups?.()}><Icon name="sliders" size={15} />Manage Backups…</button>
+    {:else if store.pendingKey || canEdit}
       <hr />
       {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
       {#if canEdit}
@@ -147,6 +158,8 @@
   .backup { display: flex; flex-direction: column; gap: 3px; }
   .name { display: flex; align-items: center; gap: 6px; }
   .name strong { font-size: 13px; font-weight: 500; }
+  .dest { font-size: 11.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .info { margin-left: auto; padding: 0; color: var(--text-2); display: flex; }
   .cap { font-size: 10px; font-weight: 500; color: var(--text-2); padding: 1px 5px; border-radius: 99px; background: var(--bg-selected); }
   .line, .note { font-size: 11.5px; color: var(--text-2); }
   .note { display: flex; align-items: baseline; gap: 5px; color: var(--text); }

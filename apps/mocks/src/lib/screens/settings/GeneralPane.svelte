@@ -19,6 +19,8 @@
   </Row>
 </Group>
 
+<!-- On macOS each backup has its own schedule, in the Backups tab. -->
+{#if p !== 'macos'}
 <Group title="Schedule" footer={s.schedule === 'continuous' ? 'Glaze watches for changes and uploads them within a few minutes. It costs almost nothing while idle.' : s.schedule === 'daily' ? 'One run a day. Changes made in between are at risk until then.' : 'Nothing is backed up until you choose Back up now.'}>
   <Row title="Back up" icon="clock">
     {#snippet trailing()}
@@ -28,6 +30,7 @@
     {/snippet}
   </Row>
 </Group>
+{/if}
 
 <Group title="Notifications">
   <Row title="When something needs my attention" subtitle="Permissions, drives about to age out, unreadable files." icon="bell">

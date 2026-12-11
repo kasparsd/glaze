@@ -54,6 +54,8 @@ export interface BackupStatus {
   name: string;
   registered: boolean;
   server: string | null;
+  /** The email signed in with, to tell several accounts apart. */
+  account?: string | null;
   destination: DestinationKind;
   recovery: RecoveryState;
   sources: string[];
@@ -412,7 +414,7 @@ export function looksLikeEmail(text: string): boolean {
 // renders the same sentences as snapshots/<name>.png.
 
 export type ContractFixture = 'backed-up' | 'backing-up' | 'paused' | 'needs-attention' | 'full-disk-access'
-  | 'daemon-stopped' | 'not-set-up' | 'backblaze' | 'finish-setup' | 'mixed' | 'first-backup' | 'moved' | 'drive-absent';
+  | 'daemon-stopped' | 'not-set-up' | 'backblaze' | 'finish-setup' | 'mixed' | 'first-backup' | 'moved' | 'drive-absent' | 'multiple';
 
 const HOME = ['/Users/me'];
 const SERVER = 'https://backup.example.com';
@@ -467,6 +469,20 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
       return wrap({ running: false, pid: null, state: 'stopped' }, []);
     case 'finish-setup':
       return wrap({ running: false, pid: null, state: 'stopped' }, [backup({ sources: [], files: 0, uploaded: 0 })]);
+    case 'multiple':
+      // Everything to the NAS at home, photos duplicated off-site, documents also to Backblaze.
+      return wrap({}, [
+        backup({ name: 'Home NAS', server: 'https://nas.local', account: 'anna@example.com', last_backup_at: ago(300) }),
+        backup({
+          name: 'Photos offsite', server: 'https://backup.dads-house.net', account: 'anna@example.com',
+          sources: ['/Users/me/Pictures', '/Volumes/Photos SSD'], files: 41_208, uploaded: 41_208, last_backup_at: ago(2 * 3600),
+        }),
+        backup({
+          name: 'Work documents', destination: 'backblaze', recovery: 'unsupported', server: null, account: 'anna@work.example',
+          sources: ['/Users/me/Documents'], files: 9_870, uploaded: 9_870, last_backup_at: ago(1500),
+          health: [{ condition: 'unverified', detail: 'Backblaze destination: restore is unverified', kind: 'info' }],
+        }),
+      ]);
     case 'mixed':
       return wrap({}, [
         backup({ last_backup_at: ago(300) }),
@@ -495,3 +511,21 @@ export function fixtureReport(id: ContractFixture, nowMs = Date.now()): StatusRe
       })]);
   }
 }
+
+// ── Several backups (design) ────────────────────────────────────────────────
+
+/** Where a backup goes, in a few words. */
+export const destinationName = (b: BackupStatus) =>
+  b.destination === 'backblaze' ? 'Backblaze' : (b.server ?? '').replace(/^https?:\/\//, '').replace(/\/$/, '') || 'Glaze server';
+
+const covers = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+
+/** “Also in Photos offsite”: which other backups hold a folder, wholly or in part. Null if only this one does. */
+export function alsoIn(path: string, others: BackupStatus[]): string | null {
+  const whole = others.filter((o) => o.sources.some((s) => covers(s, path))).map((o) => o.name);
+  const partly = others.filter((o) => !whole.includes(o.name) && o.sources.some((s) => covers(path, s))).map((o) => o.name);
+  return [whole.length ? `Also in ${whole.join(', ')}` : null, partly.length ? `Partly in ${partly.join(', ')}` : null]
+    .filter(Boolean).join(' · ') || null;
+}
+
+export const shortPath = (path: string) => (path === '/Users/me' ? 'Home folder' : path.replace(/^\/Users\/me/, '~'));

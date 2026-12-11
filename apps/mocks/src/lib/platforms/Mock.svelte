@@ -26,6 +26,7 @@
   import { status } from '../model/status';
   import { store } from '../model/store.svelte';
   import { setup, type Purpose } from '../model/setup.svelte';
+  import { backupsView } from '../model/backups.svelte';
   import type { PaneId } from '../screens/settings/panes';
   import StatusMenu from '../screens/StatusMenu.svelte';
   import SettingsContent from '../screens/settings/SettingsContent.svelte';
@@ -33,7 +34,7 @@
   import IosWidgetHome from '../screens/ios/IosWidgetHome.svelte';
   import Phone from '../shells/ios/Phone.svelte';
   import MacDesktop from '../shells/macos/MacDesktop.svelte';
-  import MacSettingsWindow from '../shells/macos/MacSettingsWindow.svelte';
+  import MacSettings from '../screens/settings/MacSettings.svelte';
   import MacSetupWindow from '../shells/macos/MacSetupWindow.svelte';
   import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
   import RestoreBrowser from '../screens/RestoreBrowser.svelte';
@@ -54,9 +55,19 @@
   let trayOpen = $state(true);
   const s = $derived(status(platform));
   const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
-  const windows = { macos: MacSettingsWindow, windows: WinSettingsWindow, linux: AdwSettingsWindow };
+  const windows = { windows: WinSettingsWindow, linux: AdwSettingsWindow };
   const Desktop = $derived(platform === 'ios' ? null : desktops[platform]);
-  const Win = $derived(platform === 'ios' ? null : windows[platform]);
+  const Win = $derived(platform === 'windows' || platform === 'linux' ? windows[platform] : null);
+
+  function openBackups(name?: string) {
+    if (name) { backupsView.selected = name; backupsView.tab = 'destination'; }
+    open('backups');
+  }
+
+  function addBackup(copyFrom?: string) {
+    setup.startAdd(copyFrom);
+    onsurface?.('setup');
+  }
 
   function open(p: string) {
     onpane(p as PaneId);
@@ -81,10 +92,10 @@
     <Phone light={surface === 'menubar'}>
       {#if surface === 'menubar'}<IosWidgetHome onopen={() => onsurface?.('settings')} />{:else}<IosApp />{/if}
     </Phone>
-  {:else if Desktop && Win}
+  {:else if Desktop}
     {#if surface === 'menubar'}
       <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} />{/snippet}
+        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onbackups={openBackups} onadd={() => addBackup()} />{/snippet}
       </Desktop>
     {:else if surface === 'setup'}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
@@ -96,7 +107,11 @@
       </Desktop>
     {:else}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win>
+        {#if Win}
+          <Win {pane} {onpane}><SettingsContent {pane} onopen={(p) => onpane(p as PaneId)} /></Win>
+        {:else}
+          <MacSettings {pane} {onpane} onclose={() => onsurface?.('menubar')} onadd={addBackup} onsetup={openSetup} />
+        {/if}
       </Desktop>
     {/if}
   {/if}
