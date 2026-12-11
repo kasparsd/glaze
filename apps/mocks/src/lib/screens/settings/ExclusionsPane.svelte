@@ -16,8 +16,8 @@
   const verdict = $derived(probe.trim() ? check(p, probe, store.rules, store.keptDefaults) : null);
 
   const sections = [
-    { kind: 'type', title: 'File types', list: skippedTypes(p), placeholder: '.psd', add: 'Add File Type' },
-    { kind: 'folder', title: 'Folders & files', list: skippedFolders(p), placeholder: 'node_modules', add: 'Add Folder' },
+    { kind: 'type', title: 'Skip These File Types', list: skippedTypes(p), placeholder: '.psd', add: 'Add File Type' },
+    { kind: 'folder', title: 'Skip These Folders & Files', list: skippedFolders(p), placeholder: 'node_modules', add: 'Add Folder' },
   ] as const;
   let draft = $state<Record<ExcludeRule['kind'], string>>({ type: '', folder: '' });
 
@@ -55,8 +55,8 @@
 
 {#each sections as s (s.kind)}
   <Group
-    title={s.title}
-    footer={`Switch one off to ${upload ? 'upload those files' : 'back those files up'}.${p === 'linux' ? '' : ' “Always” rules come from Backblaze and can’t be turned off.'}`}
+    title={buttonLabel(p, s.title)}
+    footer={`On means skipped. Turn one off to ${upload ? 'upload those files' : 'back those files up'}.${p === 'linux' ? '' : ' “Always” rules come from Backblaze and can’t be turned off.'}`}
   >
     {#each s.list.fixed as g (g.id)}{@render entry(g, false)}{/each}
     {#each s.list.defaults as g (g.id)}{@render entry(g, true)}{/each}

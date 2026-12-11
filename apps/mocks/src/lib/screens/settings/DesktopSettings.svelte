@@ -43,7 +43,7 @@
       <SettingsContent pane={current} onopen={(p) => go(p as PaneId)} />
     {/if}
   </Window>
-  {#if sheet}<div class="over"><SetupSheet onclose={onsheetclose} /></div>{/if}
+  {#if sheet}<div class="over"><SetupSheet onclose={onsheetclose} onrestore={() => go('restore')} /></div>{/if}
 </div>
 
 <style>

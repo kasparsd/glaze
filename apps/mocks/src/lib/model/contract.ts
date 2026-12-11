@@ -144,6 +144,18 @@ const problemText = (h: HealthItem) => {
     const n = leadingCount(h.detail);
     return n === null ? 'Some files couldn’t be read' : `${plural(n, 'file', 'files')} couldn’t be read`;
   }
+  if (h.condition === 'rejected') {
+    const n = leadingCount(h.detail);
+    return n === null ? 'Some files couldn’t be uploaded' : `${plural(n, 'file', 'files')} couldn’t be uploaded`;
+  }
+  if (h.condition === 'stale') {
+    if (isNoCompletedBackup(h)) return 'No completed backup yet';
+    // The engine writes “last backup 2d0h ago >24h”.
+    const m = /(\d+)d(\d+)h ago/.exec(h.detail ?? '');
+    if (!m) return 'No recent backup';
+    const hours = Number(m[1]) * 24 + Number(m[2]);
+    return `No backup for ${hours < 48 ? plural(hours, 'hour', 'hours') : plural(Math.floor(hours / 24), 'day', 'days')}`;
+  }
   return h.detail ? h.detail : h.condition.replaceAll('_', ' ');
 };
 const isRegistered = (b: BackupStatus) => b.registered && !b.health.some((h) => conditionKind(h) === 'not-set-up');
@@ -203,7 +215,7 @@ export const fullDiskAccessHint =
   'In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn’t listed, click + and choose Glaze from Applications.';
 export const recoveryKeyNotSavedTitle = 'Your recovery key hasn’t been saved yet';
 export const recoveryKeyNotSavedDetail =
-  'Without it you can’t restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you’ve saved it.';
+  'Without it you can’t restore your files on a new Mac. Cancel to go back to the key, or close now and find it under Show Recovery Key… in the Glaze menu until you’ve saved it.';
 export const newRecoveryKeyTitle = 'Create a new recovery key?';
 export const newRecoveryKeyDetail =
   'Your current recovery key will stop working as soon as the new one is created. The new key is shown once, so have somewhere ready to save it.';
@@ -333,7 +345,8 @@ export function backupDetailLine(b: BackupStatus, nowMs: number): string {
     .join(' · ');
 }
 
-export const backupProblems = (b: BackupStatus, working = false) => problems(b, working).map(problemText);
+export const backupProblems = (b: BackupStatus, working = false) =>
+  problems(b, working).map(problemText).map((t) => (b.destination === 'backblaze' ? t.replace(/^No (completed |recent )?backup/, 'No $1upload') : t));
 
 /** The calm line for an unplugged drive. */
 export const driveNotConnected = (name: string) => `${name} not connected — will back up when plugged in`;

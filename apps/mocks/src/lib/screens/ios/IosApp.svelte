@@ -3,7 +3,7 @@
    * iOS companion: check on every computer and get files back from anywhere.
    * Backing up happens on the computers; the phone never pretends otherwise.
    */
-  import { Badge, Button, Group, Icon, Row, Segmented, StatusMark, Toggle } from '../../ui';
+  import { Badge, Button, Group, Icon, Row, Select, StatusMark, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { status } from '../../model/status';
   import { iosPrimary } from '../../model/platform';
@@ -18,8 +18,14 @@
   let trail = $state<string[]>([]);
   let file = $state<FileNode | null>(null);
   let saved = $state(false);
+  /** Whose files the Files tab shows, and which version of the open file is picked. */
+  let browsing = $state<string | null>(null);
+  let version = $state(0);
+  let signingOut = $state(false);
 
   const computers = $derived(accountComputers());
+  const browsed = $derived(computers.find((c) => c.id === browsing) ?? computers[0]);
+  const items = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
   const primaryStatus = $derived(status(iosPrimary));
 
   function nodeAt(path: string[]): FileNode {
@@ -41,7 +47,7 @@
   }
   function openNode(n: FileNode) {
     if (n.kind === 'folder') trail = [...trail, n.name];
-    else { file = n; saved = false; }
+    else { file = n; saved = false; version = 0; }
   }
   const icon = (n: FileNode) => n.kind === 'folder' ? 'folder' : /\.(heic|png)$/i.test(n.name) ? 'image' : /\.mov$/i.test(n.name) ? 'film' : /\.wav$/i.test(n.name) ? 'music' : 'file';
 </script>
@@ -51,7 +57,7 @@
     <div class="scroll signin"><SetupFlow viewer /></div>
   {:else}
     <header class="nav" class:compact={canBack}>
-      {#if canBack}<button class="back" onclick={back}><Icon name="chevron-left" size={22} />Back</button>{/if}
+      {#if canBack}<button class="back" aria-label="Back" onclick={back}><Icon name="chevron-left" size={22} /></button>{/if}
       <h1>{title}</h1>
     </header>
 
@@ -81,15 +87,19 @@
           </Group>
         {/if}
         <Group>
-          <Row title="Files" subtitle="{f.count(computer.files)} files" icon="folder" iconTone="busy" chevron onclick={() => { tab = 'browse'; trail = []; file = null; }} />
+          <Row title="Files" subtitle="{f.count(computer.files)} files" icon="folder" iconTone="busy" chevron onclick={() => { browsing = computer!.id; tab = 'browse'; trail = []; file = null; }} />
           <Row title="Size" icon="hard-drive">{#snippet trailing()}{f.bytes(computer!.bytes)}{/snippet}</Row>
           <Row title="Model" icon={osIcon(computer)}>{#snippet trailing()}{computer!.model}{/snippet}</Row>
         </Group>
       {:else if tab === 'browse' && !file}
-        <div class="seg"><Segmented value={'mac'} options={[{ value: 'mac', label: computers[0].name }, { value: 'other', label: 'Other…' }]} /></div>
+        <Group>
+          <Row title="Computer">
+            {#snippet trailing()}<Select value={browsed.id} onchange={(v) => { browsing = v; trail = []; }} options={computers.map((c) => ({ value: c.id, label: c.name }))} />{/snippet}
+          </Row>
+        </Group>
         <Group>
           {#each folder.children ?? [] as n (n.name)}
-            <Row title={n.name} subtitle={n.kind === 'file' ? `${f.bytes(n.bytes ?? 0)} · ${f.ago(n.modified!, store.now)}` : `${n.children?.length} items`} icon={icon(n)} iconTone={n.kind === 'folder' ? 'busy' : undefined} chevron={n.kind === 'folder'} onclick={() => openNode(n)}>
+            <Row title={n.name} subtitle={n.kind === 'file' ? `${f.bytes(n.bytes ?? 0)} · ${f.ago(n.modified!, store.now)}` : items(n.children?.length ?? 0)} icon={icon(n)} iconTone={n.kind === 'folder' ? 'busy' : undefined} chevron={n.kind === 'folder'} onclick={() => openNode(n)}>
               {#snippet trailing()}{#if n.deleted}<Badge tone="warn">Deleted</Badge>{/if}{/snippet}
             </Row>
           {/each}
@@ -106,7 +116,9 @@
         {/if}
         <Group title="Versions">
           {#each file.versions ?? [] as v, i (v.id)}
-            <Row title={i === 0 ? 'Latest' : f.dateTime(v.at)} subtitle={i === 0 ? f.dateTime(v.at) : f.bytes(v.bytes)} chevron onclick={() => (saved = false)} />
+            <Row title={i === 0 ? 'Latest' : f.dateTime(v.at)} subtitle={i === 0 ? f.dateTime(v.at) : f.bytes(v.bytes)} onclick={() => { version = i; saved = false; }}>
+              {#snippet trailing()}{#if version === i}<span class="check" aria-label="Selected"><Icon name="check" size={18} /></span>{/if}{/snippet}
+            </Row>
           {/each}
         </Group>
       {:else}
@@ -118,10 +130,16 @@
           <Row title="Issues need attention" icon="alert-triangle" iconTone="warn">{#snippet trailing()}<Toggle checked={store.settings.notifyOnIssues} onchange={(v) => (store.settings.notifyOnIssues = v)} />{/snippet}</Row>
         </Group>
         <Group title="Security">
-          <Row title="Require Face ID" icon="lock" iconTone="ok">{#snippet trailing()}<Toggle checked={true} />{/snippet}</Row>
           <Row title="Private encryption key" subtitle="Asked for before files are decrypted" icon="key">{#snippet trailing()}<Badge tone="ok">On</Badge>{/snippet}</Row>
         </Group>
-        <Group><Row title="Sign out" onclick={() => store.signOut()} /></Group>
+        {#if signingOut}
+          <Group footer="You’ll need your password to see your computers again.">
+            <Row title="Sign out of Glaze" onclick={() => { signingOut = false; store.signOut(); }} />
+            <Row title="Cancel" onclick={() => (signingOut = false)} />
+          </Group>
+        {:else}
+          <Group><Row title="Sign out" onclick={() => (signingOut = true)} /></Group>
+        {/if}
       {/if}
     </div>
 
@@ -149,7 +167,7 @@
   .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 10px 0 0; }
   .hero strong { font-size: 22px; font-weight: 700; margin-top: 6px; }
   .hero span { color: var(--text-2); font-size: 15px; }
-  .seg { margin-bottom: -12px; }
+  .check { color: var(--accent); display: flex; }
   .preview { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px; border-radius: 22px; background: var(--bg-group); color: var(--text-2); }
   .actions { display: flex; flex-direction: column; gap: 10px; }
   .saved { display: flex; gap: 6px; align-items: center; justify-content: center; color: var(--ok); margin: 0; }

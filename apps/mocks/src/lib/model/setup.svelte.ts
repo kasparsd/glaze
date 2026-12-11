@@ -16,9 +16,12 @@ import {
  * for a Glaze server (Backblaze reports `recovery: unsupported`). Nothing here is a real
  * network call; timers stand in for the CLI.
  */
-export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro';
-/** Why the window is open: the full setup, resuming a half-finished one, changing folders, or a new recovery key. */
-export type Purpose = 'setup' | 'add' | 'finish' | 'edit-folders' | 'new-key';
+export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro' | 'pick' | 'unlock' | 'ready';
+/**
+ * Why the window is open: the full setup, resuming a half-finished one, changing folders, a new recovery key, or
+ * (Future) restoring another computer's backup.
+ */
+export type Purpose = 'setup' | 'add' | 'finish' | 'edit-folders' | 'new-key' | 'restore';
 export type Choice = 'glaze' | 'backblaze';
 
 /** The steps in order, with their gallery labels. */
@@ -43,6 +46,29 @@ export const setupJumps = [
   { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
   { id: 'new-key', label: 'New Recovery Key (shown)' },
   { id: 'new-key-warning', label: 'New Recovery Key (with warning)' },
+  { id: 'restore-signin', label: 'Restore from another computer: sign in (Future)' },
+  { id: 'restore-pick', label: 'Restore: choose the backup (Future)' },
+  { id: 'restore-unlock', label: 'Restore: recovery key (Future)' },
+  { id: 'restore-unlock-error', label: 'Restore: wrong recovery key (Future)' },
+  { id: 'restore-ready', label: 'Restore: what next (Future)' },
+  { id: 'restore-continue', label: 'Restore: continue the backup here (Future)' },
+];
+
+/**
+ * The account’s backups, as `bzclient recover` lists them before the key: a name, when it last synced, and
+ * whether it has a recovery envelope. The file count is only known once the key has opened it.
+ */
+export const remoteBackups = [
+  { name: 'Mum’s old MacBook', last: 'Last backup 3 weeks ago', recoverable: true, files: 48_210, sources: ['/Users/me/Documents', '/Users/me/Pictures'] },
+  { name: 'Studio iMac', last: 'Last backup yesterday', recoverable: true, files: 121_904, sources: ['/Users/me'] },
+  { name: 'Work laptop', last: 'Last backup in March', recoverable: false, files: 0, sources: [] },
+];
+
+/** The computers on a Backblaze account (`restore-account`, which can’t read one with a private encryption key). */
+export const backblazeComputers: typeof remoteBackups = [
+  { name: 'Mum’s old MacBook', last: 'Last backup 3 weeks ago', recoverable: true, files: 48_210, sources: ['/Users/me/Documents', '/Users/me/Pictures'] },
+  { name: 'Office PC', last: 'Last backup yesterday', recoverable: true, files: 86_377, sources: ['/Users/me'] },
+  { name: 'Work laptop', last: 'Last backup in March', recoverable: false, files: 0, sources: [] },
 ];
 
 export const FOLDER_SUGGESTIONS = ['~/Documents', '/Volumes/Photos SSD', '~/Pictures', '/Volumes/Scratch'];
@@ -72,6 +98,13 @@ class SetupStore {
   error = $state<string | null>(null);
   busy = $state(false);
   finishStatus = $state('');
+  /** Restore: the chosen backup on the account, and its recovery key as typed. */
+  remote = $state(remoteBackups[0].name);
+  typedKey = $state('');
+  /** Restore: just get files back (nothing changes on the server), or carry the backup on from here. */
+  then = $state<'files' | 'continue'>('files');
+  /** What the Back Up side was doing, for switching back from Restore. */
+  private cameFrom: Purpose = 'setup';
   private timers: ReturnType<typeof setTimeout>[] = [];
   private later(ms: number, fn: () => void) {
     this.timers.push(setTimeout(fn, ms));
@@ -98,6 +131,37 @@ class SetupStore {
     return name;
   }
   get canSignIn() { return this.serverValid && looksLikeEmail(this.email) && this.password !== '' && !this.nameTaken && !this.busy; }
+  /** What can be restored from: the account’s computers (Backblaze) or backups (Glaze server). */
+  get remotes() { return this.isBackblaze ? backblazeComputers : remoteBackups; }
+  get chosen() { return this.remotes.find((b) => b.name === this.remote) ?? this.remotes[0]; }
+  /** 32 base32 characters, however they are spaced. */
+  get canUnlock() { return /^[A-Z2-7]{32}$/i.test(this.typedKey.replace(/[\s-]/g, '')) && !this.busy; }
+
+  /** Future: sign in to get at another computer’s backup (`restore-account` on Backblaze, `recover` on a Glaze server). */
+  startRestore() {
+    this.cameFrom = this.purpose;
+    this.purpose = 'restore'; this.step = 'signin';
+    this.error = null; this.password = ''; this.typedKey = ''; this.then = 'files'; this.remote = remoteBackups[0].name;
+  }
+  leaveRestore() { this.purpose = this.cameFrom; this.error = null; this.password = ''; }
+
+  /** A key starting “AAAA” is rejected in the mock. */
+  unlock() {
+    if (!this.canUnlock) return;
+    this.error = null;
+    this.busy = true;
+    this.later(1200, () => {
+      this.busy = false;
+      if (/^aaaa/i.test(this.typedKey.trim())) { this.error = 'That key doesn’t open this backup. Check it and try again.'; return; }
+      this.step = 'ready';
+    });
+  }
+
+  continueFromReady() {
+    if (this.then === 'files') { this.step = 'done'; return; }
+    this.folders = this.chosen.sources.map((s) => s.replace(/^\/Users\/me/, '~'));
+    this.step = 'folders';
+  }
   get canSubmitAnswer() { return this.answer.length > 0 && !this.busy; }
   get canContinueRecovery() { return this.recoveryConfirmed; }
   get unsavedKey() { return store.pendingKey !== null; }
@@ -147,6 +211,7 @@ class SetupStore {
   /** The `registered` event: folders next (or straight to the end for the viewer). */
   private registered(viewer: boolean) {
     this.recoveryConfirmed = false;
+    if (this.purpose === 'restore') { this.remote = this.remotes[0].name; this.step = 'pick'; return; }
     if (viewer) { this.step = 'done'; return; }
     // The key exists now: show it now, before anything else can lose it (Glaze server only).
     if (this.isBackblaze) { this.step = 'folders'; return; }
@@ -274,6 +339,14 @@ class SetupStore {
           name: this.name.trim(), destination: this.choice, server: this.serverURL.trim(), account: this.email.trim(),
           sources: this.folders.map((f) => f.replace(/^~/, '/Users/me')),
         });
+      } else if (this.purpose === 'restore') {
+        // On a computer with nothing set up, the sheet's `done` shows the first backup instead.
+        if (store.report.backups.some((b) => b.registered)) {
+          store.addBackup({
+            name: this.remote, destination: 'glaze', server: this.serverURL.trim(), account: this.email.trim(),
+            sources: this.folders.map((f) => f.replace(/^~/, '/Users/me')),
+          });
+        }
       } else store.foldersSaved(this.folders.map((f) => f.replace(/^~/, '/Users/me')), this.target?.name);
       this.step = 'done';
     });
@@ -289,6 +362,7 @@ class SetupStore {
     this.folders = ['~'];
     this.recoveryConfirmed = false; this.recoveryWarning = null;
     this.error = null; this.busy = false; this.finishStatus = '';
+    this.remote = remoteBackups[0].name; this.typedKey = ''; this.then = 'files';
   }
 
   /** Gallery: jump to a step with the same fixture values the app's snapshots use. */
@@ -307,6 +381,16 @@ class SetupStore {
     this.email = this.email || 'mum@example.com';
     this.folders = ['~', '/Volumes/Photos SSD/Family'];
     this.purpose = 'setup';
+    this.remote = remoteBackups[0].name; this.typedKey = ''; this.then = 'files';
+    if (id.startsWith('restore-')) {
+      this.purpose = 'restore'; this.choice = 'glaze'; this.cameFrom = 'setup';
+      const step = id.split('-')[1];
+      this.step = step === 'continue' ? 'folders' : (step as SetupStepId);
+      if (step === 'continue') { this.then = 'continue'; this.folders = ['~/Documents', '~/Pictures']; }
+      if (step === 'unlock') this.typedKey = id.endsWith('error') ? 'AAAA-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567' : '';
+      if (id.endsWith('error')) this.error = 'That key doesn’t open this backup. Check it and try again.';
+      return;
+    }
     switch (id) {
       case 'finish-folders': this.purpose = 'finish'; this.step = 'folders'; this.folders = ['~']; break;
       case 'edit-folders': this.purpose = 'edit-folders'; this.step = 'folders'; this.folders = ['~/Documents', '~/Pictures']; break;
@@ -326,6 +410,12 @@ class SetupStore {
 
   /** The id the gallery selector shows for the current step. */
   get jumpId() {
+    if (this.purpose === 'restore') {
+      if (this.step === 'folders') return 'restore-continue';
+      if (this.step === 'unlock') return this.error ? 'restore-unlock-error' : 'restore-unlock';
+      if (this.step === 'pick' || this.step === 'ready') return `restore-${this.step}`;
+      return 'restore-signin';
+    }
     if (this.step === 'signin' && this.error) return 'password-error';
     if (this.step === 'code' && this.isBackblaze) return 'code-sms';
     if (this.step === 'code' && this.error) return 'code-error';

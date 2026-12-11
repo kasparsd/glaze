@@ -84,10 +84,6 @@
             </div>
           </dl>
 
-          <!-- macOS removes with − under the sidebar; Windows and Linux have the button on the page. -->
-          {#if platform !== 'macos'}
-            <div class="actions"><button class="btn" onclick={() => (backupsView.removing = true)}>{platform === 'windows' ? 'Remove backup' : 'Remove Backup…'}</button></div>
-          {/if}
           <h3>Folders</h3>
           <dl>
             {#each b.sources as s (s)}
@@ -104,6 +100,7 @@
           <h3>Exclusions</h3>
           <p class="foot top">These apply to “{b.name}” only.</p>
           <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
+          <div class="actions"><button class="btn destructive" onclick={() => (backupsView.removing = true)}>{platform === 'windows' ? 'Remove backup' : 'Remove Backup…'}</button></div>
       </div>
     {/if}
   </section>
@@ -118,7 +115,7 @@
           {:else if !bb}This backup has no recovery key, so you may not be able to get them back afterwards.{/if}
         </p>
         <button class="danger" onclick={() => { store.removeBackup(b.name); delete backupsView.paused[b.name]; delete backupsView.schedule[b.name]; backupsView.selected = null; backupsView.removing = false; }}>Remove</button>
-        <button class="primary cancel" data-focus onclick={() => (backupsView.removing = false)}>Cancel</button>
+        <button class="cancel" data-focus onclick={() => (backupsView.removing = false)}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -151,6 +148,7 @@
   .pending :global(.g-icon) { color: var(--warn); flex: none; }
   .btn { color: var(--text); font-size: 13px; padding: 5px 14px; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
   .btn.primary { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+  .btn.destructive { color: var(--error); }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-2); }
   /* Windows: each row is its own card, and buttons have square-ish corners. */
   :global(.p-windows) .tab { padding: 0 36px 28px; }
@@ -174,6 +172,5 @@
   .alert { width: 300px; padding: 20px; border-radius: 18px; background: var(--bg-window); box-shadow: var(--shadow-window); display: flex; flex-direction: column; gap: 8px; }
   .alert p { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
   .alert button { padding: 6px 0; border: 0; border-radius: 999px; background: var(--bg-selected); font-size: 13px; }
-  .alert button.primary { background: var(--accent); color: var(--accent-text); }
   .alert button.danger { color: var(--error); }
 </style>

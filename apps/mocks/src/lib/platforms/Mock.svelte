@@ -27,6 +27,7 @@
   import { store } from '../model/store.svelte';
   import { setup, type Purpose } from '../model/setup.svelte';
   import { backupsView } from '../model/backups.svelte';
+  import { restore } from '../model/restore.svelte';
   import type { PaneId } from '../screens/settings/panes';
   import StatusMenu from '../screens/StatusMenu.svelte';
   import IosApp from '../screens/ios/IosApp.svelte';
@@ -83,6 +84,7 @@
 
   /** “Restore Files…”: macOS opens its restore window at the top of the backup; the others have no browser yet. */
   function openRestore() {
+    restore.borrowed = null;
     if (platform === 'macos') onsurface?.('restore');
     else store.restoreFile();
   }
@@ -114,7 +116,7 @@
           <DesktopSettings {pane} {onpane} sheet={setup.sheetOn === platform} onsheet={() => (setup.sheetOn = platform)} onsheetclose={closeSheet} />
         {:else}
           <MacSettings pane={surface === 'setup' ? 'backups' : pane} {onpane} onclose={() => onsurface?.('menubar')} onadd={addBackup} onsetup={openSetup}
-            sheet={surface === 'setup' || setup.sheetOn === platform} onsheetclose={closeSheet} />
+            sheet={surface === 'setup' || setup.sheetOn === platform} onsheetclose={closeSheet} onrestore={() => onsurface?.('restore')} />
         {/if}
       </Desktop>
     {/if}

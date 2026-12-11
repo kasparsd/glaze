@@ -92,8 +92,8 @@ daemon re-opens its own file instead.
 
 Each backup has its own destination, sign-in, keys, folders and exclusions, and one daemon runs them all, taking turns to upload.
 
-- **Menu.** With more than one, each row shows its destination and opens it in Settings; Add Backup… and Manage Backups… replace Choose Folders… and New Recovery Key….
-- **Settings.** A sidebar of backups with + and − under it, and the selected backup's Destination and Folders as sections beside it. A folder says which other backups also hold it. Copy to Another Destination… starts Add Backup with the same folders.
+- **Menu.** With more than one, each backup is an item with its destination that opens it in Settings; Add Backup… and Manage Backups… replace Choose Folders… and New Recovery Key…. Settings… (⌘,) is always there, and opening Glaze again while it runs shows Settings.
+- **Settings.** A sidebar of backups, Add Backup in the toolbar, and the selected backup's Destination and Folders as sections beside it, with Remove Backup… under them (also in the sidebar row's context menu). A folder says which other backups also hold it. Copy to Another Destination… starts Add Backup with the same folders.
 - **Add.** The setup sheet has an optional name beside the sign-in fields (free text, sent as `--label`; left empty it is the destination's name; the app derives an unused id from it).
 - **One unfinished backup** (no folders) beside working ones is shown as a problem with that backup; it doesn't block the others.
 - **Not built:** General and Performance settings, per-backup exclusions in the app, per-backup pause and schedule, renaming.
@@ -127,8 +127,8 @@ and human text goes to stderr only.
 **Order and safety.** The key exists the moment the backup registers, so it is shown first, before the folders: sign in (and code), **recovery key**, folders. Starting the backup shows progress on the folders page, then the sheet closes. The app then runs `bzclient --profile <name> sources set <folders…>` to record the folders (no scan, no upload, excludes kept), and `bzclient service install` (from the bundled binary) to start the daemon.
 
 - The key is held in memory only (never written to disk or logged by the app; "Save as Text…" writes only where the user chooses). "I've saved my recovery key" is required to continue.
-- Cancelling before confirming asks "Your recovery key hasn't been saved yet": Show Key Again, or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu and Settings offer "Show Recovery Key…" until it is confirmed.
-- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish setting up Glaze" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The sheet also opens for Choose Folders… (`sources set`; no service restart if the daemon runs, which restarts that backup's watch itself) and New Recovery Key… (warns first, then runs `recovery setup --json`; the engine's `warning`, for example a pending catalog republish, is shown under the key, and the key is held with that warning if the sheet is cancelled).
+- Cancelling before confirming asks "Your recovery key hasn't been saved yet": Cancel (back to the key), or Close Anyway. Closing anyway keeps the key in memory for the app session; the menu and Settings offer "Show Recovery Key…" until it is confirmed.
+- **Resume.** A registered backup with no `sources` shows "Setup isn't finished" with "Finish Setting Up Glaze…" as the primary action, which opens setup at the folders step (after any unconfirmed key). "Start Glaze Backups" never starts a daemon for a backup with no folders; it routes to finishing setup. The sheet also opens for Choose Folders… (`sources set`; no service restart if the daemon runs, which restarts that backup's watch itself) and New Recovery Key… (warns first, with a Create New Key button that is destructive and not the default, then runs `recovery setup --json`; the engine's `warning`, for example a pending catalog republish, is shown under the key, and the key is held with that warning if the sheet is cancelled).
 - Cancelling after sign-in keeps the registered backup; Settings shows it with Choose Folders….
 - The sheet sizes to each step's content. There is no final screen.
 
@@ -179,9 +179,11 @@ the engine, and users would have to know which app to open.
 
 Planned:
 
-- **Restore from another computer.** The setup window gets a "Restore from another
-  computer" path: sign in, pick one of the account's backups, enter the recovery key, then
-  browse it in Restore Files. It doesn't add a computer to the account, start the daemon
+- **Restore from another computer** (mocked in `apps/mocks`). First-run setup gets a
+  Backup tab and a Restore tab. On Backblaze, Restore goes: sign in, pick a computer on the account,
+  browse its files (`restore-account`; not yet run on production, and computers with a private
+  encryption key are refused). On a Glaze server: sign in, pick one of the account's backups,
+  enter the recovery key, then browse it in Restore Files. It doesn't add a computer to the account, start the daemon
   or ask for Full Disk Access. The recovered backup stays read-only on this Mac until the
   user chooses to continue it (`takeover`). The engine part exists:
   `recover` rebuilds the index on a fresh machine, verified end to end against a glaze server
@@ -206,7 +208,7 @@ Green "Your files are backed up" requires **every** registered backup to be a Gl
 
 ## Polling
 
-`status --all --json` runs every 5 s while the menu panel or the setup sheet is on screen, every 60 s otherwise, and once immediately when the menu opens (the panel's window visibility is observed; `MenuBarExtra` keeps its content alive while closed).
+`status --all --json` runs every 5 s while the menu is open or the setup sheet is on screen, every 60 s otherwise, and once immediately when the menu opens (observed through `NSMenu`'s tracking notifications).
 
 ## Backblaze as the destination: the safety rule
 
@@ -232,12 +234,12 @@ The app is built from the platform's standard SwiftUI/AppKit components, so the 
 
 | Surface | Components | Why (HIG) |
 |---|---|---|
-| Menu bar panel | `MenuBarExtra(.window)`: `Label` + SF Symbol status header, `ProgressView(value:)` while uploading, `Button(.borderedProminent)` for the one primary action, borderless `Button` rows, `Toggle(.switch)` for Pause, `Divider` | [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar): menu bar extras. The system draws the panel, glass included on 26. |
-| Restore Files | `NavigationSplitView` (sidebar `List` of backed-up folders, shown only when there are several), detail `Table` (Name, Date Modified, Size, double-click or Return opens a folder), `.toolbar` (back, forward, backup `Picker`, refresh, Details), `.searchable`, `.navigationTitle`, `.inspector` with a grouped `Form` (version `Picker(.radioGroup)`, destination `LabeledContent`, default-action Restore), `ContentUnavailableView` | [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), [Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [Windows](https://developer.apple.com/design/human-interface-guidelines/windows). The system draws toolbar, sidebar and search as glass on 26. |
-| Settings | `Settings` scene with `NavigationSplitView`: sidebar `List` of backups with + and − under it, detail grouped `Form` with `LabeledContent` rows; confirmation `.alert` | [Settings](https://developer.apple.com/design/human-interface-guidelines/settings), [Sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars) |
+| Menu bar extra | `MenuBarExtra(.menu)`: disabled items for status (headline, each backup's last backup, progress and problems), `Button`s for commands, `Toggle` for Pause, `Divider` | [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar): a menu bar extra shows a menu. |
+| Restore Files | `NavigationSplitView` (sidebar `List` of backed-up folders, shown only when there are several), detail `Table` (Name, Date Modified, Size, sortable; double-click or Return opens a folder; context menu with Open or Restore), `.toolbar` (back and forward through the folders visited, backup `Picker`, refresh, Details), `.searchable`, `.navigationTitle`, `.inspector` with a grouped `Form` (version `Picker(.radioGroup)`, destination `LabeledContent`, default-action Restore), `ContentUnavailableView` | [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), [Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [Windows](https://developer.apple.com/design/human-interface-guidelines/windows). The system draws toolbar, sidebar and search as glass on 26. |
+| Settings | `Settings` scene with `NavigationSplitView`: sidebar `List` of backups with a row context menu, Add Backup in `.toolbar`, detail grouped `Form` with `LabeledContent` rows; confirmation `.alert` | [Settings](https://developer.apple.com/design/human-interface-guidelines/settings), [Sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars) |
 | Setup | `.sheet` over Settings: `Form(.grouped)`, `Picker(.radioGroup)` for the destination with a `Link` under it, `TextField` / `SecureField`, `LabeledContent`, `GroupBox` with a selectable monospaced `Text` for the recovery key, `Toggle(.checkbox)`, footer `Button`s: primary `.defaultAction` + `.borderedProminent`, Cancel `.cancelAction` | [Sheets](https://developer.apple.com/design/human-interface-guidelines/sheets), [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos): dialog buttons and default actions. |
 
-**Menu style decision: `.window`, not `.menu`.** Time Machine, Wi-Fi and Battery use plain menus because their status is a word or two. Glaze's header is a headline plus a sentence, each backup has a last-backup line, a pending count, a progress bar and several wrapped problem lines (for example the Full Disk Access instructions), and one primary action must stand out. An `NSMenu` item cannot wrap text or show a progress bar, so the same content would become truncated disabled items. A `.menu` would also drop the window-visibility probe that makes polling fast only while the panel is open. The panel therefore stays a `MenuBarExtra(.window)` that carries system controls only. Trade-off: no standard button style gives hover highlight in a window panel, so rows are `.borderless` buttons without one (accent highlight was bespoke drawing). If the status header ever shrinks to a single line, switch to `.menu`.
+**Menu style decision: `.menu`.** The HIG asks a menu bar extra to show a menu unless its content is too complex for one. Glaze's status fits as disabled items: long text (the Full Disk Access instructions, an engine error) wraps onto several items, and upload progress is a percentage rather than a bar. A system menu does not update every row live while open.
 
 ### Availability matrix
 
@@ -252,7 +254,7 @@ Deployment target macOS 13. The build has zero availability warnings (the compil
 | `buttonBorderShape(.capsule)` | 14 | system default rounded-rectangle button |
 | Symbol content transition `.replace` | 14 | no transition |
 | `symbolEffect(.pulse)` while backing up | 15 | static symbol (the symbol shape already differs per state) |
-| Liquid Glass on toolbar, sidebar, buttons, menu bar panel | 26 | the system's classic materials and bordered buttons (automatic) |
+| Liquid Glass on toolbar, sidebar, buttons, menus | 26 | the system's classic materials and bordered buttons (automatic) |
 
 `GlazeUI/GlassSupport.swift` holds these gates and the `glazeLegacyStyle` environment value (default: not available on 26). Views read it for choices that are theirs to make (today: button shape). Light/dark, Reduce Motion, Reduce Transparency and Increase Contrast come from the system components.
 
@@ -262,14 +264,14 @@ Deployment target macOS 13. The build has zero availability warnings (the compil
 
 ### How snapshots are rendered
 
-`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png`; `GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy` writes the legacy set. Each scenario is hosted in a real offscreen `NSWindow` (`NSHostingController` for the setup and restore windows, so SwiftUI toolbars, search and inspector become real `NSToolbar` items; `NSHostingView` inside an effect view for the menu panel) and captured with `bitmapImageRepForCachingDisplay` + `cacheDisplay`. Real AppKit controls appear; there are no look-alikes in the product views or the tool.
+`swift run GlazeSnapshot [outdir]` writes `snapshots/*.png` and `snapshots/menu-*.txt`; `GLAZE_SNAPSHOT_LEGACY=1 swift run GlazeSnapshot snapshots/legacy` writes the legacy set. Settings, setup and restore are hosted in a real offscreen `NSWindow` (`NSHostingController`, so SwiftUI toolbars, search and inspector become real `NSToolbar` items) and captured with `bitmapImageRepForCachingDisplay` + `cacheDisplay`. Real AppKit controls appear; there are no look-alikes in the product views or the tool.
 
 Limitations, stated plainly:
 
+- A system menu can't be drawn without opening it on screen and taking focus, so each menu state is written as text: the items AppKit builds from the view (`NSHostingMenu`, macOS 14.4+), with dimmed and checked items marked. Symbols and layout aren't recorded.
 - The tool process is not the active app, so controls draw in their inactive look: no accent on the prominent button, dimmed title text and traffic lights.
-- `cacheDisplay` does not capture window-server glass. The 26 set therefore shows the toolbar and panel as flat system fills, not Liquid Glass, and the glass panel stand-in (`NSGlassEffectView`) desaturates the tinted symbols. The legacy menu images use a popover-material view and show symbol tints.
+- `cacheDisplay` does not capture window-server glass, so the 26 set shows toolbars as flat system fills.
 - `GLAZE_SNAPSHOT_LEGACY=1` flips the choices the views make themselves. It cannot make macOS 27 draw macOS 13 controls: the legacy images show this system's controls with the legacy-style environment value, not a pre-26 OS.
-- The menu panel's own chrome is not part of the SwiftUI view, so it is a stand-in in the tool (glass or material view). The real panel is the system's.
-- Needs to run outside a sandbox (in a sandbox the windows render empty). Dark menu images use the material stand-in.
+- Needs to run outside a sandbox (in a sandbox the windows render empty).
 - The live running app is the final proof; these images are not screenshots of it.
 

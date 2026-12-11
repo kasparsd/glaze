@@ -20,7 +20,7 @@
     <div class="lights"><button class="r" aria-label="Close" onclick={() => onclose?.()}></button><span class="y dim"></span><span class="g dim"></span></div>
     <button class="tb" aria-label="Show or hide sidebar" onclick={() => (sidebar = !showSidebar)}><Icon name="sidebar-left" size={15} /></button>
     <span class="pair">
-      <button class="tb" aria-label="Back" disabled={!restore.canGoUp} onclick={() => restore.goUp()}><Icon name="chevron-left" size={14} /></button>
+      <button class="tb" aria-label="Back" disabled={!restore.canGoBack} onclick={() => restore.goBack()}><Icon name="chevron-left" size={14} /></button>
       <button class="tb" aria-label="Forward" disabled={!restore.canGoForward} onclick={() => restore.goForward()}><Icon name="chevron-right" size={14} /></button>
     </span>
     <strong>{restore.title}</strong>

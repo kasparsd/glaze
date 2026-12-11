@@ -7,10 +7,10 @@
   import SetupSheet from '../SetupSheet.svelte';
   import SettingsContent from './SettingsContent.svelte';
 
-  let { pane, onpane, onclose, onadd, onsetup, sheet = false, onsheetclose }: {
+  let { pane, onpane, onclose, onadd, onsetup, sheet = false, onsheetclose, onrestore }: {
     pane: PaneId; onpane: (p: PaneId) => void; onclose?: () => void;
     /** Setup is up over the window. */
-    sheet?: boolean; onsheetclose?: () => void;
+    sheet?: boolean; onsheetclose?: () => void; onrestore?: () => void;
     onadd?: (copyFrom?: string) => void; onsetup?: (mode: Purpose | null) => void;
   } = $props();
   const current = $derived(macPane(pane));
@@ -24,7 +24,7 @@
     <div class="scroll"><SettingsContent pane={current} /></div>
   {/if}
 </MacSettingsWindow>
-{#if sheet}<div class="over"><SetupSheet onclose={() => onsheetclose?.()} /></div>{/if}
+{#if sheet}<div class="over"><SetupSheet onclose={() => onsheetclose?.()} {onrestore} /></div>{/if}
 </div>
 
 <style>

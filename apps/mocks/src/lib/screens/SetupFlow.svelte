@@ -5,12 +5,15 @@
    * password and code are one sign-in page, then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
    * The desktops show it as a sheet over Settings (SetupSheet), which passes `oncancel`; the iOS
-   * companion embeds it. The macOS layout follows what SwiftUI draws: a grouped Form with a radio
-   * group, a link under it and the fields in a second group.
+   * companion embeds it. The radio buttons lead their labels and the sign-in fields sit under the
+   * selected one (HIG: Toggles, Radio buttons; Layout, indentation). First run also has a Back Up /
+   * Restore switch: a segmented control on macOS, a SelectorBar on Windows, a view switcher in the
+   * header bar on Linux. Neither is built yet: SetupView.swift still draws a grouped Form.
    */
   import { tick, untrack } from 'svelte';
-  import { AppIcon, Checkbox, Icon } from '../ui';
+  import { AppIcon, Checkbox, Icon, Segmented } from '../ui';
   import { setup, type SetupStepId } from '../model/setup.svelte';
+  import { restore } from '../model/restore.svelte';
   import { store } from '../model/store.svelte';
   import { backupsView } from '../model/backups.svelte';
   import { buttonLabel, folderLabel, osText, terms, usePlatform } from '../model/platform';
@@ -19,26 +22,42 @@
     recoveryKeyExplanation, recoveryKeyRows, serverPlaceholder, setupDoneDetailBackblaze,
   } from '../model/contract';
 
-  let { viewer = false, onclose, oncancel }: { viewer?: boolean; onclose?: () => void; oncancel?: () => void } = $props();
+  let { viewer = false, onclose, oncancel, onrestore }: {
+    viewer?: boolean; onclose?: () => void; oncancel?: () => void;
+    /** Show the files of the backup just unlocked. */
+    onrestore?: () => void;
+  } = $props();
 
   // The wording is the macOS app's; the other platforms only swap the OS words (Mac, menu bar).
   const p = usePlatform();
   const label = (text: string) => buttonLabel(p, text);
   const os = (text: string) => osText(p, text);
+  const machine = p === 'macos' ? 'Mac' : 'computer';
+  const ThisMachine = `This ${machine}`;
+  /** The desktops put the sign-in fields under the selected radio button; iOS puts them after the group. */
+  const nested = p !== 'ios';
 
   // The iOS viewer has no folders or recovery key: it ends after sign-in.
   const step = $derived<SetupStepId>(viewer && ['folders', 'recovery-key'].includes(setup.step) ? 'done' : setup.step);
   const rotating = $derived(setup.purpose === 'new-key');
+  const restoring = $derived(setup.purpose === 'restore');
 
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
       case 'signin':
       case 'code':
         if (viewer) return { icon: 'user', title: 'Sign in', sub: 'See the computers on your account.' };
+        if (restoring) return { icon: 'history', title: 'Set up Glaze', sub: `Where is your backup? Nothing is backed up from this ${machine} unless you choose to.` };
         return setup.purpose === 'add'
           ? { icon: 'plus', title: 'Add a backup', sub: 'Where should Glaze keep it? Your other backups carry on as they are.' }
           : { icon: 'hard-drive', title: 'Set up Glaze', sub: 'Where should Glaze keep your backups?' };
+      case 'pick': return setup.isBackblaze
+        ? { icon: 'hard-drive', title: 'Which computer?', sub: 'These are the computers on your Backblaze account.' }
+        : { icon: 'hard-drive', title: 'Which backup?', sub: 'These are the backups on your account.' };
+      case 'unlock': return { icon: 'key', title: 'Enter the recovery key', sub: `The key you saved when “${setup.remote}” was set up. Without it the files can’t be read.` };
+      case 'ready': return { icon: 'check-circle', title: `Found ${setup.chosen.files.toLocaleString('en-US')} files`, sub: `“${setup.remote}” is unlocked. What would you like to do?` };
       case 'folders':
+        if (restoring) return { icon: 'folder', title: `What should this ${machine} back up?`, sub: `These were backed up from “${setup.remote}”. Choose where they live on this ${machine}.` };
         if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: setup.isBackblaze ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.' };
         if (setup.purpose === 'finish') return { icon: 'folder', title: setup.isBackblaze ? 'What should Glaze upload?' : 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
         if (setup.purpose === 'add') return { icon: 'folder', title: `What should go in “${setup.name.trim()}”?`, sub: 'A folder can be in more than one backup, so you have a second copy somewhere else.' };
@@ -54,7 +73,13 @@
 
   // The first screen introduces the app, so it shows the app icon (as SetupView.swift does).
   const signingIn = $derived(step === 'signin' || step === 'code');
-  const welcome = $derived(setup.purpose === 'setup' && signingIn);
+  const welcome = $derived((setup.purpose === 'setup' || restoring) && signingIn);
+  /** First run chooses between backing up and restoring, until a sign-in is under way. */
+  const switchable = $derived(!viewer && step === 'signin' && (setup.purpose === 'setup' || restoring));
+  function switchTo(mode: 'backup' | 'restore') {
+    if (setup.busy || (mode === 'restore') === restoring) return;
+    if (mode === 'restore') setup.startRestore(); else setup.leaveRestore();
+  }
   /** The details can't change while a sign-in is under way. */
   const locked = $derived(step === 'code' || setup.busy);
   const submit = () => (step === 'code' ? setup.submitCode(viewer) : setup.signIn());
@@ -63,12 +88,12 @@
   const destinations = $derived([
     {
       id: 'backblaze' as const, title: 'Backblaze',
-      detail: viewer ? 'See the computers on your Backblaze account.' : `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
+      detail: viewer ? 'See the computers on your Backblaze account.' : restoring ? 'Get files back from a computer on your Backblaze account.' : `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
       link: 'About Backblaze', href: 'https://www.backblaze.com/',
     },
     {
       id: 'glaze' as const, title: glazeChoiceTitle,
-      detail: viewer ? 'See the computers on a server you or someone you trust runs.' : 'Back up to a server you or someone you trust runs. Only you hold the key to your files.',
+      detail: viewer ? 'See the computers on a server you or someone you trust runs.' : restoring ? 'Get files back from your own server. You’ll need your recovery key.' : 'Back up to a server you or someone you trust runs. Only you hold the key to your files.',
       link: 'How to set one up', href: 'https://github.com/kasparsd/glaze/blob/main/docs/apps/server.md',
     },
   ]);
@@ -83,6 +108,16 @@
   function saveText() { saved = true; /* the app opens a save panel; the mock can only say so */ }
 
   function done() {
+    if (setup.purpose === 'restore') {
+      const files = setup.then === 'files';
+      if (files) restore.borrowed = { name: setup.remote, sources: setup.chosen.sources };
+      else if (!store.report.backups.some((b) => b.registered)) store.completeSetup('glaze');
+      else backupsView.selected = setup.remote;
+      setup.reset();
+      onclose?.();
+      if (files) onrestore?.();
+      return;
+    }
     if (setup.purpose === 'setup') store.completeSetup(setup.isBackblaze ? 'backblaze' : 'glaze');
     if (setup.purpose === 'add') backupsView.selected = setup.name.trim();
     setup.reset();
@@ -150,8 +185,19 @@
   </div>
 {/snippet}
 
-<div class="setup" bind:this={root}>
-  <header>
+{#snippet modes()}
+  <div class="modes">
+    <span>
+      <Segmented value={restoring ? 'restore' : 'backup'} options={[{ value: 'backup', label: 'Backup' }, { value: 'restore', label: 'Restore' }]} onchange={switchTo} />
+      <em>Future</em>
+    </span>
+  </div>
+{/snippet}
+
+<div class="setup" class:steady={switchable} bind:this={root}>
+  <!-- GNOME puts a view switcher in the header bar, where the title would be. -->
+  {#if switchable && p === 'linux'}{@render modes()}{/if}
+  <header class:bare={switchable && p === 'linux'} class:titled={switchable && p !== 'linux'}>
     {#if welcome}
       <AppIcon size={p === 'macos' ? 56 : 48} />
     {:else}
@@ -159,25 +205,64 @@
     {/if}
     <div>
       <h2>{info.title}</h2>
-      <p>{info.sub}</p>
+      {#if !switchable || p === 'linux'}<p>{info.sub}</p>{/if}
     </div>
   </header>
+  <!-- The description differs between the two sides, so it goes under the switch, which then stays put. -->
+  {#if switchable && p !== 'linux'}{@render modes()}{/if}
 
+  <!-- HIG, Segmented controls: on macOS a tab view, not a segmented control, switches views. -->
+  <div class="pane" class:tabbed={switchable && p === 'macos'}>
+  {#if switchable && p !== 'linux'}<p class="intro">{info.sub}</p>{/if}
   <div class="content">
-    {#if setup.error && !signingIn}{@render problem(setup.error)}{/if}
+    {#if setup.error && !signingIn && step !== 'unlock'}{@render problem(setup.error)}{/if}
     {#if signingIn}
-      <div class="choices" role="radiogroup" aria-label="Where to back up">
+      <div class="choices" role="radiogroup" aria-label={restoring ? 'Where your backup is' : 'Where to back up'}>
         {#each destinations as d (d.id)}
           <label class="pick">
             <input type="radio" {name} value={d.id} bind:group={setup.choice} disabled={locked} />
             <span><strong>{d.title}</strong><small>{d.detail}</small></span>
           </label>
+          {#if nested && setup.choice === d.id}
+            <div class="under">
+              <a class="more" href={d.href} target="_blank" rel="noreferrer">{d.link}</a>
+              {@render credentials()}
+            </div>
+          {/if}
         {/each}
       </div>
-      {#each destinations.filter((d) => d.id === setup.choice) as d (d.id)}
-        <a class="more" href={d.href} target="_blank" rel="noreferrer">{d.link}</a>
-      {/each}
-      {@render credentials()}
+      {#if !nested}
+        {#each destinations.filter((d) => d.id === setup.choice) as d (d.id)}
+          <a class="more" href={d.href} target="_blank" rel="noreferrer">{d.link}</a>
+        {/each}
+        {@render credentials()}
+      {/if}
+    {:else if step === 'pick'}
+      <div class="choices" role="radiogroup" aria-label="Backup to restore">
+        {#each setup.remotes as b (b.name)}
+          <label class="pick" class:off={!b.recoverable}>
+            <input type="radio" name="{name}-remote" value={b.name} bind:group={setup.remote} disabled={!b.recoverable} />
+            <span><strong>{b.name}</strong><small>{b.last}{b.recoverable ? '' : setup.isBackblaze ? '. It uses a private encryption key, which Glaze can’t restore yet.' : '. No recovery key was set up, so it can’t be restored.'}</small></span>
+          </label>
+        {/each}
+      </div>
+    {:else if step === 'unlock'}
+      <div class="lines">
+        {#if setup.error}{@render problem(setup.error)}{/if}
+        <label class="line mono"><span>Recovery key</span><input placeholder="XXXX-XXXX-XXXX-…" spellcheck="false" autocapitalize="characters" autocomplete="off" bind:value={setup.typedKey} disabled={setup.busy} onkeydown={enter(() => setup.unlock())} /></label>
+        {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />Reading the list of files…</p>{/if}
+      </div>
+    {:else if step === 'ready'}
+      <div class="choices" role="radiogroup" aria-label="What next">
+        <label class="pick">
+          <input type="radio" name="{name}-then" value="files" bind:group={setup.then} />
+          <span><strong>Get files back</strong><small>Browse the backup and copy what you need. Nothing on the server changes.</small></span>
+        </label>
+        <label class="pick">
+          <input type="radio" name="{name}-then" value="continue" bind:group={setup.then} />
+          <span><strong>Continue this backup on this {machine}</strong><small>{ThisMachine} takes over, without uploading everything again. Only do this if the other {machine} no longer backs up: two can’t share one backup.</small></span>
+        </label>
+      </div>
     {:else if step === 'folders'}
       <ul class="folders">
         {#each setup.folders as path (path)}
@@ -205,6 +290,8 @@
       </ul>
       {#if starting}
         <p class="busy" role="status"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>
+      {:else if restoring}
+        <p class="note">Files in the backup that aren’t on this {machine} are marked as deleted. You can still restore them.</p>
       {:else if setup.purpose !== 'edit-folders'}
         <p class="note">{setup.isBackblaze ? os(setupDoneDetailBackblaze) : `Glaze backs up in the background. Find it in the ${terms[p].tray}.`}</p>
       {/if}
@@ -227,6 +314,7 @@
       {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />Creating your new recovery key…</p>{/if}
     {/if}
   </div>
+  </div>
 
   <footer>
     <!-- A sheet has no close button, so Cancel is on the left of every step before the end. -->
@@ -240,15 +328,33 @@
     <div class="row2">
       {#if step === 'code'}
         <button class="btn" onclick={() => setup.back()}>Back</button>
+      {:else if step === 'unlock'}
+        <button class="btn" disabled={setup.busy} onclick={() => { setup.error = null; setup.step = 'pick'; }}>Back</button>
+      {:else if step === 'ready'}
+        <button class="btn" onclick={() => (setup.step = 'pick')}>Back</button>
+      {:else if step === 'folders' && restoring && !starting}
+        <button class="btn" onclick={() => (setup.step = 'ready')}>Back</button>
       {/if}
       {#if step === 'signin'}
         <button class="btn primary" disabled={!setup.canSignIn} onclick={submit}>{label('Sign In')}</button>
       {:else if step === 'code'}
         <button class="btn primary" disabled={!setup.canSubmitAnswer} onclick={submit}>Continue</button>
+      {:else if step === 'pick'}
+        <!-- Backblaze needs no recovery key and can’t continue another computer’s backup: straight to the files. -->
+        {#if setup.isBackblaze}
+          <button class="btn primary" onclick={() => { setup.then = 'files'; setup.continueFromReady(); }}>{label('Browse Files')}</button>
+        {:else}
+          <button class="btn primary" onclick={() => { setup.error = null; setup.step = 'unlock'; }}>Continue</button>
+        {/if}
+      {:else if step === 'unlock'}
+        <button class="btn primary" disabled={!setup.canUnlock} onclick={() => setup.unlock()}>Continue</button>
+      {:else if step === 'ready'}
+        <button class="btn primary" onclick={() => setup.continueFromReady()}>{setup.then === 'files' ? label('Browse Files') : 'Continue'}</button>
       {:else if step === 'folders'}
         <button class="btn primary" disabled={!setup.folders.length || starting} onclick={() => setup.continueFromFolders()}>{starting ? 'Starting…' : startLabel}</button>
       {:else if step === 'new-key-intro'}
-        <button class="btn primary" disabled={setup.busy} onclick={() => setup.createNewKey()}>{label('Create New Key')}</button>
+        <!-- HIG, Buttons: a destructive button is never the default. -->
+        <button class="btn danger" disabled={setup.busy} onclick={() => setup.createNewKey()}>{label('Create New Key')}</button>
       {:else if step === 'recovery-key'}
         <button class="btn primary" disabled={!setup.canContinueRecovery} onclick={() => setup.continueFromRecoveryKey()}>Continue</button>
       {:else if step === 'done' && viewer}
@@ -270,8 +376,7 @@
   .choices, .lines { flex: none; border-radius: var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 1px var(--border); padding: 0 10px; }
   .pick { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; }
   .pick + .pick { border-top: 1px solid var(--separator); }
-  /* A radio group in a grouped macOS Form puts its buttons at the trailing edge. */
-  .pick input { order: 1; margin: 2px 0 0; accent-color: var(--accent); color-scheme: light; }
+  .pick input { margin: 2px 0 0; accent-color: var(--accent); color-scheme: light; }
   :global(.dark) .pick input { color-scheme: dark; }
   .pick span { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
   .pick strong { font-weight: 400; }
@@ -287,6 +392,24 @@
   .lines > .problem, .lines > .busy, .ask { min-height: 32px; margin: 0; padding: 0; align-items: center; }
   .ask { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-2); }
   .note { margin: 0; padding: 0 10px; font-size: 12px; color: var(--text-2); }
+  /* One height for both sides, so the switch doesn't move under the pointer. */
+  :global(.sheet) > .setup.steady { min-height: 500px; }
+  header.titled { align-items: center; }
+  header.titled h2 { margin: 0; }
+  .intro { margin: 14px 0 0; font-size: 13px; color: var(--text-2); }
+  .intro + .content { margin-top: 12px; }
+  .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  /* SwiftUI TabView: a bordered box with the tabs sitting on its top edge. */
+  .pane.tabbed { margin-top: -13px; padding: 12px 14px; border: 1px solid var(--separator); border-radius: 12px; }
+  .pane.tabbed .intro { margin-top: 12px; }
+  :global(.p-macos) .modes { position: relative; z-index: 1; }
+  :global(.p-macos) .modes > span :global(.g-seg) { background: color-mix(in srgb, var(--text) 8%, var(--bg-window)); }
+  .modes { display: flex; justify-content: center; margin-top: 16px; }
+  .modes > span { position: relative; display: inline-flex; }
+  .modes :global(button) { min-width: 84px; font-size: 13px; }
+  .modes em { position: absolute; left: calc(100% + 8px); top: 50%; translate: 0 -50%; padding: 0 5px; border-radius: 4px; background: var(--bg-selected); color: var(--text-2); font-size: 10px; font-style: normal; }
+  .pick.off { opacity: .55; }
+  .mono input { font: 12px ui-monospace, "SF Mono", Menlo, monospace; text-transform: uppercase; }
   .link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: default; }
   .problem { display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0 10px; font-size: 12px; color: var(--error); }
   .problem :global(.g-icon) { flex: none; margin-top: 1px; }
@@ -317,12 +440,21 @@
   }
   .btn.primary { background: var(--accent); color: var(--accent-text); font-weight: 500; }
   .btn:disabled { opacity: .4; pointer-events: none; }
+  .btn.danger { color: var(--error); }
+  /* macOS draws a destructive bordered button like any other; the point is that it isn't the default. */
+  :global(.p-macos) .btn.danger { color: var(--text); }
   .content > .row2 { align-self: flex-start; }
   .content > .center { align-self: center; }
 
-  /* macOS 26 (SetupView.swift): a tinted SF Symbol (no drawn disc), a grouped Form with a radio
-     group Picker and LabeledContent rows, standard bordered buttons;
-     the primary is the default action. */
+  /* macOS 26: a tinted SF Symbol (no drawn disc), plain radio buttons with the fields in a group
+     box indented under the selected one, standard bordered buttons; the primary is the default action. */
+  :global(.p-macos) .choices { background: none; box-shadow: none; padding: 0; }
+  :global(.p-macos) .pick { gap: 8px; padding: 6px 0; }
+  :global(.p-macos) .pick + .pick, :global(.p-macos) .under + .pick { border: 0; }
+  :global(.p-macos) .pick input { width: 14px; height: 14px; }
+  :global(.p-macos) .under { display: flex; flex-direction: column; gap: 8px; padding: 0 0 8px 22px; }
+  :global(.p-macos) .under .more { padding: 0; margin: -4px 0 0; }
+  :global(.p-macos) .note { padding: 0; }
   :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--accent); }
   :global(.p-macos) header > :global(.g-icon.done) { color: var(--ok); }
   :global(.p-macos) h2 { font-size: 22px; }
@@ -334,12 +466,18 @@
   /* Windows (Fluent): boxed text fields with a stronger bottom edge, tight corners, and dialog
      buttons together at the right with the primary one first. */
   :global(.p-windows) .choices, :global(.p-windows) .folders, :global(.p-windows) .key { border-radius: 4px; }
-  :global(.p-windows) .pick input, :global(.p-linux) .pick input, :global(.p-ios) .pick input { order: -1; }
+  /* A SelectorBar: left-aligned text items, the selected one underlined. */
+  :global(.p-windows) .modes { justify-content: flex-start; margin-top: 12px; }
+  :global(.p-windows) .modes :global(.g-seg) { background: none; box-shadow: none; padding: 0; gap: 16px; }
+  :global(.p-windows) .modes :global(button) { min-width: 0; padding: 0 2px; min-height: 30px; }
+  :global(.p-windows) .choices { background: none; box-shadow: none; padding: 0; }
+  :global(.p-windows) .pick { padding: 5px 0; }
+  :global(.p-windows) .pick + .pick { border: 0; }
+  :global(.p-windows) .under { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 8px 26px; }
   :global(.p-windows) .lines > :global(* + *) { border: 0; }
-  :global(.p-windows) .lines { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  :global(.p-windows) .line { min-height: 30px; border: 0; box-shadow: none; }
-  :global(.p-windows) .line > span { width: 70px; }
-  :global(.p-windows) .line input { text-align: left; padding: 4px 8px; border-radius: 4px; background: var(--control-bg); border: 1px solid var(--control-border); border-bottom-color: var(--text-3); }
+  :global(.p-windows) .lines { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  :global(.p-windows) .line { flex-direction: column; align-items: stretch; gap: 3px; border: 0; box-shadow: none; }
+  :global(.p-windows) .line input { flex: none; text-align: left; padding: 4px 8px; border-radius: 4px; background: var(--control-bg); border: 1px solid var(--control-border); border-bottom-color: var(--text-3); }
   :global(.p-windows) .line input:focus { border-bottom: 2px solid var(--accent); }
   :global(.p-windows) .note, :global(.p-windows) .more { padding: 0; }
   :global(.p-windows) footer { flex-direction: row-reverse; justify-content: flex-start; gap: 8px; }
@@ -350,8 +488,23 @@
   :global(.p-linux) .line { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 3px 0; }
   :global(.p-linux) .line > span { font-size: 11px; color: var(--text-2); }
   :global(.p-linux) .line input { text-align: left; padding: 0; }
+  /* The fields open inside the boxed list, under the selected row. */
+  :global(.p-linux) .under { padding: 0 0 4px 24px; }
+  :global(.p-linux) .under + .pick { border-top: 1px solid var(--separator); }
+  :global(.p-linux) .under .more { display: inline-block; padding: 0; margin: -4px 0 4px; }
+  :global(.p-linux) .under .lines { background: none; box-shadow: none; border-radius: 0; padding: 0; border-top: 1px solid var(--separator); }
+  /* AdwViewSwitcher: flat buttons in the header bar, the selected one filled softly. */
+  :global(.p-linux) .modes { margin: -16px -28px 18px; padding: 8px 0; border-bottom: 1px solid var(--separator); }
+  :global(.p-linux) .modes :global(.g-seg) { gap: 4px; }
+  :global(.p-linux) .modes :global(button) { background: none; border-radius: 8px; min-width: 100px; min-height: 30px; color: var(--text); }
+  :global(.p-linux) .modes :global(button[aria-checked='true']) { background: var(--bg-selected); }
+  header.bare { align-items: center; }
+  header.bare h2 { display: none; }
 
   :global(.p-ios) .choices, :global(.p-ios) .lines { border-radius: 12px; }
+  /* iOS has no radio buttons: the chosen row gets a checkmark. */
+  :global(.p-ios) .pick input { appearance: none; order: 1; width: 18px; height: 18px; }
+  :global(.p-ios) .pick input:checked::after { content: '✓'; color: var(--accent); font-size: 17px; font-weight: 600; line-height: 18px; }
   :global(.p-ios) .line { min-height: 40px; }
   :global(.p-ios) .btn { border-radius: 999px; padding: 10px 20px; }
   :global(.p-ios) .setup { padding: 0; background: transparent; }

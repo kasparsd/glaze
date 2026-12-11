@@ -4,6 +4,7 @@
   import { store } from '../../model/store.svelte';
   import * as f from '../../model/format';
   import { accountComputers, healthLabel, isAttention, osIcon, toneFor } from './computers';
+  import { symbols } from '../../model/contract';
 
   let { onopen }: { onopen?: () => void } = $props();
   const computers = $derived(accountComputers());
@@ -24,7 +25,8 @@
           <li class="tone-{toneFor(c.health)}">
             <Icon name={osIcon(c)} size={16} />
             <span class="name">{c.name}</span>
-            <span class="dot"></span>
+            <!-- A shape as well as a colour (HIG: Accessibility). -->
+            <span class="state" aria-label={healthLabel(c.health)}><Icon name={symbols[c.health]} size={14} /></span>
             <span class="when">{c.health === 'backing-up' || c.health === 'seeding' ? healthLabel(c.health) : f.ago(c.lastBackup, store.now)}</span>
           </li>
         {/each}
@@ -50,7 +52,8 @@
   li { display: flex; align-items: center; gap: 8px; font-size: 14px; }
   li :global(.g-icon) { color: var(--text-2); }
   .name { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
+  .state { display: flex; }
+  .state :global(.g-icon) { color: var(--tone); }
   .when { color: var(--text-2); font-size: 13px; min-width: 86px; text-align: right; }
   .out { margin: 0; color: var(--text-2); font-size: 14px; }
   .grid { display: grid; grid-template-columns: repeat(4, 62px); justify-content: space-between; row-gap: 30px; margin-top: 30px; }

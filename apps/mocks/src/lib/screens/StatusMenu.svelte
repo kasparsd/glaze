@@ -1,21 +1,11 @@
 <script lang="ts">
   /**
-   * The menu bar / tray panel. It mirrors the implemented macOS menu
-   * (apps/glaze-macos/Sources/GlazeUI/MenuView.swift) section by section:
-   *
-   *   status header (shape, headline, one-line detail)
-   *   one row per backup (name, last upload, files waiting, problems, Backblaze note)
-   *   hint (Full Disk Access only)
-   *   the one primary action the state calls for
-   *   Back Up Now (Full Disk Access only), Pause Backups (a switch on macOS)
-   *   Restore Files…, Open Logs…
-   *   Quit
-   *
-   * Windows and Linux reuse it with their own button wording; the set never differs.
-   * The CPU sparkline, progress bar, Settings… and Open Glaze that earlier mocks had
-   * are not in the app: they are Future and live in the Settings mock only.
+   * The menu bar / tray menu. On macOS it mirrors the app's system menu
+   * (apps/glaze-macos/Sources/GlazeUI/MenuView.swift): dimmed status lines, then commands,
+   * ending in Settings… and Quit. Windows and Linux (not built) show a panel with the same
+   * information and commands in their own wording.
    */
-  import { Icon, Toggle } from '../ui';
+  import { Icon } from '../ui';
   import type { Purpose } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
   import { status } from '../model/status';
@@ -40,7 +30,8 @@
   const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
   /** Design: with several backups, each row says where it goes and opens in Settings › Backups. */
   const several = $derived(p === 'macos' && backups.length > 1);
-  const quitKey = p === 'macos' ? '⌘Q' : p === 'linux' ? 'Ctrl+Q' : '';
+  const canRestore = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze'));
+  const quitKey = p === 'linux' ? 'Ctrl+Q' : '';
 
   function privacy() {
     // The app opens System Settings; the mock can only say so.
@@ -49,6 +40,75 @@
   }
 </script>
 
+{#snippet info(text: string, icon?: string)}
+  <p class="info">{#if icon}<Icon name={icon} size={13} />{/if}<span>{text}</span></p>
+{/snippet}
+{#snippet item(text: string, run?: () => void, disabled = false, key = '', checked = false)}
+  <button role="menuitem" class="item" {disabled} onclick={run}>
+    <span class="tick">{checked ? '✓' : ''}</span>{text}{#if key}<kbd>{key}</kbd>{/if}
+  </button>
+{/snippet}
+
+{#if p === 'macos'}
+<div class="mac" role="menu">
+  {@render info(s.headline, s.icon)}
+  {@render info(s.detail)}
+
+  {#each backups as b (b.name)}
+    <hr />
+    {#if several}
+      {@render item(`${b.name} — ${destinationName(b)}`, () => onbackups?.(b.name))}
+    {:else}
+      {@render info(b.destination === 'backblaze' ? `${b.name} — Backblaze` : b.name)}
+    {/if}
+    {@render info(backupDetailLine(b, nowMs))}
+    {#if working && b.pending > 0 && b.files > 0}{@render info(`${Math.floor(((b.files - b.pending) * 100) / b.files)}% done`)}{/if}
+    {#each backupProblems(b, working) as t (t)}{@render info(t, 'alert-triangle')}{/each}
+    {#each absentDriveTexts(b) as t (t)}{@render info(t, 'hard-drive')}{/each}
+    {#if b.destination === 'backblaze' && !several}{@render info(backblazeNote, 'info')}{/if}
+  {/each}
+
+  {#if kind === 'needs-full-disk-access'}<hr />{@render info(fullDiskAccessHint)}{/if}
+  {#if store.pendingKey || store.updateNeeded || store.message}
+    <hr />
+    {#if store.pendingKey}{@render info(recoveryKeyNotSavedTitle, 'key')}{/if}
+    {#if store.updateNeeded}{@render info(updateGlazeNote, 'download')}{/if}
+    {#if store.message}{@render info(store.message.text, store.message.isError ? 'x-circle' : 'check-circle')}{/if}
+  {/if}
+
+  <hr />
+  {#if kind === 'not-set-up'}{@render item(L.setUp, () => onsetup?.())}
+  {:else if kind === 'needs-setup-finish'}{@render item(L.finishSetup, () => onsetup?.('finish'))}
+  {:else if kind === 'moved'}{@render item(L.takeOver, () => store.takeOver())}
+  {:else if kind === 'daemon-stopped'}{@render item(L.start, () => (store.incomplete ? onsetup?.('finish') : store.startService()), store.working)}
+  {:else if kind === 'needs-full-disk-access'}{@render item(L.openPrivacy, privacy)}
+  {:else if store.isPaused}{@render item(L.resume, () => store.togglePause(), !store.canAct)}
+  {:else}{@render item(store.working ? L.working : L.backUpNow, () => store.backUpNow(), !store.canAct)}
+  {/if}
+  {#if kind === 'needs-full-disk-access'}{@render item(L.backUpNow, () => store.backUpNow(), !store.canAct)}{/if}
+  {#if !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(kind)}
+    {@render item(L.pause, () => store.togglePause(), !store.canAct, '', store.isPaused)}
+  {/if}
+  {@render item(L.restore, () => (onrestore ? onrestore() : store.restoreFile()), !canRestore)}
+  {@render item(L.logs, () => store.openLogs())}
+
+  {#if store.pendingKey || several || canEdit}
+    <hr />
+    {#if store.pendingKey}{@render item(L.showKey, () => onsetup?.('new-key'))}{/if}
+    {#if several}
+      {@render item('Add Backup…', () => onadd?.())}
+      {@render item('Manage Backups…', () => onbackups?.())}
+    {:else if canEdit}
+      {@render item(L.chooseFolders, () => onsetup?.('edit-folders'))}
+      {@render item(L.newKey, () => onsetup?.('new-key'))}
+    {/if}
+  {/if}
+
+  <hr />
+  {@render item('Settings…', () => onbackups?.(), false, '⌘,')}
+  {@render item(L.quit, undefined, false, '⌘Q')}
+</div>
+{:else}
 <div class="menu">
   <header class="tone-{s.tone}">
     <Icon name={s.icon} size={30} />
@@ -64,10 +124,8 @@
       {#each backups as b (b.name)}
         <div class="backup">
           <div class="name">
-            <strong>{several ? b.name : name(b.name)}</strong>
-            {#if several}<span class="dest">{destinationName(b)}</span>
-              <button class="info" aria-label="Show {b.name}" onclick={() => onbackups?.(b.name)}><Icon name="chevron-right" size={12} /></button>
-            {:else if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
+            <strong>{name(b.name)}</strong>
+            {#if b.destination === 'backblaze'}<span class="cap">Backblaze</span>{/if}
           </div>
           <span class="line">{backupDetailLine(b, nowMs)}</span>
           {#each backupProblems(b, working) as t (t)}
@@ -76,7 +134,7 @@
           {#each absentDriveTexts(b) as t (t)}
             <span class="note quiet"><Icon name="hard-drive" size={11} />{t}</span>
           {/each}
-          {#if b.destination === 'backblaze' && !several}
+          {#if b.destination === 'backblaze'}
             <span class="note quiet"><Icon name="info" size={11} />{backblazeNote}</span>
           {/if}
         </div>
@@ -116,23 +174,12 @@
     {#if kind === 'needs-full-disk-access'}
       <button class="row" disabled={!store.canAct} onclick={() => store.backUpNow()}><Icon name="upload" size={15} />{L.backUpNow}</button>
     {/if}
-    {#if p === 'macos'}
-      {#if !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(kind)}
-        <!-- A standard Toggle (switch style): on while paused. -->
-        <div class="row switch"><Icon name="pause-circle" size={15} />{L.pause}<span class="grow"></span>
-          <Toggle checked={store.isPaused} label={L.pause} onchange={() => store.canAct && store.togglePause()} /></div>
-      {/if}
-    {:else if !store.isPaused}
+    {#if !store.isPaused}
       <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
     {/if}
-    <button class="row" disabled={!store.report.backups.some((b) => b.registered && b.destination === 'glaze')} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
+    <button class="row" disabled={!canRestore} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
     <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
-    {#if several}
-      <hr />
-      {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
-      <button class="row" onclick={() => onadd?.()}><Icon name="plus" size={15} />Add Backup…</button>
-      <button class="row" onclick={() => onbackups?.()}><Icon name="sliders" size={15} />Manage Backups…</button>
-    {:else if store.pendingKey || canEdit}
+    {#if store.pendingKey || canEdit}
       <hr />
       {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
       {#if canEdit}
@@ -144,6 +191,7 @@
     <button class="row"><Icon name="power" size={15} />{L.quit}{#if quitKey}<kbd>{quitKey}</kbd>{/if}</button>
   </div>
 </div>
+{/if}
 
 <style>
   .menu { display: flex; flex-direction: column; width: 100%; }
@@ -159,7 +207,6 @@
   .name { display: flex; align-items: center; gap: 6px; }
   .name strong { font-size: 13px; font-weight: 500; }
   .dest { font-size: 11.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .info { margin-left: auto; padding: 0; color: var(--text-2); display: flex; }
   .cap { font-size: 10px; font-weight: 500; color: var(--text-2); padding: 1px 5px; border-radius: 99px; background: var(--bg-selected); }
   .line, .note { font-size: 11.5px; color: var(--text-2); }
   .note { display: flex; align-items: baseline; gap: 5px; color: var(--text); }
@@ -188,20 +235,15 @@
   .row:hover :global(.g-icon), .row:hover kbd { color: inherit; }
   hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 0; }
 
-  /* macOS 26 (MenuView.swift): a MenuBarExtra in .window style, so the system draws the glass panel.
-     Inside: a tinted SF Symbol (no drawn badge), a standard borderedProminent button, borderless Button rows
-     (no custom hover highlight: no standard style provides one in a window panel), a Toggle for Pause. */
-  :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--tone); }
-  :global(.p-macos) header.tone-muted > :global(.g-icon) { color: var(--text-2); }
-  :global(.p-macos) .backups { gap: 12px; }
-  :global(.p-macos) .primary { border-radius: 999px; padding: 9px 0; }
-  :global(.p-macos) .actions { gap: 0; padding: 8px 8px 8px; }
-  :global(.p-macos) .row { padding: 5px 8px; border-radius: 8px; }
-  :global(.p-macos) .row:hover { background: none; color: var(--text); }
-  :global(.p-macos) .row:hover :global(.g-icon), :global(.p-macos) .row:hover kbd { color: var(--text-2); }
-  :global(.p-macos) .row.switch { pointer-events: auto; }
-  .grow { flex: 1; }
-  :global(.p-macos) .div { margin: 0 16px; }
+  /* macOS: a system menu. */
+  .mac { display: flex; flex-direction: column; width: 100%; padding: 5px; box-sizing: border-box; font-size: 13px; }
+  .mac hr { margin: 5px 10px; }
+  .mac .info { display: flex; gap: 6px; align-items: flex-start; margin: 0; padding: 3px 10px 3px 22px; color: var(--text-2); }
+  .mac .info :global(.g-icon) { flex: none; margin-top: 2px; }
+  .item { display: flex; align-items: center; padding: 3px 10px 3px 6px; border-radius: 6px; color: var(--text); }
+  .item:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+  .item:hover:not(:disabled) kbd { color: inherit; }
+  .tick { width: 16px; flex: none; }
 
   :global(.p-windows) .row { padding: 8px 10px; border-radius: 4px; }
   :global(.p-windows) .row:hover { background: var(--bg-hover); color: var(--text); }

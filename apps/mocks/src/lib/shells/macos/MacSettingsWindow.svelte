@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * A macOS Settings window with a sidebar (SwiftUI `Settings` + `NavigationSplitView`): app-wide
-   * panes first, then a Backups section with one row per backup and + / − under it.
+   * panes first, then a Backups section with one row per backup. Add Backup is in the toolbar
+   * (HIG: Sidebars, no key actions at the bottom); Remove is on the backup's page and its row menu.
    */
   import type { Snippet } from 'svelte';
   import { Icon } from '../../ui';
@@ -24,8 +25,11 @@
 
   const open = (name: string) => { backupsView.selected = name; backupsView.removing = false; onpane('backups'); };
   const add = () => (backups.length ? onadd?.() : onsetup?.(null));
-  const remove = () => { onpane('backups'); backupsView.removing = true; };
+  const remove = (name: string) => { open(name); backupsView.removing = true; };
+  let rowMenu = $state<{ name: string; x: number; y: number } | null>(null);
 </script>
+
+<svelte:window onclick={() => (rowMenu = null)} />
 
 <div class="win" role="dialog" aria-label="Settings">
   <aside>
@@ -33,7 +37,7 @@
     <nav aria-label="Settings">
       {#each macPanes as p (p.id)}
         <button class="row" class:active={p.id === current} aria-pressed={p.id === current} onclick={() => onpane(p.id)}>
-          <span class="ico tone-{p.tone}"><Icon name={p.icon} size={12} /></span>
+          <span class="ico"><Icon name={p.icon} size={15} /></span>
           {p.label}
           {#if p.id === 'activity' && issueCount}<span class="count">{issueCount}</span>{/if}
         </button>
@@ -42,8 +46,9 @@
       <h2>Backups</h2>
       {#each backups as b (b.name)}
         {@const active = current === 'backups' && b === selected}
-        <button class="row backup" class:active aria-pressed={active} onclick={() => open(b.name)}>
-          <span class="ico tone-busy"><Icon name={b.destination === 'backblaze' ? 'cloud' : 'server'} size={12} /></span>
+        <button class="row backup" class:active aria-pressed={active} onclick={() => open(b.name)}
+          oncontextmenu={(e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); rowMenu = { name: b.name, x: 40, y: e.currentTarget.offsetTop + r.height - 6 }; }}>
+          <span class="ico"><Icon name={b.destination === 'backblaze' ? 'cloud' : 'server'} size={15} /></span>
           <span class="name"><span>{b.name}</span><small>{backupsView.paused[b.name] ? 'Paused' : destinationName(b)}</small></span>
           {#if backupProblems(b).length}<Icon name="alert-triangle" size={13} class="warn" />{/if}
         </button>
@@ -51,13 +56,14 @@
         <p>No backups yet</p>
       {/each}
     </nav>
-    <div class="addremove">
-      <button aria-label="Add Backup" title="Add Backup…" onclick={add}>+</button>
-      <button aria-label="Remove Backup" title="Remove Backup…" disabled={current !== 'backups' || !selected} onclick={remove}>−</button>
-    </div>
+    {#if rowMenu}
+      <div class="ctx" role="menu" style:left="{rowMenu.x}px" style:top="{rowMenu.y}px">
+        <button role="menuitem" onclick={() => remove(rowMenu!.name)}>Remove Backup…</button>
+      </div>
+    {/if}
   </aside>
   <main>
-    <header><strong>{title}</strong></header>
+    <header><strong>{title}</strong>{#if backups.length}<button class="add" aria-label="Add Backup" title="Add Backup…" onclick={add}>+</button>{/if}</header>
     <div class="content">{@render children()}</div>
   </main>
 </div>
@@ -74,18 +80,19 @@
   nav p { margin: 2px 7px; font-size: 12px; color: var(--text-2); }
   .row { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 7px; border: 0; background: none; border-radius: 6px; text-align: left; }
   .row.active { background: var(--bg-selected); }
-  .ico { flex: none; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: #fff; background: var(--tone, #8e8e93); }
-  .tone-none { --tone: #8e8e93; }
+  .ico { flex: none; width: 20px; height: 20px; display: grid; place-items: center; color: var(--accent); }
   .name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .name > span, small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   small { font-size: 11px; color: var(--text-2); }
   .row :global(.g-icon.warn) { flex: none; color: var(--warn); }
   .count { margin-left: auto; font-size: 11px; color: var(--text-2); }
-  .addremove { display: flex; padding: 4px 12px 8px; }
-  .addremove button { width: 26px; height: 22px; border: 0; background: none; font-size: 16px; line-height: 1; }
-  .addremove button:disabled { opacity: .35; }
+  aside { position: relative; }
+  .ctx { position: absolute; z-index: 3; padding: 4px; border-radius: 10px; background: var(--bg-window); box-shadow: var(--shadow-window), 0 0 0 .5px var(--border); }
+  .ctx button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; font-size: 13px; white-space: nowrap; }
+  .ctx button:hover { background: var(--accent); color: var(--accent-text); }
+  .add { margin-left: auto; width: 30px; height: 28px; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); font-size: 18px; line-height: 1; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  header { flex: none; height: 52px; display: flex; align-items: center; padding: 0 24px; }
+  header { flex: none; height: 52px; display: flex; align-items: center; padding: 0 16px 0 24px; }
   header strong { font-size: 15px; font-weight: 600; }
   .content { flex: 1; min-height: 0; }
 </style>

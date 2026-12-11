@@ -12,7 +12,7 @@
 
   const p = usePlatform();
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, onrestore }: { onclose: () => void; onrestore?: () => void } = $props();
 
   /** Asks first while a recovery key is unconfirmed. */
   function cancel() { if (setup.requestClose()) { setup.keepUnfinished(); setup.reset(); onclose(); } }
@@ -25,15 +25,16 @@
 
 <div class="scrim" use:modal>
   <div class="sheet" role="dialog" aria-modal="true" aria-label="Set up a backup" inert={setup.closePrompt}>
-    <SetupFlow {onclose} oncancel={cancel} />
+    <SetupFlow {onclose} {onrestore} oncancel={cancel} />
   </div>
   {#if setup.closePrompt}
     <div class="scrim over">
       <div class="alert" role="alertdialog" aria-label={recoveryKeyNotSavedTitle}>
         <strong>{recoveryKeyNotSavedTitle}</strong>
         <p>{osText(p, recoveryKeyNotSavedDetail)}</p>
-        <button class="primary" use:focusSoon onclick={() => setup.showKeyAgain()}>{buttonLabel(p, 'Show Key Again')}</button>
-        <button onclick={closeAnyway}>{buttonLabel(p, 'Close Anyway')}</button>
+        <!-- HIG, Alerts: with a destructive action, offer Cancel and don't make it the default. -->
+        <button class="danger" onclick={closeAnyway}>{buttonLabel(p, 'Close Anyway')}</button>
+        <button use:focusSoon onclick={() => setup.showKeyAgain()}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -50,7 +51,7 @@
   .alert { width: 300px; padding: 20px; border-radius: 18px; background: var(--bg-window); box-shadow: var(--shadow-window); display: flex; flex-direction: column; gap: 8px; }
   .alert p { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
   .alert button { padding: 6px 0; border: 0; border-radius: 999px; background: var(--bg-selected); color: var(--text); font: inherit; font-size: 13px; }
-  .alert button.primary { background: var(--accent); color: var(--accent-text); }
+  .alert button.danger { color: var(--error); }
   /* Windows ContentDialog and AdwAlertDialog put the buttons side by side. */
   :global(.p-windows) .alert, :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }
   :global(.p-windows) .alert > :not(button), :global(.p-linux) .alert > :not(button) { grid-column: 1 / -1; }

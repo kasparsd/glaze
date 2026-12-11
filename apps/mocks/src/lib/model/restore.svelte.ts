@@ -73,27 +73,30 @@ class RestoreStore {
   restoring = $state(false);
   loadError = $state<string | null>(null);
 
+  /** Future: another computer's backup, unlocked just to get files from. */
+  borrowed = $state<{ name: string; sources: string[] } | null>(null);
   /** Glaze backups that can restore (Backblaze can't yet). */
-  get backups() { return store.report.backups.filter((b) => b.registered && b.destination === 'glaze'); }
+  get backups(): { name: string; sources: string[] }[] {
+    return this.borrowed ? [this.borrowed] : store.report.backups.filter((b) => b.registered && b.destination === 'glaze');
+  }
   get roots(): string[] { return this.backups[0]?.sources ?? []; }
 
   /** Start at the top of the backup: one folder opens straight away, several show a list. */
   reset() {
     this.folder = this.roots.length === 1 ? this.roots[0] : null;
-    this.search = ''; this.selection = null; this.selectedVersion = null; this.outcome = null; this.loadError = null; this.forwardStack = [];
+    this.search = ''; this.selection = null; this.selectedVersion = null; this.outcome = null; this.loadError = null; this.backStack = []; this.forwardStack = [];
   }
 
-  get canGoUp() {
-    return this.folder !== null && !(this.roots.length <= 1 && this.roots.includes(this.folder));
-  }
   get title() {
-    if (this.folder === null) return 'Restore Files';
+    if (this.folder === null) return this.borrowed ? `Restore from ${this.borrowed.name}` : 'Restore Files';
     return this.folder === HOME ? 'Home folder' : basename(this.folder) || this.folder;
   }
   private display(p: string) { return p === HOME ? 'Home folder' : basename(p) || p; }
 
-  /** Places left with Back, newest last: Forward returns to them. */
-  forwardStack = $state<string[]>([]);
+  /** Places visited and left, newest last. `null` is the top. */
+  backStack = $state<(string | null)[]>([]);
+  forwardStack = $state<(string | null)[]>([]);
+  get canGoBack() { return this.backStack.length > 0; }
   get canGoForward() { return this.forwardStack.length > 0; }
   /** The toolbar's Details button shows or hides the inspector. */
   showInspector = $state(true);
@@ -102,20 +105,28 @@ class RestoreStore {
     if (this.folder === null) return this.roots.length > 1 ? '' : null;
     return this.roots.find((r) => inside(r, this.folder!)) ?? this.folder;
   }
-  openTop() { if (this.roots.length > 1) { this.folder = null; this.search = ''; this.selection = null; this.outcome = null; this.forwardStack = []; } }
-
-  open(path: string) { this.folder = path; this.search = ''; this.selection = null; this.outcome = null; this.forwardStack = []; }
-  goUp() {
-    if (this.folder === null || !this.canGoUp) return;
+  private show(folder: string | null) { this.folder = folder; this.search = ''; this.selection = null; this.outcome = null; }
+  private visit(folder: string | null) {
+    if (folder === this.folder) return this.show(folder);
+    this.backStack = [...this.backStack, this.folder];
+    this.forwardStack = [];
+    this.show(folder);
+  }
+  openTop() { if (this.roots.length > 1) this.visit(null); }
+  open(path: string) { this.visit(path); }
+  goBack() {
+    if (!this.canGoBack) return;
+    const to = this.backStack.at(-1)!;
+    this.backStack = this.backStack.slice(0, -1);
     this.forwardStack = [...this.forwardStack, this.folder];
-    this.folder = this.roots.includes(this.folder) ? null : dirname(this.folder);
-    this.search = ''; this.selection = null;
+    this.show(to);
   }
   goForward() {
-    const next = this.forwardStack.at(-1);
-    if (next === undefined) return;
+    if (!this.canGoForward) return;
+    const to = this.forwardStack.at(-1)!;
     this.forwardStack = this.forwardStack.slice(0, -1);
-    this.folder = next; this.search = ''; this.selection = null;
+    this.backStack = [...this.backStack, this.folder];
+    this.show(to);
   }
   displayName(p: string) { return this.display(p); }
 

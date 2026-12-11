@@ -16,9 +16,24 @@
   const dateTime = (s: number) => new Date(s * 1000).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   // Opening the window starts at the top of the backup.
   onMount(() => restore.reset());
-  const rows = $derived(restore.rows);
+  type Column = 'name' | 'date' | 'size';
+  const columns: { id: Column; label: string; css: string }[] = [
+    { id: 'name', label: 'Name', css: '' }, { id: 'date', label: 'Date Modified', css: 'd' }, { id: 'size', label: 'Size', css: 'z' },
+  ];
+  /** Unsorted until a heading is clicked: folders first. */
+  let sort = $state<{ by: Column | null; down: boolean }>({ by: null, down: false });
+  const sortBy = (by: Column) => (sort = { by, down: sort.by === by && !sort.down });
+  const key = (r: (typeof restore.rows)[number]) => (sort.by === 'date' ? r.file?.mtime ?? 0 : r.folder ? r.fileCount : r.file?.size ?? 0);
+  const rows = $derived.by(() => {
+    if (!sort.by) return restore.rows;
+    const list = [...restore.rows].sort((a, b) => (sort.by === 'name' ? a.name.localeCompare(b.name, 'en', { numeric: true }) : key(a) - key(b)));
+    return sort.down ? list.reverse() : list;
+  });
+  let menu = $state<{ path: string; folder: boolean; x: number; y: number } | null>(null);
   const file = $derived(restore.selectedFile);
 </script>
+
+<svelte:window onclick={() => (menu = null)} />
 
 <div class="browser">
   {#if sidebar}
@@ -46,12 +61,19 @@
       </div>
     {:else}
       <table>
-        <thead><tr><th>Name</th><th class="d">Date Modified</th><th class="z">Size</th></tr></thead>
+        <thead><tr>
+          {#each columns as c (c.id)}
+            <th class={c.css} aria-sort={sort.by === c.id ? (sort.down ? 'descending' : 'ascending') : 'none'}>
+              <button class="head" onclick={() => sortBy(c.id)}>{c.label}{#if sort.by === c.id}<span>{sort.down ? '⌄' : '⌃'}</span>{/if}</button>
+            </th>
+          {/each}
+        </tr></thead>
         <tbody>
           {#each rows as r (r.path)}
             <tr class:sel={restore.selection === r.path} class:gone={r.deleted}
               onclick={() => (r.folder ? (restore.selection = r.path) : restore.select(r.path))}
-              ondblclick={() => r.folder && restore.open(r.path)}>
+              ondblclick={() => r.folder && restore.open(r.path)}
+              oncontextmenu={(e) => { e.preventDefault(); if (r.folder) restore.selection = r.path; else restore.select(r.path); menu = { path: r.path, folder: r.folder, x: e.offsetX + 24, y: (e.currentTarget as HTMLElement).offsetTop + 22 }; }}>
               <td>
                 <span class="nm">
                   <Icon name={r.folder ? 'folder' : 'file'} size={16} />
@@ -70,6 +92,15 @@
           {/each}
         </tbody>
       </table>
+      {#if menu}
+        <div class="ctx" role="menu" style:left="{menu.x}px" style:top="{menu.y}px">
+          {#if menu.folder}
+            <button role="menuitem" onclick={() => restore.open(menu!.path)}>Open</button>
+          {:else}
+            <button role="menuitem" disabled={!restore.canRestore} onclick={() => restore.restore()}>Restore</button>
+          {/if}
+        </div>
+      {/if}
     {/if}
   </section>
 
@@ -129,7 +160,11 @@
   .side button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 0; border-radius: 8px; background: none; font: inherit; color: var(--text); text-align: left; cursor: default; }
   .side button.sel { background: var(--bg-selected); }
   .side :global(.g-icon) { color: var(--accent); }
-  .list { flex: 1; min-width: 0; overflow: auto; background: var(--bg-content); }
+  .list { position: relative; flex: 1; min-width: 0; overflow: auto; background: var(--bg-content); }
+  .head { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: default; }
+  .ctx { position: absolute; z-index: 3; min-width: 120px; padding: 4px; border-radius: 10px; background: var(--bg-window); box-shadow: var(--shadow-window), 0 0 0 .5px var(--border); }
+  .ctx button { width: 100%; text-align: left; border: 0; background: none; padding: 4px 12px; border-radius: 6px; font: inherit; font-size: 13px; color: var(--text); }
+  .ctx button:hover { background: var(--accent); color: var(--accent-text); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 12px; color: var(--text-2); padding: 5px 10px; background: var(--bg-content); border-bottom: 1px solid var(--separator); }
   td { padding: 5px 10px; white-space: nowrap; color: var(--text); }
