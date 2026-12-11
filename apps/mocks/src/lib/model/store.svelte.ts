@@ -22,7 +22,7 @@ export const scenarios = {
   'needs-attention': { label: 'Needs attention', future: false, blurb: 'A health condition other than “pending”; the first one is the subtitle.' },
   'full-disk-access': { label: 'Full Disk Access', future: false, blurb: 'Files can’t be read: macOS needs Full Disk Access. Opens Privacy Settings.' },
   'daemon-stopped': { label: 'Daemon stopped', future: false, blurb: 'The background daemon isn’t running. “Start Glaze Backups” installs the service.' },
-  'not-set-up': { label: 'Not set up', future: false, blurb: 'No registered backup yet. “Set Up Glaze…” opens setup over Settings.' },
+  'not-set-up': { label: 'Not set up', future: false, blurb: 'No registered backup yet. “Set Up Glaze…” opens setup.' },
   backblaze: { label: 'Backblaze alongside', future: false, blurb: 'Destination backblaze: “Uploaded to Backblaze”, never “backed up”. The Backblaze app still protects this Mac.' },
   mixed: { label: 'Server + Backblaze', future: false, blurb: 'A Glaze server backup and a Backblaze upload side by side: “Backed up to your server · Uploaded to Backblaze”, with a blue (never green) badge.' },
   'first-backup': { label: 'First backup', future: false, blurb: 'Nothing has completed yet: “First backup in progress” with the files left. The engine reports it as pending progress; a legacy “no completed backup recorded” is progress too.' },

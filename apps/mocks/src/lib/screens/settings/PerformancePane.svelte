@@ -5,6 +5,8 @@
   import PaneHeader from './PaneHeader.svelte';
 
   const p = usePlatform();
+  /** A grouped Form on macOS has no icons beside its controls; Windows settings cards do. */
+  const icon = (name: string) => (p === 'macos' ? undefined : name);
   const s = store.settings;
   const cpu = $derived(store.engine.cpu);
   const avg = $derived(cpu.reduce((a, b) => a + b, 0) / cpu.length);
@@ -25,14 +27,14 @@
 </Group>
 
 <Group title="Speed" footer={blurb[s.performance]}>
-  <Row title="When uploading" icon="gauge">
+  <Row title="When uploading" icon={icon('gauge')}>
     {#snippet trailing()}
       <Segmented value={s.performance} onchange={(v) => (s.performance = v)} options={[
         { value: 'gentle', label: 'Gentle' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' },
       ]} />
     {/snippet}
   </Row>
-  <Row title="Limit upload speed" icon="upload">
+  <Row title="Limit upload speed" icon={icon('upload')}>
     {#snippet trailing()}
       <Select value={limit} onchange={(v) => (s.bandwidthLimit = v === 'none' ? null : Number(v))} options={[
         { value: 'none', label: 'No limit' }, { value: '5', label: '5 Mbit/s' }, { value: '20', label: '20 Mbit/s' }, { value: '50', label: '50 Mbit/s' },
@@ -42,10 +44,10 @@
 </Group>
 
 <Group title="Pause automatically">
-    <Row title="On battery power" subtitle="Resumes when you plug in." icon="battery">
+    <Row title="On battery power" subtitle="Resumes when you plug in." icon={icon('battery')}>
       {#snippet trailing()}<Toggle checked={s.pauseOnBattery} onchange={(v) => (s.pauseOnBattery = v)} />{/snippet}
     </Row>
-  <Row title={p === 'macos' ? 'On Low Data Mode networks' : 'On metered connections'} subtitle="Phone hotspots and capped plans." icon="wifi">
+  <Row title={p === 'macos' ? 'On Low Data Mode networks' : 'On metered connections'} subtitle="Phone hotspots and capped plans." icon={icon('wifi')}>
     {#snippet trailing()}<Toggle checked={s.pauseOnMetered} onchange={(v) => (s.pauseOnMetered = v)} />{/snippet}
   </Row>
 </Group>

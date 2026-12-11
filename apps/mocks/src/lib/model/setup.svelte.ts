@@ -5,8 +5,8 @@ import {
 } from './contract';
 
 /**
- * The setup flow. First run starts with what the person came to do (design, not built); from sign-in on it is the
- * implemented flow (apps/glaze-macos/Sources/GlazeCore/SetupCoordinator.swift):
+ * The setup flow. First run starts with what the person came to do (of the answers, only a new backup is
+ * built; the rest is design). It is the implemented flow (apps/glaze-macos/Sources/GlazeCore/SetupCoordinator.swift):
  *
  *   sign in (+ code on the same page) → recovery key → folders (starts the backup there, then closes)
  *
@@ -37,8 +37,8 @@ export const setupSteps: { id: SetupStepId; label: string }[] = [
 
 /** Gallery jump targets: the steps plus two snapshot variants. */
 export const setupJumps = [
-  { id: 'welcome', label: 'Welcome (Future)' },
-  { id: 'welcome-takeover', label: 'Welcome, Backblaze app installed (Future)' },
+  { id: 'welcome', label: 'Welcome' },
+  { id: 'welcome-takeover', label: 'Welcome, Backblaze app installed' },
   { id: 'takeover', label: 'Take over from the Backblaze app (Future)' },
   setupSteps[0],
   { id: 'password-error', label: 'Sign in (wrong password)' },

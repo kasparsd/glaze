@@ -95,6 +95,8 @@ typealias SetupFixture = (String, SetupCoordinator)
 @MainActor func setupFixtures() -> [SetupFixture] {
     let key = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
     return [
+        ("setup-welcome", .fixture(step: .welcome)),
+        ("setup-welcome-backblaze-app", .fixture(step: .welcome, hasBackblazeApp: true)),
         ("setup-signin", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com", password: "hunter22")),
         ("setup-signin-server", .fixture(step: .signIn, serverURL: "https://backup.example.com")),
         ("setup-password-error", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com",
@@ -251,7 +253,7 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
             let store = StatusStore(report: report(DaemonInfo(), backups),
                                     pendingRecoveryKey: pending ? unsavedKey : nil, now: { now })
             store.selectedBackup = selected
-            captureWindow(SettingsView(store: store) { SetupCoordinator(runner: nil) },
+            captureWindow(SettingsView(store: store),
                           title: "Glaze Settings", size: NSSize(width: 720, height: 500),
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
@@ -261,7 +263,7 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
                       size: NSSize(width: 1040, height: 600), name: name, dark: false)
     }
     for (name, coordinator) in setupFixtures() {
-        for dark in (name == "setup-signin" ? [false, true] : [false]) {
+        for dark in (["setup-signin", "setup-welcome-backblaze-app"].contains(name) ? [false, true] : [false]) {
             captureWindow(SetupView(setup: coordinator), title: "Set Up Glaze", size: nil,
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }

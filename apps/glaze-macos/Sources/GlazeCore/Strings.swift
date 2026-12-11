@@ -50,6 +50,25 @@ public enum Strings {
 
     // MARK: Setup
 
+    public static let welcomeTitle = "Welcome to Glaze"
+    public static let welcomeQuestion = "What would you like to do?"
+    public static let backUpTitle = "Back Up This Computer"
+    public static let backUpQuestion = "Where should Glaze keep your backup?"
+
+    public static let notBuiltTitle = "This isn’t built yet"
+    public static let notBuiltDetail = "For now, Glaze can only start a new backup."
+    public static let welcomeIntro = "Glaze keeps a copy of your files in your Backblaze account or on your own server. You can also get files back from a backup you already have."
+
+    /// A choice on the welcome screen: one line, as in Migration Assistant.
+    public static func intentTitle(_ intent: SetupCoordinator.Intent, hasBackblazeApp: Bool) -> String {
+        switch intent {
+        case .takeover: return "Take over from the Backblaze app"
+        case .backup: return hasBackblazeApp ? "Start a new backup" : "Back up this computer"
+        case .restore: return "Restore files"
+        case .replace: return "Replace a computer"
+        }
+    }
+
     public static let backblazeChoiceTitle = "Backblaze"
     public static let backblazeChoiceDetail = "Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed."
     public static let backblazeAddDetail = "Each backup counts as a separate computer, which may need its own license."

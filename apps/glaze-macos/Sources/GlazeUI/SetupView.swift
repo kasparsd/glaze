@@ -16,8 +16,9 @@ public enum FolderPicker {
     }
 }
 
-/// Setup, shown as a sheet over Settings (HIG: Sheets). Signing in is one page: choose where the
-/// backup goes and sign in below. Then the recovery key and the folders.
+/// Setup, shown in its own window (`SetupWindow`). A first run asks what the person came to do
+/// (HIG: Onboarding). Signing in is one page: choose where the backup goes and sign in below.
+/// Then the recovery key and the folders.
 public struct SetupView: View {
     @ObservedObject var setup: SetupCoordinator
     let onClose: () -> Void
@@ -37,10 +38,12 @@ public struct SetupView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            content.padding(.top, 8)
-            footer.padding(.top, 16)
+            // The same left edge as the heading. A grouped form brings `formMargin` of its own.
+            content.padding(.top, 8).padding(.horizontal, margin - formMargin)
+            footer.padding(.top, 32).padding(.horizontal, margin)
         }
-        .padding(24)
+        .padding(.top, 24)
+        .padding(.bottom, 32)
         // Width is fixed; the sheet's height follows the step's content.
         .frame(width: 520, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
@@ -51,6 +54,11 @@ public struct SetupView: View {
             if step == .done { onClose() } else { moveFocus() }
         }
         .onChange(of: setup.errorMessage) { _ in moveFocus() }
+        .alert(Strings.notBuiltTitle, isPresented: $setup.isShowingNotBuilt) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(Strings.notBuiltDetail)
+        }
         .alert(Strings.recoveryKeyNotSavedTitle, isPresented: $askingAboutKey) {
             Button("Cancel", role: .cancel) { setup.showRecoveryKey() }
             Button("Close Anyway", role: .destructive, action: onClose)
@@ -83,11 +91,13 @@ public struct SetupView: View {
     private var info: (symbol: String, title: String, subtitle: String) {
         let what = setup.isBackblaze ? "What should Glaze upload?" : "What should Glaze back up?"
         switch setup.step {
+        case .welcome:
+            return ("", Strings.welcomeTitle, Strings.welcomeIntro)
         case .signIn, .code:
             if setup.purpose == .addBackup {
                 return ("plus.circle.fill", "Add a backup", "Where should Glaze keep it? Your other backups carry on as they are.")
             }
-            return ("externaldrive.badge.icloud", "Set up Glaze", "Where should Glaze keep your backups?")
+            return ("externaldrive.badge.icloud", Strings.backUpTitle, Strings.backUpQuestion)
         case .recoveryKey:
             if case .recoveryKey = setup.purpose { return ("key.fill", "Your new recovery key", Strings.newRecoveryKeyExplanation) }
             return ("key.fill", "Your recovery key", Strings.recoveryKeyExplanation)
@@ -110,44 +120,48 @@ public struct SetupView: View {
         }
     }
 
+    /// One margin for the whole window: heading, content and buttons share both edges (HIG: Layout).
+    private let margin: CGFloat = 40
+    private let formMargin: CGFloat = 20
+
+    /// Every page is headed the same way, like Apple's Migration Assistant: icon, title, help text.
     private var header: some View {
         let i = info
-        return HStack(alignment: .top, spacing: 14) {
-            if isWelcome { appIcon } else { stepIcon(i.symbol) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(i.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(i.subtitle).font(.body).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if setup.step == .welcome { appIcon } else { stepIcon(i.symbol) }
             }
+            .frame(height: iconSize, alignment: .bottom)
+            .padding(.bottom, 8)
+            Text(i.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(i.subtitle).font(.body).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, margin)
         .accessibilityElement(children: .contain)
     }
 
-    private var isSigningIn: Bool {
-        switch setup.step {
-        case .signIn, .code: return true
-        default: return false
-        }
-    }
-
-    /// The first screen of a first-time setup introduces the app.
-    private var isWelcome: Bool { isSigningIn && setup.purpose == .setup }
+    private let iconSize: CGFloat = 64
 
     /// The system's own copy of the app icon, so it follows the person's icon appearance
     /// (HIG: App icons).
     private var appIcon: some View {
         Image(nsImage: NSApplication.shared.applicationIconImage)
             .resizable()
-            .frame(width: 56, height: 56)
+            .frame(width: iconSize, height: iconSize)
+            // An app icon has clear space around its shape (100 of 1024 points a side). Pull it
+            // out by that much so the shape lines up with the text.
+            .padding(.leading, -iconSize * 100 / 1024)
             .accessibilityHidden(true)
     }
 
     private func stepIcon(_ symbol: String) -> some View {
         Image(systemName: symbol)
-            .font(.largeTitle)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
             .symbolRenderingMode(.hierarchical)
             .foregroundStyle(Color.accentColor)
-            .frame(width: 40)
+            .frame(width: 56, height: 44, alignment: .leading)
             .glazeSymbolReplace(reduceMotion: reduceMotion)
             .accessibilityHidden(true)
     }
@@ -156,14 +170,16 @@ public struct SetupView: View {
 
     @ViewBuilder private var content: some View {
         switch setup.step {
+        case .welcome: welcomeContent.padding(.horizontal, formMargin)
         case .signIn, .code: signInContent
         case .folders, .finishing, .done: foldersContent
-        case .recoveryKey: recoveryContent
+        case .recoveryKey: recoveryContent.padding(.horizontal, formMargin)
         case .newKeyIntro:
             VStack(alignment: .leading, spacing: 8) {
                 if let e = setup.errorMessage { ProblemLine(text: e) }
                 if setup.isBusy { BusyLine(text: "Creating your new recovery key…") }
             }
+            .padding(.horizontal, formMargin)
         }
     }
 
@@ -175,6 +191,23 @@ public struct SetupView: View {
             .scrollContentBackground(.hidden)
     }
 
+    // MARK: Welcome
+
+    /// One question with one-line choices, as in Migration Assistant (HIG: Onboarding; Radio buttons).
+    private var welcomeContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Strings.welcomeQuestion)
+            Picker(Strings.welcomeQuestion, selection: $setup.intent) {
+                ForEach(setup.intents, id: \.self) { intent in
+                    Text(Strings.intentTitle(intent, hasBackblazeApp: setup.hasBackblazeApp)).tag(intent)
+                }
+            }
+            .pickerStyle(.radioGroup).labelsHidden()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 16)
+    }
+
     // MARK: Signing in
 
     private var isEnteringCode: Bool { if case .code = setup.step { return true } else { return false } }
@@ -182,24 +215,35 @@ public struct SetupView: View {
     private var isLocked: Bool { isEnteringCode || setup.isBusy }
 
     private var signInContent: some View {
-        form {
-            Section {
-                Picker("Where should Glaze keep your backups?", selection: $setup.choice) {
-                    choiceLabel(Strings.backblazeChoiceTitle,
-                                setup.purpose == .addBackup ? "\(Strings.backblazeChoiceDetail) \(Strings.backblazeAddDetail)"
-                                                            : Strings.backblazeChoiceDetail)
-                        .tag(SetupCoordinator.DestinationChoice.backblaze)
-                    choiceLabel(Strings.glazeChoiceTitle, Strings.glazeChoiceDetail)
-                        .tag(SetupCoordinator.DestinationChoice.glazeServer)
-                }
-                .pickerStyle(.radioGroup).labelsHidden()
-                .disabled(isLocked)
-            } footer: {
-                let link = setup.choice == .backblaze ? Strings.backblazeLink : Strings.glazeLink
-                Link(link.title, destination: link.url).font(.callout)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Section { credentials }
+        VStack(alignment: .leading, spacing: 8) {
+            destination(.backblaze, Strings.backblazeChoiceTitle,
+                        setup.purpose == .addBackup || setup.hasBackblazeApp
+                            ? "\(Strings.backblazeChoiceDetail) \(Strings.backblazeAddDetail)"
+                            : Strings.backblazeChoiceDetail,
+                        link: Strings.backblazeLink)
+            destination(.glazeServer, Strings.glazeChoiceTitle, Strings.glazeChoiceDetail, link: Strings.glazeLink)
+        }
+        .padding(.top, 12)
+    }
+
+    /// One destination, with its sign-in fields indented under it while it is selected, as in macOS's
+    /// own dialogs (HIG: Radio buttons; Layout). A radio group can't hold views between its options,
+    /// so each option is a system radio group of its own, sharing one selection.
+    @ViewBuilder private func destination(_ choice: SetupCoordinator.DestinationChoice, _ title: String,
+                                          _ detail: String, link: (title: String, url: URL)) -> some View {
+        Picker(title, selection: $setup.choice) {
+            choiceLabel(title, detail).tag(choice)
+        }
+        .pickerStyle(.radioGroup).labelsHidden()
+        .disabled(isLocked)
+        .padding(.horizontal, formMargin)
+        if setup.choice == choice {
+            Link(link.title, destination: link.url).font(.callout)
+                .padding(.leading, formMargin + 19)
+            // The form brings its own margins; the extra lines it up with the label above.
+            form { Section { credentials } }
+                .padding(.leading, 19)
+                .padding(.vertical, -12)
         }
     }
 
@@ -324,7 +368,8 @@ public struct SetupView: View {
 
     // MARK: Footer
 
-    /// A sheet has no close button, so Cancel is on every step until the work starts. The primary
+    /// Cancel is on every step until the work starts. It sits apart
+    /// at the leading edge, so a click meant for Back or Continue can't close setup. The primary
     /// (default) action is on the right.
     private var footer: some View {
         HStack {
@@ -333,7 +378,12 @@ public struct SetupView: View {
             }
             Spacer()
             switch setup.step {
+            case .welcome:
+                SetupButton(title: "Continue", kind: .primary, action: setup.continueFromWelcome)
             case .signIn:
+                if setup.purpose == .setup {
+                    SetupButton(title: "Back", kind: .secondary, enabled: !setup.isBusy, action: setup.back)
+                }
                 SetupButton(title: "Sign In", kind: .primary, enabled: setup.canSignIn, action: setup.signIn)
             case .code:
                 SetupButton(title: "Back", kind: .secondary, action: setup.back)

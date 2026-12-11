@@ -4,13 +4,13 @@
    * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift); destination, email,
    * password and code are one sign-in page, then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
-   * The desktops show it as a sheet over Settings (SetupSheet), which passes `oncancel`; the iOS
+   * The desktops show it over Settings (SetupSheet: a window on macOS), which passes `oncancel`; the iOS
    * companion embeds it. The radio buttons lead their labels and the sign-in fields sit under the
-   * selected one (HIG: Toggles, Radio buttons; Layout, indentation).
+   * selected one (HIG: Radio buttons; Layout, indentation).
    *
-   * Not built yet: first run opens with “What would you like to do?” (HIG: Onboarding), then the
-   * destination and sign-in page is headed by that answer. Takeover needs no sign-in.
-   * SetupView.swift still starts at a grouped Form.
+   * First run opens with “What would you like to do?” (HIG: Onboarding), then the destination and
+   * sign-in page is headed by that answer. The screen shows the full design; in the app only a new
+   * backup is built, and continuing with takeover, restore or replace says it isn't built yet.
    */
   import { tick, untrack } from 'svelte';
   import { AppIcon, Checkbox, Icon } from '../ui';
@@ -53,19 +53,19 @@
     restore: mac ? 'Restore Files' : 'Restore files',
     replace: mac ? 'Replace a Computer' : 'Replace a computer',
   };
-  const intents = $derived<{ id: Intent; title: string; detail: string; future: boolean }[]>([
+  const intents = $derived<{ id: Intent; title: string; detail: string }[]>([
     ...(setup.backblazeApp
-      ? [{ id: 'takeover' as const, title: 'Take over from the Backblaze app', detail: `Carry on this ${machine}’s backup without uploading everything again.`, future: true }]
+      ? [{ id: 'takeover' as const, title: 'Take over from the Backblaze app', detail: `Carry on this ${machine}’s backup without uploading everything again.` }]
       : []),
     // Always offered. Beside an existing backup it says what a second one costs.
-    { id: 'backup', title: setup.backblazeApp ? 'Start a new backup' : `Back up this ${machine}`, detail: setup.backblazeApp ? 'Upload everything again as a separate computer, which may need its own license.' : 'Start a new backup.', future: false },
-    { id: 'restore', title: 'Restore files', detail: `Get files from any computer on your account. This ${machine} isn’t backed up.`, future: true },
-    { id: 'replace', title: 'Replace a computer', detail: `Bring your old computer’s files here and carry on its backup.`, future: true },
+    { id: 'backup', title: setup.backblazeApp ? 'Start a new backup' : `Back up this ${machine}`, detail: setup.backblazeApp ? 'Upload everything again as a separate computer, which may need its own license.' : 'Start a new backup.' },
+    { id: 'restore', title: 'Restore files', detail: `Get files from any computer on your account. This ${machine} isn’t backed up.` },
+    { id: 'replace', title: 'Replace a computer', detail: `Bring your old computer’s files here and carry on its backup.` },
   ]);
 
   const info = $derived.by((): { icon: string; title: string; sub: string } => {
     switch (step) {
-      case 'welcome': return { icon: 'hard-drive', title: 'Welcome to Glaze', sub: 'What would you like to do?' };
+      case 'welcome': return { icon: 'hard-drive', title: 'Welcome to Glaze', sub: mac ? 'Glaze keeps a copy of your files in your Backblaze account or on your own server. You can also get files back from a backup you already have.' : 'What would you like to do?' };
       case 'takeover': return { icon: 'refresh', title: intentTitle.takeover, sub: `No sign-in needed. Glaze reads the backup already on this ${machine}.` };
       case 'signin':
       case 'code':
@@ -103,7 +103,7 @@
   const destinations = $derived([
     {
       id: 'backblaze' as const, title: 'Backblaze',
-      detail: viewer ? 'See the computers on your Backblaze account.' : restoring ? 'Get files back from a computer on your Backblaze account.' : `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
+      detail: viewer ? 'See the computers on your Backblaze account.' : restoring ? 'Get files back from a computer on your Backblaze account.' : `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' || setup.backblazeApp ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
       link: 'About Backblaze', href: 'https://www.backblaze.com/',
     },
     {
@@ -201,9 +201,9 @@
 {/snippet}
 
 <div class="setup" class:steady={firstRun && (welcome || signingIn || step === 'takeover')} bind:this={root}>
-  <header class:hero={welcome}>
+  <header>
     {#if welcome}
-      <AppIcon size={mac ? 64 : 56} />
+      <AppIcon size={mac ? 52 : 56} />
     {:else}
       <Icon name={info.icon} size={34} class={step === 'done' ? 'done' : ''} />
     {/if}
@@ -215,12 +215,19 @@
 
   <div class="content">
     {#if setup.error && !signingIn && step !== 'unlock'}{@render problem(setup.error)}{/if}
-    {#if welcome}
-      <div class="choices intents" role="radiogroup" aria-label="What would you like to do?">
+    {#if welcome && mac}
+      <p class="question">What would you like to do?</p>
+      <div class="plain" role="radiogroup" aria-label="What would you like to do?">
+        {#each intents as i (i.id)}
+          <label><input type="radio" name="{name}-intent" value={i.id} bind:group={setup.intent} />{i.title}</label>
+        {/each}
+      </div>
+    {:else if welcome}
+      <div class="choices" role="radiogroup" aria-label="What would you like to do?">
         {#each intents as i (i.id)}
           <label class="pick">
             <input type="radio" name="{name}-intent" value={i.id} bind:group={setup.intent} />
-            <span><strong>{i.title}{#if i.future}<em>Future</em>{/if}</strong><small>{i.detail}</small></span>
+            <span><strong>{i.title}</strong><small>{i.detail}</small></span>
           </label>
         {/each}
       </div>
@@ -268,6 +275,7 @@
         {#if setup.busy}<p class="busy" role="status"><Icon name="refresh" size={14} />Reading the list of files…</p>{/if}
       </div>
     {:else if step === 'folders'}
+      {#if mac}<p class="section">Folders</p>{/if}
       <ul class="folders">
         {#each setup.folders as path (path)}
           <li>
@@ -278,7 +286,7 @@
                 {#if also}<small>{also}</small>{/if}
               {/if}
             </span>
-            <button class="rm" disabled={starting} aria-label="Remove {folderLabel(p, path)}" onclick={() => setup.removeFolder(path)}><Icon name="minus" size={14} /></button>
+            <button class="rm" disabled={starting} aria-label="Remove {folderLabel(p, path)}" onclick={() => setup.removeFolder(path)}>{#if mac}Remove{:else}<Icon name="minus" size={14} />{/if}</button>
           </li>
         {/each}
         {#if !setup.folders.length}<li class="none">No folders chosen</li>{/if}
@@ -399,13 +407,13 @@
   .note { margin: 0; padding: 0 10px; font-size: 12px; color: var(--text-2); }
   /* One height for the first-run screens, so the buttons stay put. */
   :global(.sheet) > .setup.steady { min-height: 500px; }
-  header.hero { flex-direction: column; align-items: center; text-align: center; margin-top: 12px; }
-  .intents { margin-top: 12px; }
-  .pick em { margin-left: 8px; padding: 0 5px; border-radius: 4px; background: var(--bg-selected); color: var(--text-2); font-size: 10px; font-style: normal; }
   .steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
   .steps strong { display: block; font-weight: 600; }
   .steps small { font-size: 12px; color: var(--text-2); }
   .pick.off { opacity: .55; }
+  .question { margin: 8px 0 0; font-size: 13px; }
+  .plain label { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+  .plain input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
   .mono input { font: 12px ui-monospace, "SF Mono", Menlo, monospace; text-transform: uppercase; }
   .link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: default; }
   .problem { display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0 10px; font-size: 12px; color: var(--error); }
@@ -423,6 +431,8 @@
   .folders .none { color: var(--text-2); padding: 10px; }
   .rm { border: 1px solid var(--text-3); width: 16px; height: 16px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--text-2); cursor: default; }
 
+  .section { margin: 8px 0 0; padding: 0 10px; font-size: 13px; font-weight: 600; }
+  :global(.p-macos) .rm { border: 0; width: auto; height: auto; border-radius: 0; font: inherit; }
   .key { padding: 16px 0; border-radius: 8px; background: var(--bg-group); display: flex; flex-direction: column; gap: 6px; align-items: center; }
   .key div { display: flex; gap: 14px; }
   .key span { font: 600 22px ui-monospace, "SF Mono", Menlo, monospace; }
@@ -443,18 +453,27 @@
   .content > .row2 { align-self: flex-start; }
   .content > .center { align-self: center; }
 
-  /* macOS 26: a tinted SF Symbol (no drawn disc), plain radio buttons with the fields in a group
-     box indented under the selected one, standard bordered buttons; the primary is the default action. */
+  /* macOS 26: a tinted SF Symbol (no drawn disc), a plain radio group, the fields in a grouped form's
+     inset box, standard bordered buttons; the primary is the default action. */
+  /* Every page is headed the same way (icon, title, help text). One 40px margin for the whole
+     window, so heading, content and buttons share both edges; the window is as tall as its page. */
+  :global(.p-macos) .setup, :global(.p-macos .sheet) > .setup, :global(.p-macos .sheet) > .setup.steady { padding: 24px 40px 32px; min-height: 0; }
+  :global(.p-macos) header { flex-direction: column; gap: 8px; }
+  :global(.p-macos) header > :global(:first-child) { margin-bottom: 8px; }
+  :global(.p-macos) header > :global(:not(.g-icon):first-child) { margin-top: 12px; }
+  :global(.p-macos) .content { margin-top: 24px; }
+  :global(.p-macos) .question { margin: 0 0 4px; }
+  :global(.p-macos) footer { padding-top: 32px; }
   :global(.p-macos) .choices { background: none; box-shadow: none; padding: 0; }
   :global(.p-macos) .pick { gap: 8px; padding: 6px 0; }
-  :global(.p-macos) .pick + .pick, :global(.p-macos) .under + .pick { border: 0; }
+  :global(.p-macos) .pick + .pick { border: 0; }
   :global(.p-macos) .pick input { width: 14px; height: 14px; }
   :global(.p-macos) .under { display: flex; flex-direction: column; gap: 8px; padding: 0 0 8px 22px; }
   :global(.p-macos) .under .more { padding: 0; margin: -4px 0 0; }
   :global(.p-macos) .note { padding: 0; }
-  :global(.p-macos) header > :global(.g-icon) { width: 40px; height: 40px; flex: none; color: var(--accent); }
+  :global(.p-macos) header > :global(.g-icon) { width: 44px; height: 64px; flex: none; color: var(--accent); }
   :global(.p-macos) header > :global(.g-icon.done) { color: var(--ok); }
-  :global(.p-macos) h2 { font-size: 22px; }
+  :global(.p-macos) h2 { margin: 0; font-size: 22px; }
   :global(.p-macos) header p { font-size: 13px; }
   :global(.p-macos) .folders, :global(.p-macos) .key { border-radius: var(--r-md); }
   :global(.p-macos) .btn { border-radius: 999px; padding: 6px 18px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }

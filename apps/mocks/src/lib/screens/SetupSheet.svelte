@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * Setup as a modal over the Settings window: a sheet on macOS (HIG: Sheets), a content
-   * dialog on Windows, a dialog on Linux. Clicking outside does nothing, so a half-finished
-   * sign-in is only abandoned with Cancel or Escape.
+   * Setup over the Settings window: a window of its own on macOS (apps/glaze-macos SetupWindow.swift),
+   * a content dialog on Windows, a dialog on Linux. Clicking outside does nothing, so a half-finished
+   * sign-in is only abandoned with Cancel, Escape or the close button.
    */
   import SetupFlow from './SetupFlow.svelte';
   import { setup } from '../model/setup.svelte';
@@ -23,8 +23,14 @@
 
 <svelte:window onkeydown={(e) => { if (e.key !== 'Escape') return; if (setup.closePrompt) setup.showKeyAgain(); else cancel(); }} />
 
-<div class="scrim" use:modal>
+<div class="scrim" class:window={p === 'macos'} use:modal>
   <div class="sheet" role="dialog" aria-modal="true" aria-label="Set up a backup" inert={setup.closePrompt}>
+    {#if p === 'macos'}
+      <div class="titlebar">
+        <button class="close" aria-label="Close" onclick={cancel}></button><span class="dot"></span><span class="dot"></span>
+        <strong>Set Up Glaze</strong>
+      </div>
+    {/if}
     <SetupFlow {onclose} {onrestore} oncancel={cancel} />
   </div>
   {#if setup.closePrompt}
@@ -45,7 +51,12 @@
   .over { z-index: 6; }
   .sheet { width: 500px; max-height: calc(100% - 48px); overflow: auto; background: var(--bg-window); box-shadow: var(--shadow-window), 0 0 0 .5px var(--border); border-radius: var(--r-lg); }
   .sheet > :global(.setup) { min-height: 400px; box-sizing: border-box; }
-  :global(.p-macos) .sheet { border-radius: var(--r-win); }
+  :global(.p-macos) .sheet { border-radius: var(--r-win); width: 520px; max-height: calc(100% - 16px); }
+  .scrim.window, .scrim.window > .over { background: transparent; }
+  .titlebar { position: relative; display: flex; align-items: center; gap: 8px; padding: 12px 14px 4px; }
+  .titlebar .close, .titlebar .dot { width: 12px; height: 12px; padding: 0; border: 0; border-radius: 50%; background: var(--bg-selected); }
+  .titlebar .close { background: #ff5f57; }
+  .titlebar strong { position: absolute; left: 0; right: 0; text-align: center; font-size: 13px; pointer-events: none; }
   :global(.p-windows) .sheet { border-radius: 8px; }
   :global(.p-linux) .sheet { border-radius: 14px; }
   .alert { width: 300px; padding: 20px; border-radius: 18px; background: var(--bg-window); box-shadow: var(--shadow-window); display: flex; flex-direction: column; gap: 8px; }

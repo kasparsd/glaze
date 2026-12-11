@@ -23,7 +23,7 @@ Every mock surface carries one of three tags in the gallery, and the design note
 
 | Tag | Meaning |
 |---|---|
-| **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup sheet. |
+| **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup window. |
 | **Future** | Designed, not built (macOS Settings window, CPU sparkline, restore browser, first-backup and offline states). Kept so the idea isn't lost; never presented as shipped. |
 | **Not implemented yet** | Windows, Linux and iOS have no native app. The engine and CLI run on Windows and Linux; native UI pending. Their mocks are guidance, aligned with the macOS wording and state model. |
 
@@ -74,7 +74,7 @@ and that they can trust. In order of importance:
 
 | | Glance surface | Setup | Configuration surface |
 |---|---|---|---|
-| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup sheet over Settings. **Implemented** | Settings window. **Partly built** (backups; the rest **Future**) |
+| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup window. **Implemented** | Settings window. **Partly built** (backups; the rest **Future**) |
 | Windows | Tray flyout. Not implemented yet | Embedded in Settings › Account | Settings window. Not implemented yet |
 | Linux | AppIndicator / StatusNotifierItem. Not implemented yet | Embedded in Preferences › Account | libadwaita Preferences. Not implemented yet |
 | iOS | Home screen widget. Not implemented yet | Sign-in in the companion app | Companion app. Not implemented yet |

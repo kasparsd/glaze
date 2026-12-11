@@ -8,7 +8,7 @@ public struct MenuActions {
     public var restoreFile: () -> Void
     public var openLogs: () -> Void
     public var openPrivacySettings: () -> Void
-    /// Opens setup (a sheet over Settings). Menu items that want something specific set `store.setupRequest` first.
+    /// Opens the setup window. Menu items that want something specific set `store.setupRequest` first.
     public var openSetup: () -> Void
     /// Opens Settings. Set `store.selectedBackup` first to show a particular backup.
     public var openSettings: () -> Void = {}

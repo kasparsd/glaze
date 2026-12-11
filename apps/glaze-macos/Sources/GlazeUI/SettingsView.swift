@@ -3,17 +3,14 @@ import GlazeCore
 
 /// Settings: a sidebar with each backup and the selected one beside it. Add Backup is in the toolbar;
 /// Remove Backup is in the backup's form and its row's context menu, not at the bottom of the sidebar
-/// (HIG: Settings, Sidebars). Setup runs in a sheet over this window.
+/// (HIG: Settings, Sidebars). Setup opens in its own window.
 public struct SettingsView: View {
     @ObservedObject var store: StatusStore
-    let makeSetup: () -> SetupCoordinator
-    @State private var setup: SetupCoordinator?
     @State private var removing: BackupStatus?
+    @Environment(\.openWindow) private var openWindow
 
-    /// `makeSetup` gives each run of the setup sheet its own coordinator.
-    public init(store: StatusStore, makeSetup: @escaping () -> SetupCoordinator) {
+    public init(store: StatusStore) {
         self.store = store
-        self.makeSetup = makeSetup
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
@@ -38,11 +35,9 @@ public struct SettingsView: View {
             }
         }
         .frame(width: 720, height: 500)
-        .onAppear(perform: showRequestedSetup)
-        .onChange(of: store.setupRequest) { _ in showRequestedSetup() }
-        .sheet(item: $setup, onDismiss: setupClosed) { coordinator in
-            SetupView(setup: coordinator, onClose: { close(coordinator) })
-                .interactiveDismissDisabled()
+        // The buttons here ask for setup; its window takes it from there.
+        .onChange(of: store.setupRequest) { request in
+            if request != nil { openWindow(id: SetupWindow.id) }
         }
         .alert(removalTitle, isPresented: isRemoving, presenting: removing) { backup in
             if store.hasUnsavedRecoveryKey(for: backup.name) {
@@ -56,33 +51,6 @@ public struct SettingsView: View {
                  ? Strings.saveKeyBeforeRemovingDetail
                  : Strings.removeBackupDetail(backup))
         }
-    }
-
-    // MARK: Setup sheet
-
-    private func showRequestedSetup() {
-        guard let request = store.setupRequest else { return }
-        store.clearSetupRequest()
-        // One sheet at a time: a request while it is up changes nothing.
-        guard setup == nil else { return }
-        let coordinator = makeSetup()
-        let resumed = coordinator.resume(report: store.report, request: request, pending: store.pendingRecoveryKey)
-        // With no backup yet there is always something to do: signing in.
-        guard resumed || backups.isEmpty else { return }
-        setup = coordinator
-        store.setSetupVisible(true)
-    }
-
-    /// Finished or cancelled. A backup that got as far as signing in is registered, so show it.
-    private func close(_ coordinator: SetupCoordinator) {
-        if coordinator.registration != nil, let name = coordinator.backupInUse { store.selectedBackup = name }
-        coordinator.reset()
-        setup = nil
-    }
-
-    private func setupClosed() {
-        store.setSetupVisible(false)
-        Task { await store.refresh() }
     }
 
     // MARK: Sidebar

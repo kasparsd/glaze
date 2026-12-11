@@ -1,6 +1,6 @@
 import Foundation
 
-/// The setup flow: sign in (destination, email, password and any code on one page) → recovery key →
+/// The setup flow: what the person came to do → sign in (destination, email, password and any code on one page) → recovery key →
 /// folders → finishing → done. The recovery key comes first on purpose: it exists the moment the
 /// backup is registered, so it is shown then, and nothing else can lose it. The same sheet also
 /// resumes an interrupted setup, changes folders later, and shows a new recovery key (`Purpose`).
@@ -8,6 +8,8 @@ import Foundation
 @MainActor
 public final class SetupCoordinator: ObservableObject {
     public enum Step: Equatable {
+        /// First run: "What would you like to do?"
+        case welcome
         case signIn
         /// The server asked for a second factor: `totp`, `sms`, `email`, …
         case code(String)
@@ -35,8 +37,26 @@ public final class SetupCoordinator: ObservableObject {
 
     public enum DestinationChoice: Equatable { case glazeServer, backblaze }
 
-    @Published public private(set) var step: Step = .signIn
+    /// The answer on the welcome screen.
+    public enum Intent: Equatable, CaseIterable {
+        /// Carry on the backup of the Backblaze app installed on this computer.
+        case takeover
+        case backup
+        case restore
+        case replace
+
+        /// Only a new backup is built so far. The screen shows the full design; continuing with
+        /// another answer says it isn't built.
+        public var isAvailable: Bool { self == .backup }
+    }
+
+    @Published public private(set) var step: Step = .welcome
     @Published public private(set) var purpose: Purpose = .setup
+    @Published public var intent: Intent = .backup
+    /// Continue was chosen for a flow that isn't built yet.
+    @Published public var isShowingNotBuilt = false
+    /// The official Backblaze app is installed, so taking over from it is offered.
+    public let hasBackblazeApp: Bool
     @Published public var choice: DestinationChoice = .backblaze
     @Published public var serverURL = ""
     @Published public var email = ""
@@ -86,8 +106,11 @@ public final class SetupCoordinator: ObservableObject {
     private var awaitingPassword = false
 
     public init(runner: BZClientRunner?, backupName: String = SetupCoordinator.defaultBackupName(),
-                homeFolder: String = NSHomeDirectory()) {
+                homeFolder: String = NSHomeDirectory(),
+                hasBackblazeApp: Bool = FileManager.default.fileExists(atPath: "/Library/Backblaze.bzpkg")) {
         self.runner = runner
+        self.hasBackblazeApp = hasBackblazeApp
+        self.intent = hasBackblazeApp ? .takeover : .backup
         self.backupName = backupName
         self.defaultName = backupName
         self.folders = [homeFolder]
@@ -195,6 +218,16 @@ public final class SetupCoordinator: ObservableObject {
         return URL(string: server)?.host ?? server
     }
 
+    // MARK: Welcome
+
+    /// What the welcome screen offers, in order. A new backup is always there.
+    public var intents: [Intent] { Intent.allCases.filter { $0 != .takeover || hasBackblazeApp } }
+    public func continueFromWelcome() {
+        guard step == .welcome else { return }
+        guard intent.isAvailable else { isShowingNotBuilt = true; return }
+        step = .signIn
+    }
+
     // MARK: Signing in
 
     /// Starts `bzclient signin`, or sends a corrected password to the one already waiting for it.
@@ -253,13 +286,19 @@ public final class SetupCoordinator: ObservableObject {
         }
     }
 
-    /// Back to editing the details; the sign-in in progress is dropped.
+    /// From the code, back to editing the details (the sign-in in progress is dropped).
+    /// From a first run's sign-in page, back to the welcome screen.
     public func back() {
-        guard case .code = step else { return }
+        let previous: Step
+        switch step {
+        case .code: previous = .signIn
+        case .signIn where purpose == .setup && !isBusy: previous = .welcome
+        default: return
+        }
         abortSession()
         errorMessage = nil
         codeResent = false
-        step = .signIn
+        step = previous
     }
 
     /// Signing in again makes Backblaze text a new code.
@@ -421,13 +460,14 @@ public final class SetupCoordinator: ObservableObject {
     /// request, a registered backup that has no folders. Ignored in the middle of a sign-in.
     @discardableResult
     public func resume(report: StatusReport?, request: SetupRequest?, pending: PendingRecoveryKey?) -> Bool {
-        guard (step == .signIn && session == nil) || step == .done else { return true }
+        guard ((step == .welcome || step == .signIn) && session == nil) || step == .done else { return true }
         let registered = report?.backups.filter(\.isRegistered) ?? []
         func status(_ name: String) -> BackupStatus? { registered.first { $0.name == name } }
         // An unconfirmed key comes before adding another: the app holds only one.
         // With no backup yet there is nothing to add to: the plain first-run setup is what's wanted.
         if pending == nil, !registered.isEmpty, case .addBackup(let source)? = request {
             reset()
+            step = .signIn
             let from = source.flatMap(status)
             purpose = .addBackup
             existingBackups = registered
@@ -515,8 +555,10 @@ public final class SetupCoordinator: ObservableObject {
     public func reset() {
         guard step != .finishing else { return }
         abortSession()
-        step = .signIn
+        step = .welcome
         purpose = .setup
+        intent = hasBackblazeApp ? .takeover : .backup
+        isShowingNotBuilt = false
         choice = .backblaze
         password = ""; codeResent = false
         backupName = defaultName; displayName = ""; existingBackups = []
@@ -534,8 +576,10 @@ public final class SetupCoordinator: ObservableObject {
                                folders: [String] = ["/Users/me"], recoveryKey: String? = nil,
                                recoveryConfirmed: Bool = false, recoveryKeySaved: Bool = false,
                                recoveryWarning: String? = nil, errorMessage: String? = nil, isBusy: Bool = false,
-                               displayName: String = "", existingBackups: [BackupStatus] = []) -> SetupCoordinator {
-        let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me")
+                               displayName: String = "", existingBackups: [BackupStatus] = [],
+                               hasBackblazeApp: Bool = false) -> SetupCoordinator {
+        let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me",
+                                 hasBackblazeApp: hasBackblazeApp)
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
         c.password = password
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed
@@ -545,7 +589,7 @@ public final class SetupCoordinator: ObservableObject {
         c.errorMessage = errorMessage; c.isBusy = isBusy
         // Nothing is registered while signing in.
         switch step {
-        case .signIn, .code: break
+        case .welcome, .signIn, .code: break
         default:
             c.registration = SigninRegistration(
                 server: choice == .backblaze ? "production" : (serverURL.isEmpty ? "https://backup.example.com" : serverURL),

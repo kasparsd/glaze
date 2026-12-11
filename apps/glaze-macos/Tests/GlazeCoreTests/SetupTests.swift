@@ -192,6 +192,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testFullGlazeRunWithRetryableError() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/tmp/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         c.choice = .glazeServer
         c.serverURL = "https://backup.example.com"
         c.email = "me@example.com"
@@ -260,6 +262,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testBackblazeRunUsesProductionAndSafetyWording() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_DEST": "backblaze"]), backupName: "Test-Mac", homeFolder: "/tmp/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         c.email = "me@example.com"
         c.password = "secret"; c.signIn()
         try await waitUntil("folders") { c.step == .folders }
@@ -276,6 +280,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testFatalSigninErrorKeepsTheDetails() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_FATAL": "1"]), backupName: "Test-Mac", homeFolder: "/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
         c.signIn()
         try await waitUntil("fatal error") { c.errorMessage != nil }
@@ -288,6 +294,8 @@ final class SetupFlowTests: XCTestCase {
     func testFinishFailureStaysOnStepAndCanRetry() async throws {
         let c = SetupCoordinator(runner: try runner(["FAKE_DEST": "backblaze", "FAKE_FAIL": "1"]),
                                  backupName: "Test-Mac", homeFolder: "/tmp/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         c.email = "me@example.com"; c.password = "secret"
         c.signIn()
         try await waitUntil("folders") { c.step == .folders }
@@ -300,6 +308,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testCancellingWhileTheCodeIsCheckedStillKeepsTheKey() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         var held: [PendingRecoveryKey] = []
         c.onRecoveryKeyHeld = { held.append($0) }
         c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
@@ -309,7 +319,36 @@ final class SetupFlowTests: XCTestCase {
         c.reset() // Cancel, before `registered` arrives
         try await waitUntil("the key") { !held.isEmpty }
         XCTAssertEqual(held.first?.backup, "Test-Mac")
+        XCTAssertEqual(c.step, .welcome)
+    }
+
+    func testOnlyANewBackupGoesPastTheWelcomeScreen() {
+        let c = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h", hasBackblazeApp: false)
+        XCTAssertEqual(c.step, .welcome)
+        XCTAssertEqual(c.intent, .backup)
+        XCTAssertEqual(c.intents, [.backup, .restore, .replace])
+        for intent in [SetupCoordinator.Intent.restore, .replace] {
+            c.intent = intent
+            c.continueFromWelcome()
+            XCTAssertEqual(c.step, .welcome)
+            XCTAssertTrue(c.isShowingNotBuilt)
+            c.isShowingNotBuilt = false
+        }
+        c.intent = .backup
+        c.continueFromWelcome()
         XCTAssertEqual(c.step, .signIn)
+        XCTAssertFalse(c.isShowingNotBuilt)
+        c.back()
+        XCTAssertEqual(c.step, .welcome)
+    }
+
+    func testTakeoverIsPreselectedBesideTheBackblazeApp() {
+        let c = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h", hasBackblazeApp: true)
+        XCTAssertEqual(c.intents, [.takeover, .backup, .restore, .replace])
+        XCTAssertEqual(c.intent, .takeover)
+        c.intent = .backup
+        c.reset()
+        XCTAssertEqual(c.intent, .takeover)
     }
 
     func testRejectedCredentialsAreWorded() {
@@ -320,6 +359,8 @@ final class SetupFlowTests: XCTestCase {
 
     func testBackAndResendFromTheCodeStep() async throws {
         let c = SetupCoordinator(runner: try runner(), backupName: "Test-Mac", homeFolder: "/h")
+        c.intent = .backup
+        c.continueFromWelcome()
         c.choice = .glazeServer; c.serverURL = "https://x.example.com"; c.email = "me@example.com"; c.password = "secret"
         c.signIn()
         try await waitUntil("code") { c.step == .code("totp") }
@@ -439,7 +480,7 @@ final class SetupSafetyTests: XCTestCase {
         // nothing to resume when set up
         let ok = SetupCoordinator(runner: nil, backupName: "x", homeFolder: "/h")
         XCTAssertFalse(ok.resume(report: report(sources: ["/h"], running: true), request: nil, pending: nil))
-        XCTAssertEqual(ok.step, .signIn)
+        XCTAssertEqual(ok.step, .welcome)
         XCTAssertFalse(ok.resume(report: report(sources: ["/h"], running: true), request: .start, pending: nil))
         // never interrupts a sign-in in progress
         let mid = SetupCoordinator.fixture(step: .code("totp"))

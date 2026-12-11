@@ -26,9 +26,14 @@ struct GlazeApp: App {
         .menuBarExtraStyle(.menu)
 
         Settings {
-            SettingsView(store: store) { SetupCoordinator.live(store: store) }
+            SettingsView(store: store)
                 .task { await store.refresh() }
         }
+
+        Window("Set Up Glaze", id: SetupWindow.id) {
+            SetupWindow(store: store) { SetupCoordinator.live(store: store) }
+        }
+        .windowResizability(.contentSize)
 
         Window("Restore Files", id: "restore") {
             RestoreWindow(store: store)
@@ -96,10 +101,10 @@ struct MenuHost: View {
     private func windowActions(_ openSettings: @escaping () -> Void) -> MenuActions {
         var a = actions
         a.openSettings = openSettings
-        // Setup is a sheet over Settings.
         a.openSetup = {
             if store.setupRequest == nil { store.requestSetup(.start) }
-            openSettings()
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: SetupWindow.id)
         }
         a.restoreFile = {
             NSApp.activate(ignoringOtherApps: true)
@@ -129,10 +134,14 @@ struct RestoreWindow: View {
 
 struct MenuBarLabelHost: View {
     @ObservedObject var store: StatusStore
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         SettingsOpener { openSettings in
-            MenuBarLabel(store: store, openSettings: openSettings)
+            MenuBarLabel(store: store, openSettings: openSettings) {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: SetupWindow.id)
+            }
         }
     }
 }
@@ -141,6 +150,7 @@ struct MenuBarLabelHost: View {
 struct MenuBarLabel: View {
     @ObservedObject var store: StatusStore
     let openSettings: () -> Void
+    let openSetup: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isBackingUp: Bool { if case .backingUp = store.overall { return true } else { return false } }
@@ -166,7 +176,7 @@ struct MenuBarLabel: View {
                 if case .needsSetupFinish = store.overall { open = true }
                 if open {
                     store.requestSetup(.start)
-                    openSettings()
+                    openSetup()
                 }
             }
     }
