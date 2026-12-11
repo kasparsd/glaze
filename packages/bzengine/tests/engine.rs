@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+/// Not the system temp directory: on macOS and Windows that is a folder backups always skip.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+}
+
 const HGUID: &str = "0123456789abcdef01234567";
 const CVT: &str = "c000_v0001418_t0012";
 
@@ -39,7 +44,7 @@ struct Tree {
 }
 
 fn tree() -> Tree {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let root = dir.path().join("data");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
@@ -52,8 +57,10 @@ fn tree() -> Tree {
     Tree { _dir: dir, root }
 }
 
+/// The default rules plus one of the user's own, for `node_modules`.
 fn excludes() -> Excludes {
-    Excludes::with_defaults(&[], &[]).unwrap()
+    let globs = ["**/node_modules".into(), "**/node_modules/**".into()];
+    Excludes::with_defaults(&globs, &[]).unwrap()
 }
 
 /// `root` plus a `/`-separated relative path, spelled with this OS's separator as the scanner

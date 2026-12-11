@@ -1,49 +1,88 @@
 <script lang="ts">
   import { Badge, Button, Callout, Group, Row, TextField, Toggle } from '../../ui';
+  import { check, skippedFolders, skippedTypes, type SkipGroup } from '../../model/excludes';
   import { store } from '../../model/store.svelte';
-  import { homePath, rulePattern, usePlatform } from '../../model/platform';
-  import * as f from '../../model/format';
+  import { homePath, usePlatform } from '../../model/platform';
+  import type { ExcludeRule } from '../../model/types';
   import PaneHeader from './PaneHeader.svelte';
 
   const p = usePlatform();
+
   // "Why isn't this file backed up?" is the question people actually have.
   let probe = $state('');
-  const verdict = $derived.by(() => {
-    const q = probe.trim().toLowerCase();
-    if (!q) return null;
-    if (q.includes('node_modules')) return { ok: false, why: 'Matches “node_modules folders”.' };
-    if (q.includes('/library/caches') || q.includes('\\appdata\\local\\temp') || q.includes('.cache')) return { ok: false, why: 'Matches “App caches”.' };
-    if (/\.(vmdk|vdi|qcow2)$/.test(q)) return { ok: false, why: 'Matches “Virtual machine disks”.' };
-    if (q.endsWith('.tmp')) return { ok: false, why: 'Matches “Temporary files”.' };
-    if (/\.(iso|dmg)$/.test(q) && store.rules.find((r) => r.id === 'r-iso')?.enabled) return { ok: false, why: 'Matches “Disk images”.' };
-    return { ok: true, why: 'Included. Last backed up 2 min ago.' };
-  });
+  const verdict = $derived(probe.trim() ? check(p, probe, store.rules, store.keptDefaults) : null);
+
+  const sections = [
+    { kind: 'type', title: 'File types', list: skippedTypes(p), placeholder: '.psd', add: 'Add File Type' },
+    { kind: 'folder', title: 'Folders & files', list: skippedFolders(p), placeholder: 'node_modules', add: 'Add Folder' },
+  ] as const;
+  let draft = $state<Record<ExcludeRule['kind'], string>>({ type: '', folder: '' });
+
+  function add(kind: ExcludeRule['kind'], event?: Event) {
+    event?.preventDefault();
+    store.addRule(kind, draft[kind]);
+    draft[kind] = '';
+  }
 </script>
 
-<PaneHeader title="Exclusions" subtitle="Files matching these rules are never uploaded. Fewer exclusions means more protection." />
+<PaneHeader title="Exclusions" subtitle="Glaze never uploads files that match these." />
 
-<Group title="Is this file backed up?">
+<Group title="Is this file skipped?">
   <div class="probe">
-    <TextField icon="search" placeholder={homePath(p, ['Projects', 'app', 'node_modules', 'react', 'index.js'])} bind:value={probe} />
+    <TextField icon="search" placeholder={homePath(p, ['Downloads', 'installer.dmg'])} bind:value={probe} />
     {#if verdict}
-      <Callout tone={verdict.ok ? 'ok' : 'warn'} title={verdict.ok ? 'Backed up' : 'Not backed up'}>{verdict.why}</Callout>
+      <Callout tone={verdict.skipped ? 'warn' : 'ok'} title={verdict.skipped ? 'Skipped' : 'Included'}>{verdict.why}</Callout>
     {/if}
   </div>
 </Group>
 
-<Group title="Rules" footer="Built-in rules skip things that can be re-downloaded or rebuilt. You can turn any of them off.">
-  {#snippet trailing()}<Button small icon="plus" variant="plain">Add rule…</Button>{/snippet}
-  {#each store.rules as r (r.id)}
-    <Row title={r.label} subtitle="{rulePattern(p, r.pattern)} · saves {f.bytes(r.bytes)}">
-      {#snippet trailing()}
-        {#if !r.builtin}<Badge>Custom</Badge>{/if}
-        <Toggle checked={r.enabled} onchange={() => store.toggleRule(r.id)} label="Exclude {r.label}" />
-      {/snippet}
-    </Row>
-  {/each}
-</Group>
+{#snippet entry(g: SkipGroup, toggle: boolean)}
+  <div class="entry">
+    <span class="text">
+      <span>{g.label}</span>
+      <span class="patterns">{g.patterns}</span>
+    </span>
+    {#if toggle}
+      <Toggle checked={!store.keptDefaults.includes(g.id)} onchange={() => store.toggleDefault(g.id)} label="Skip {g.label}" />
+    {:else}
+      <Badge>Always</Badge>
+    {/if}
+  </div>
+{/snippet}
+
+{#each sections as s (s.kind)}
+  <Group
+    title={s.title}
+    footer={p === 'linux'
+      ? 'Switch one off to back those files up.'
+      : 'Switch one off to back those files up. “Always” rules come from Backblaze and can’t be turned off.'}
+  >
+    {#each s.list.fixed as g (g.id)}{@render entry(g, false)}{/each}
+    {#each s.list.defaults as g (g.id)}{@render entry(g, true)}{/each}
+    {#each store.rules.filter((r) => r.kind === s.kind) as r (r.id)}
+      <Row title={r.label} subtitle={r.pattern}>
+        {#snippet trailing()}<Toggle checked={r.enabled} onchange={() => store.toggleRule(r.id)} label="Skip {r.label}" />{/snippet}
+      </Row>
+    {/each}
+    <form class="add" onsubmit={(e) => add(s.kind, e)}>
+      <span class="field"><TextField placeholder={s.placeholder} bind:value={draft[s.kind]} /></span>
+      <Button small icon="plus" disabled={!draft[s.kind].trim()} onclick={() => add(s.kind)}>{s.add}</Button>
+    </form>
+  </Group>
+{/each}
 
 <style>
   .probe { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
-  :global(.p-windows) .probe { background: var(--bg-group); border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--border); padding: 16px; }
+  .add { display: flex; align-items: center; gap: 8px; padding: var(--row-pad); box-shadow: inset 0 1px 0 var(--separator); }
+  .field { flex: 1; min-width: 0; }
+  /* Not a Row: these lists have to wrap rather than truncate. */
+  .entry { display: flex; align-items: center; gap: 12px; padding: var(--row-pad); }
+  .entry + .entry, .entry + :global(.g-row) { box-shadow: inset 0 1px 0 var(--separator); }
+  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .patterns { font-size: var(--fs-small); color: var(--text-2); line-height: 1.45; }
+  :global(.p-macos) .entry, :global(.p-macos) .add { padding: 7px 10px; }
+  :global(.p-linux) .entry, :global(.p-linux) .add { padding: 8px 14px; }
+  :global(.p-windows) .probe,
+  :global(.p-windows) .add,
+  :global(.p-windows) .entry { background: var(--bg-group); border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--border); padding: 12px 16px; }
 </style>

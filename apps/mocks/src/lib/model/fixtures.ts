@@ -64,13 +64,10 @@ export const sources = (): BackupSource[] => [
   },
 ];
 
+/** The person's own exclusions (`bzclient backup --exclude`). The default rules are in excludes.ts. */
 export const rules = (): ExcludeRule[] => [
-  { id: 'r-cache', label: 'App caches', pattern: 'contains /Library/Caches/', enabled: true, builtin: true, bytes: 18.4 * GB },
-  { id: 'r-trash', label: 'Trash', pattern: 'contains /.Trash/', enabled: true, builtin: true, bytes: 3.1 * GB },
-  { id: 'r-node', label: 'node_modules folders', pattern: 'contains /node_modules/', enabled: true, builtin: true, bytes: 27.9 * GB },
-  { id: 'r-vm', label: 'Virtual machine disks', pattern: 'extension .vmdk, .vdi, .qcow2', enabled: true, builtin: true, bytes: 64 * GB },
-  { id: 'r-tmp', label: 'Temporary files', pattern: 'ends with .tmp', enabled: true, builtin: true, bytes: 0.4 * GB },
-  { id: 'r-iso', label: 'Disk images', pattern: 'extension .iso, .dmg', enabled: false, builtin: false, bytes: 22 * GB },
+  { id: 'r-mkv', label: 'Ripped films', kind: 'type', pattern: '.mkv', enabled: true },
+  { id: 'r-node', label: 'JavaScript packages', kind: 'folder', pattern: 'node_modules', enabled: true },
 ];
 
 /** Issues by id so scenarios can pick from them. */
@@ -148,5 +145,5 @@ export const activity = (): ActivityEvent[] => [
   { id: 'a2', at: ago(47 * MIN), kind: 'backup', title: 'Backed up 4 changed files', detail: '1.2 MB' },
   { id: 'a3', at: ago(3 * HOUR), kind: 'restore', title: 'Restored “outline.md”', detail: 'Version from Dec 6, 21:40' },
   { id: 'a4', at: ago(26 * HOUR), kind: 'drive', title: 'Photos SSD connected', detail: '1,204 new photos queued' },
-  { id: 'a5', at: ago(3 * DAY), kind: 'settings', title: 'Excluded “Disk images”', detail: 'Saves 22 GB' },
+  { id: 'a5', at: ago(3 * DAY), kind: 'settings', title: 'Excluded “Ripped films”', detail: '.mkv files' },
 ];

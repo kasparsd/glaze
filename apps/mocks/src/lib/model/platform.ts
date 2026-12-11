@@ -85,24 +85,6 @@ export const terms: Record<Platform, Terms> = {
   },
 };
 
-/** Rule patterns are authored in macOS form; show each OS its own paths. */
-export function rulePattern(p: Platform, pattern: string): string {
-  if (p === 'windows') {
-    return pattern
-      .replace('/Library/Caches/', '\\AppData\\Local\\Temp\\')
-      .replace('/.Trash/', '\\$Recycle.Bin\\')
-      .replace('/node_modules/', '\\node_modules\\')
-      .replace('.iso, .dmg', '.iso, .vhdx');
-  }
-  if (p === 'linux') {
-    return pattern
-      .replace('/Library/Caches/', '/.cache/')
-      .replace('/.Trash/', '/.local/share/Trash/')
-      .replace('.iso, .dmg', '.iso, .img');
-  }
-  return pattern;
-}
-
 /**
  * The glance menu's buttons, in the macOS app's wording (MenuView.swift).
  * macOS uses Title Case; the other platforms use sentence case for the same

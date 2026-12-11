@@ -14,6 +14,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// Not the system temp directory: on macOS and Windows that is a folder backups always skip.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+}
+
 const HGUID: &str = "0123456789abcdef01234567";
 const CVT: &str = "c000_v0001418_t0012";
 /// 2026-12-07 22:58:36 UTC.
@@ -41,7 +46,7 @@ struct Env {
 }
 
 fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let root = dir.path().join("data");
     std::fs::create_dir_all(&root).unwrap();
     Env {
@@ -361,8 +366,8 @@ fn a_path_recorded_unreadable_is_not_deleted_by_a_watcher_event() {
 #[test]
 fn a_path_that_became_excluded_is_not_deleted_whether_or_not_it_still_exists() {
     let e = env();
-    backed_up(&e, &[("build/out.o", "obj"), ("keep.txt", "keep")]);
-    let out = e.root.join("build").join("out.o");
+    backed_up(&e, &[("build/out.dat", "obj"), ("keep.txt", "keep")]);
+    let out = e.root.join("build").join("out.dat");
     let now_excluded = Excludes::with_defaults(&["**/build/**".into()], &[]).unwrap();
 
     // Still on disk, but no longer walked.
@@ -454,7 +459,7 @@ fn a_watcher_event_outside_the_present_roots_deletes_nothing() {
 
 #[test]
 fn a_crash_between_the_tombstone_and_the_log_sync_loses_and_repeats_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let root = dir.path().join("data");
     std::fs::create_dir_all(&root).unwrap();
     let index_path = dir.path().join("index.sqlite");

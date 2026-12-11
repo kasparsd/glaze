@@ -27,12 +27,11 @@ fn help_lists_commands() {
 
 #[test]
 fn scan_then_dry_run_backup_without_signing_in() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree.path().join("b.bin"), vec![0u8; 200_000]).unwrap(); // a small file: one chunk
-    std::fs::create_dir(tree.path().join("node_modules")).unwrap();
-    std::fs::write(tree.path().join("node_modules/x.js"), b"x").unwrap();
+    std::fs::write(tree.path().join("installer.dmg"), b"x").unwrap(); // a type skipped by default
 
     let s = out(bz(state.path()).arg("scan").arg(tree.path()));
     assert!(
@@ -61,7 +60,7 @@ fn scan_then_dry_run_backup_without_signing_in() {
 
 #[test]
 fn upload_requires_registration() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let f = state.path().join("f.txt");
     std::fs::write(&f, b"x").unwrap();
     let mut c = bz(state.path());
@@ -73,15 +72,15 @@ fn upload_requires_registration() {
 
 #[test]
 fn missing_path_is_a_clear_error() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let s = out(bz(state.path()).arg("scan").arg(state.path().join("nope")));
     assert!(s.contains("no such file or directory"), "{s}");
 }
 
 #[test]
 fn named_prefix_autocreates_on_use() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
 
     // `--prefix <name>` is all you need: the prefix is created on first use.
@@ -99,8 +98,8 @@ fn named_prefix_autocreates_on_use() {
 
 #[test]
 fn status_all_lists_prefixes() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path()).arg("scan").arg(tree.path())); // creates `default`
     out(bz(state.path())
@@ -115,9 +114,9 @@ fn status_all_lists_prefixes() {
 
 #[test]
 fn prefixes_are_isolated() {
-    let state = tempfile::tempdir().unwrap();
-    let tree_a = tempfile::tempdir().unwrap();
-    let tree_b = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree_a = tempdir().unwrap();
+    let tree_b = tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     for n in ["b1.txt", "b2.txt", "b3.txt"] {
         std::fs::write(tree_b.path().join(n), b"beta").unwrap();
@@ -142,7 +141,7 @@ fn prefixes_are_isolated() {
 
 #[test]
 fn migrates_flat_layout_into_default() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     // Simulate a pre-prefix install: flat identity, keys and index directly under --data.
     std::fs::write(state.path().join("live-identity.json"), b"{}").unwrap();
     std::fs::write(state.path().join("index.sqlite"), b"not-a-real-db").unwrap();
@@ -175,8 +174,8 @@ fn migrates_flat_layout_into_default() {
 
 #[test]
 fn backup_records_paths_and_bare_backup_replays_them() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree.path().join("skip.iso"), b"iso").unwrap();
 
@@ -214,8 +213,8 @@ fn backup_records_paths_and_bare_backup_replays_them() {
 
 #[test]
 fn scan_does_not_record_paths() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path()).arg("scan").arg(tree.path()));
     let s = out(bz(state.path()).args(["status", "--all"]));
@@ -224,9 +223,9 @@ fn scan_does_not_record_paths() {
 
 #[test]
 fn backup_all_and_scan_all_cover_every_recorded_prefix() {
-    let state = tempfile::tempdir().unwrap();
-    let tree_a = tempfile::tempdir().unwrap();
-    let tree_b = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree_a = tempdir().unwrap();
+    let tree_b = tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     for n in ["b1.txt", "b2.txt"] {
         std::fs::write(tree_b.path().join(n), b"beta").unwrap();
@@ -270,9 +269,9 @@ fn backup_all_and_scan_all_cover_every_recorded_prefix() {
 
 #[test]
 fn backup_all_continues_past_a_failing_prefix() {
-    let state = tempfile::tempdir().unwrap();
-    let tree_a = tempfile::tempdir().unwrap();
-    let tree_b = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree_a = tempdir().unwrap();
+    let tree_b = tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     out(bz(state.path())
         .args(["--prefix", "alpha", "backup", "--dry-run"])
@@ -293,9 +292,9 @@ fn backup_all_continues_past_a_failing_prefix() {
 
 #[test]
 fn backup_all_skips_a_missing_source_instead_of_failing() {
-    let state = tempfile::tempdir().unwrap();
-    let here = tempfile::tempdir().unwrap();
-    let gone = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let here = tempdir().unwrap();
+    let gone = tempdir().unwrap();
     std::fs::write(here.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(gone.path().join("b.txt"), b"beta").unwrap();
     out(bz(state.path())
@@ -351,7 +350,7 @@ fn backup_all_skips_a_missing_source_instead_of_failing() {
 
 #[test]
 fn an_explicit_path_that_does_not_exist_is_still_an_error() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let mut c = bz(state.path());
     c.arg("backup").arg(state.path().join("typo"));
     let s = out(&mut c);
@@ -361,7 +360,7 @@ fn an_explicit_path_that_does_not_exist_is_still_an_error() {
 
 #[test]
 fn watch_all_with_nothing_recorded_is_a_clear_error() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let mut c = bz(state.path());
     c.args(["watch", "--all", "--dry-run"]);
     let s = out(&mut c);
@@ -376,9 +375,9 @@ fn watch_all_runs_one_loop_per_prefix() {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    let state = tempfile::tempdir().unwrap();
-    let tree_a = tempfile::tempdir().unwrap();
-    let tree_b = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree_a = tempdir().unwrap();
+    let tree_b = tempdir().unwrap();
     std::fs::write(tree_a.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree_b.path().join("b.txt"), b"beta").unwrap();
     for (p, t) in [("alpha", &tree_a), ("beta", &tree_b)] {
@@ -442,7 +441,7 @@ fn watch_all_runs_one_loop_per_prefix() {
 
 #[test]
 fn signin_requires_a_destination() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let mut c = bz(state.path());
     c.env_remove("BZCLIENT_SERVER")
         .args(["signin", "--email", "x@example.test"]);
@@ -465,7 +464,7 @@ fn signin_requires_a_destination() {
 
 #[test]
 fn restore_needs_registration_and_a_fresh_target() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let f = state.path().join("f.txt");
     std::fs::write(&f, b"x").unwrap();
     out(bz(state.path()).arg("scan").arg(&f)); // an (unregistered) backup to restore from
@@ -488,8 +487,8 @@ fn restore_needs_registration_and_a_fresh_target() {
 
 #[test]
 fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     // Indexed paths are canonical (/private/var on macOS).
     let path = std::fs::canonicalize(tree.path())
         .unwrap()
@@ -558,14 +557,14 @@ fn backblaze_restore_fails_early_and_dry_run_requeues_legacy_versions() {
 
 #[test]
 fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let file = tree.path().join("alpha.txt");
     std::fs::write(&file, b"alpha").unwrap();
 
     // 1. Unregistered prefix with no completed backup: `status --check -q` exits 1, stdout empty,
     //    holding conditions printed to stderr. (The prefix must exist: `status` never creates one.)
-    let empty = tempfile::tempdir().unwrap();
+    let empty = tempdir().unwrap();
     out(bz(state.path()).arg("scan").arg(empty.path()));
     let o = bz(state.path())
         .args(["status", "--check", "-q"])
@@ -667,7 +666,7 @@ fn status_check_reports_conditions_to_stderr_and_uses_exit_codes_0_1_2() {
 
 #[test]
 fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
 
     // No prefixes at all: `status --all --check` holds `unregistered` and exits 1.
     let o = bz(state.path())
@@ -700,8 +699,8 @@ fn status_all_check_holds_unregistered_prefixes_and_exits_1() {
 
 #[test]
 fn status_check_ignores_single_acknowledged_chunk_of_incomplete_file() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let file = tree.path().join("big.bin");
     std::fs::write(&file, vec![9u8; 4096]).unwrap();
 
@@ -748,8 +747,8 @@ fn status_check_ignores_single_acknowledged_chunk_of_incomplete_file() {
 
 #[test]
 fn verify_uses_recorded_sources_without_changing_the_index() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("queued.txt"), b"queued").unwrap();
     bz(state.path())
         .args(["--backup", "audit", "backup", "--dry-run"])
@@ -777,7 +776,7 @@ fn verify_uses_recorded_sources_without_changing_the_index() {
 
 #[test]
 fn recover_keeps_its_remote_backup_argument() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let help = out(bz(state.path()).args(["recover", "--help"]));
     assert!(
         help.contains("--prefix") && help.contains("--backup"),
@@ -790,8 +789,8 @@ fn recover_keeps_its_remote_backup_argument() {
 fn status_hook_fires_once_for_each_transition() {
     use std::os::unix::fs::PermissionsExt;
 
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let source = tree.path().join("source");
     std::fs::create_dir(&source).unwrap();
     bz(state.path())
@@ -860,7 +859,7 @@ fn status_json(data: &std::path::Path) -> serde_json::Value {
 
 #[test]
 fn status_json_on_an_empty_data_dir() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let j = status_json(state.path());
     assert_eq!(j["v"], 1);
     assert_eq!(j["backups"], serde_json::json!([]));
@@ -873,8 +872,8 @@ fn status_json_on_an_empty_data_dir() {
 
 #[test]
 fn status_json_on_a_populated_data_dir() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("a.txt"), b"alpha").unwrap();
     std::fs::write(tree.path().join("b.txt"), b"beta").unwrap();
     out(bz(state.path())
@@ -923,7 +922,7 @@ fn status_json_on_a_populated_data_dir() {
 
 #[test]
 fn pause_and_resume_toggle_the_file_and_show_in_json() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let flag = state.path().join("paused");
 
     let s = out(bz(state.path()).arg("pause"));
@@ -943,7 +942,7 @@ fn pause_and_resume_toggle_the_file_and_show_in_json() {
 
 #[test]
 fn daemon_json_with_a_dead_pid_is_not_running() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     std::fs::write(
         state.path().join("daemon.json"),
         r#"{"pid":4000000000,"state":"idle","paused":false,"started_at":1,"last_error":null,"updated_at":1,"backups":[]}"#,
@@ -957,7 +956,7 @@ fn daemon_json_with_a_dead_pid_is_not_running() {
 #[test]
 fn second_daemon_on_the_same_data_dir_is_refused() {
     use std::io::{BufRead, BufReader};
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let mut first = std::process::Command::new(assert_cmd::cargo::cargo_bin("bzclient"))
         .arg("--data")
         .arg(state.path())
@@ -983,8 +982,8 @@ fn second_daemon_on_the_same_data_dir_is_refused() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn service_install_writes_the_service_file_and_uninstall_removes_it() {
-    let home = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let state = tempdir().unwrap();
     let svc = |args: &[&str]| {
         let mut c = bz(state.path());
         c.env("HOME", home.path()).arg("service").args(args);
@@ -1068,6 +1067,11 @@ use serde_json::{json, Value};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// Not the system temp directory: on macOS and Windows that is a folder backups always skip.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+}
+
 /// A server that wants password `right`, then TOTP `123456`, and registers the host. Wrong
 /// answers get a `credentialProblem`. Recovery isn't mocked, so it reports `failed`.
 async fn signin_server() -> MockServer {
@@ -1138,7 +1142,7 @@ fn signin_json(data: &std::path::Path, uri: &str, stdin: &str) -> (Vec<Value>, b
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signin_json_retries_a_wrong_password_then_registers() {
     let server = signin_server().await;
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let uri = server.uri();
     let dir = state.path().to_path_buf();
     let (events, ok) =
@@ -1188,7 +1192,7 @@ async fn signin_json_retries_a_wrong_password_then_registers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signin_json_gives_up_after_three_wrong_passwords() {
     let server = signin_server().await;
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let uri = server.uri();
     let dir = state.path().to_path_buf();
     let (events, ok) =
@@ -1220,7 +1224,7 @@ async fn signin_json_gives_up_after_three_wrong_passwords() {
 
 #[test]
 fn signin_json_without_a_destination_is_a_fatal_event() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let mut c = bz(state.path());
     c.env_remove("BZCLIENT_SERVER")
         .args(["signin", "--json", "--email", "x@example.test"]);
@@ -1235,7 +1239,7 @@ fn signin_json_without_a_destination_is_a_fatal_event() {
 
 #[test]
 fn signin_json_stdin_closed_is_fatal() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     // The destination is unreachable, so this fails before any challenge: still one fatal event.
     let (events, ok) = signin_json(state.path(), "http://127.0.0.1:1", "");
     assert!(!ok);
@@ -1248,11 +1252,11 @@ fn signin_json_stdin_closed_is_fatal() {
 #[cfg(unix)]
 #[test]
 fn sources_given_through_a_symlink_are_recorded_and_indexed_canonically() {
-    let state = tempfile::tempdir().unwrap();
-    let real = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let real = tempdir().unwrap();
     let real_dir = std::fs::canonicalize(real.path()).unwrap();
     std::fs::write(real_dir.join("a.txt"), b"alpha").unwrap();
-    let links = tempfile::tempdir().unwrap();
+    let links = tempdir().unwrap();
     let link = links.path().join("link");
     std::os::unix::fs::symlink(&real_dir, &link).unwrap();
 
@@ -1294,7 +1298,7 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signin_over_a_registered_profile_is_refused_unless_forced() {
     let server = signin_server().await;
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let (uri, dir) = (server.uri(), state.path().to_path_buf());
     let d2 = dir.clone();
     let u2 = uri.clone();
@@ -1367,7 +1371,7 @@ async fn signin_over_a_registered_profile_is_refused_unless_forced() {
 
 #[test]
 fn read_only_commands_on_a_missing_backup_name_it_and_create_nothing() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     for args in [
         vec!["--backup", "nope", "ls", "--json"],
         vec![
@@ -1399,7 +1403,7 @@ fn read_only_commands_on_a_missing_backup_name_it_and_create_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_machine_is_flagged_moved_refuses_uploads_and_takeover_clears_it() {
     let server = signin_server().await;
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let (uri, dir) = (server.uri(), state.path().to_path_buf());
     let d2 = dir.clone();
     let o = tokio::task::spawn_blocking(move || {
@@ -1461,7 +1465,7 @@ async fn another_machine_is_flagged_moved_refuses_uploads_and_takeover_clears_it
 
 #[test]
 fn the_daemon_rotates_its_log_and_persists_its_limits() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let logs = state.path().join("logs");
     std::fs::create_dir_all(&logs).unwrap();
     let log = logs.join("daemon.log");
@@ -1490,7 +1494,7 @@ fn recorded(state: &std::path::Path) -> Value {
 
 #[test]
 fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() {
-    let state = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
     let (a, b) = (state.path().join("a"), state.path().join("b"));
     for d in [&a, &b] {
         std::fs::create_dir_all(d).unwrap();
@@ -1537,7 +1541,7 @@ fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() 
 /// A `bzdata` folder in the documented layout with a few lines. Flags `---` and thread `u--` are
 /// ASSUMED fixture values (docs/protocol/spec.md §4).
 fn official_bzdata(tree: &std::path::Path) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempdir().unwrap();
     let dc = d.path().join("bzbackup").join("bzdatacenter");
     std::fs::create_dir_all(&dc).unwrap();
     std::fs::write(d.path().join("bzbackup").join("bzfileids.dat"), b"opaque").unwrap();
@@ -1581,8 +1585,8 @@ fn official_bzdata(tree: &std::path::Path) -> tempfile::TempDir {
 
 #[test]
 fn inherit_without_dry_run_refuses_with_exit_2() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let official = official_bzdata(tree.path());
     let o = bz(state.path())
         .arg("inherit")
@@ -1599,8 +1603,8 @@ fn inherit_without_dry_run_refuses_with_exit_2() {
 
 #[test]
 fn inherit_dry_run_json_has_the_documented_shape_and_exits_0_with_unparsed_lines() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     std::fs::write(tree.path().join("present.txt"), b"hello").unwrap();
     let official = official_bzdata(tree.path());
     let o = bz(state.path())
@@ -1635,8 +1639,8 @@ fn inherit_dry_run_json_has_the_documented_shape_and_exits_0_with_unparsed_lines
 
 #[test]
 fn inherit_dry_run_prints_a_summary_that_says_nothing_changed() {
-    let state = tempfile::tempdir().unwrap();
-    let tree = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let official = official_bzdata(tree.path());
     let s = out(bz(state.path())
         .args(["inherit", "--dry-run"])
@@ -1649,8 +1653,8 @@ fn inherit_dry_run_prints_a_summary_that_says_nothing_changed() {
 
 #[test]
 fn inherit_dry_run_fails_only_when_the_folder_cannot_be_read() {
-    let state = tempfile::tempdir().unwrap();
-    let nothing = tempfile::tempdir().unwrap();
+    let state = tempdir().unwrap();
+    let nothing = tempdir().unwrap();
     for from in [nothing.path().join("missing"), nothing.path().to_path_buf()] {
         let o = bz(state.path())
             .args(["inherit", "--dry-run", "--from"])

@@ -107,6 +107,8 @@ class MockStore {
   working = $state(false);
   sources = $state<BackupSource[]>(fx.sources());
   rules = $state<ExcludeRule[]>(fx.rules());
+  /** Ids of default exclusions the person turned off. */
+  keptDefaults = $state<string[]>([]);
   settings = $state<Settings>(fx.settings());
   account = $state<Account>(fx.account());
   activity = $state<ActivityEvent[]>(fx.activity());
@@ -130,6 +132,7 @@ class MockStore {
       photos.lastSeen = ago(21 * DAY);
     }
     this.rules = fx.rules();
+    this.keptDefaults = [];
     this.settings = fx.settings();
     this.settings.destination = id === 'backblaze' ? 'backblaze' : 'glaze';
     if (id === 'finish-setup') this.sources.forEach((s) => (s.included = false));
@@ -197,10 +200,6 @@ class MockStore {
 
   get protectedFiles() {
     return this.sources.filter((s) => s.included).reduce((n, s) => n + s.files, 0);
-  }
-
-  get excludedBytes() {
-    return this.rules.filter((r) => r.enabled).reduce((n, r) => n + r.bytes, 0);
   }
 
   // ── actions (each one is a bzclient command in the app) ────────────────
@@ -287,6 +286,20 @@ class MockStore {
       const photos = this.sources.find((s) => s.id === 's-photos');
       if (photos) { photos.connected = true; photos.lastSeen = new Date(); }
     }
+  }
+
+  toggleDefault(id: string) {
+    this.keptDefaults = this.keptDefaults.includes(id) ? this.keptDefaults.filter((k) => k !== id) : [...this.keptDefaults, id];
+  }
+
+  /** A new exclusion of the person's own. A file type gets its dot if typed without one. */
+  addRule(kind: ExcludeRule['kind'], input: string) {
+    let pattern = input.trim().toLowerCase().replace(/^\*/, '');
+    if (!pattern) return;
+    if (kind === 'type' && !pattern.startsWith('.')) pattern = `.${pattern}`;
+    if (this.rules.some((r) => r.kind === kind && r.pattern === pattern)) return;
+    const label = kind === 'type' ? `${pattern.slice(1).toUpperCase()} files` : pattern;
+    this.rules.push({ id: `r-${kind}-${pattern}`, label, kind, pattern, enabled: true });
   }
 
   toggleRule(id: string) {

@@ -88,6 +88,11 @@ async function windowShot(hash, file, before) {
 }
 const clickPane = (label) => () => page.locator('.focus-stage .win button', { hasText: label }).first().click();
 
+const exclusionFolders = async () => {
+  await clickPane('Exclusions')();
+  await page.locator('.focus-stage .win .g-group', { hasText: 'Folders & files' }).evaluate((e) => e.scrollIntoView());
+};
+
 const scenarios = ['backed-up', 'backing-up', 'first-backup', 'paused', 'needs-attention', 'full-disk-access', 'daemon-stopped',
   'not-set-up', 'finish-setup', 'moved', 'drive-absent', 'backblaze', 'mixed', 'seeding', 'offline'];
 const panes = [['general', 'General'], ['account', 'Account'], ['folders', 'Folders & Drives'], ['exclusions', 'Exclusions'],
@@ -123,12 +128,15 @@ await windowShot(`macos/restore${q('backed-up', true)}`, 'macos/restore/browser-
 await windowShot(`macos/restore${q('drive-absent', false)}`, 'macos/restore/folder-list.png');
 for (const [id, label] of panes) await windowShot(`macos/settings${q('backed-up', false)}`, `macos/settings/${id}.png`, clickPane(label));
 await windowShot(`macos/settings${q('backed-up', true)}`, 'macos/settings/general-dark.png');
+await windowShot(`macos/settings${q('backed-up', false)}`, 'macos/settings/exclusions-folders.png', exclusionFolders);
+await windowShot(`macos/settings${q('backed-up', true)}`, 'macos/settings/exclusions-dark.png', clickPane('Exclusions'));
 // Windows and Linux
 for (const p of ['windows', 'linux']) {
   for (const s of ['backed-up', 'backing-up', 'needs-attention', 'not-set-up', 'backblaze']) await trayShot(p, s, false, `${p}/tray/${s}.png`);
   await trayShot(p, 'backed-up', true, `${p}/tray/backed-up-dark.png`);
   for (const [id, label] of panes) await windowShot(`${p}/settings${q('backed-up', false)}`, `${p}/settings/${id}.png`, clickPane(label));
   await windowShot(`${p}/settings${q('backed-up', true)}`, `${p}/settings/general-dark.png`);
+  await windowShot(`${p}/settings${q('backed-up', false)}`, `${p}/settings/exclusions-folders.png`, exclusionFolders);
   await windowShot(`${p}/settings${q('not-set-up', false)}`, `${p}/settings/account-not-set-up.png`);
 }
 // iOS

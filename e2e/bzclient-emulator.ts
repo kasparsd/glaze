@@ -17,7 +17,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { crc32, inflateSync } from 'node:zlib';
@@ -83,7 +82,9 @@ function check(cond: unknown, msg: string, detail = ''): void {
   console.log('FAIL ' + msg + (detail ? '\n' + detail.replace(/^/gm, '     | ') : ''));
 }
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-e2e-'));
+// Not the system temp directory: on macOS and Windows that is a folder backups always skip.
+fs.mkdirSync(path.join(ROOT, 'target', 'tmp'), { recursive: true });
+const tmp = fs.mkdtempSync(path.join(ROOT, 'target', 'tmp', 'glaze-e2e-'));
 const dataDir = path.join(tmp, 'server');
 const state = path.join(tmp, 'client');
 const tree = path.join(tmp, 'tree');

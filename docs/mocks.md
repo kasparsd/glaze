@@ -115,6 +115,12 @@ With more than one backed-up folder (here an external drive), the window opens o
 | ![Account](mocks/macos/settings/account.png)<br>Account | ![Folders & Drives](mocks/macos/settings/folders.png)<br>Folders & Drives | ![Exclusions](mocks/macos/settings/exclusions.png)<br>Exclusions |
 | ![Performance](mocks/macos/settings/performance.png)<br>Performance | ![Activity](mocks/macos/settings/activity.png)<br>Activity | ![Restore](mocks/macos/settings/restore.png)<br>Restore |
 
+Exclusions, scrolled to Folders & files:
+
+![Excluded folders and files](mocks/macos/settings/exclusions-folders.png)
+
+![Exclusions in dark mode](mocks/macos/settings/exclusions-dark.png)
+
 ## Windows
 
 Not built yet: the engine and CLI run on Windows; native UI pending.
@@ -143,6 +149,10 @@ Setup is embedded in the Account pane while the computer is not set up (last ima
 | ![Performance](mocks/windows/settings/performance.png)<br>Performance | ![Activity](mocks/windows/settings/activity.png)<br>Activity | ![Restore](mocks/windows/settings/restore.png)<br>Restore |
 | ![Account, not set up](mocks/windows/settings/account-not-set-up.png)<br>Account, not set up |  |  |
 
+Exclusions, scrolled to Folders & files:
+
+![Excluded folders and files](mocks/windows/settings/exclusions-folders.png)
+
 ## Linux
 
 Not built yet: the engine and CLI run on Linux; native UI pending.
@@ -170,6 +180,10 @@ Setup is embedded in the Account pane while the computer is not set up (last ima
 | ![Account](mocks/linux/settings/account.png)<br>Account | ![Folders & Drives](mocks/linux/settings/folders.png)<br>Folders & Drives | ![Exclusions](mocks/linux/settings/exclusions.png)<br>Exclusions |
 | ![Performance](mocks/linux/settings/performance.png)<br>Performance | ![Activity](mocks/linux/settings/activity.png)<br>Activity | ![Restore](mocks/linux/settings/restore.png)<br>Restore |
 | ![Account, not set up](mocks/linux/settings/account-not-set-up.png)<br>Account, not set up |  |  |
+
+Exclusions, scrolled to Folders & files:
+
+![Excluded folders and files](mocks/linux/settings/exclusions-folders.png)
 
 ## iOS
 

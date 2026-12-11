@@ -87,6 +87,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       notes: [
         'Kept as the design for a later release. Sidebar layout like System Settings, because there are seven panes; inset grouped forms.',
         'Only parts of it have a backing feature today: Account (destination, recovery state) and Folders (recorded at setup). Exclusions, Performance, Activity and Restore browsing are all Future.',
+        'Exclusions shows the engine’s list, which is the Backblaze app’s (docs/approach/exclude-rules.md), split into file types and folders. Adding one is `backup --exclude` underneath; turning a default off is `--exclude \'!pattern\'`.',
         'Restore is its own window now: Restore Files… in the menu (see the Restore Files window).',
         'Full Disk Access is a macOS-only issue; in the app it is its own state, not a Settings row.',
       ],

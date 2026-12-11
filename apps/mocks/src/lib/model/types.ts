@@ -72,12 +72,10 @@ export interface BackupSource {
 export interface ExcludeRule {
   id: string;
   label: string;
-  /** Human-readable predicate, matching the bzexcluderules shape. */
+  kind: 'type' | 'folder';
+  /** A file extension with its dot, or a folder name. */
   pattern: string;
   enabled: boolean;
-  builtin: boolean;
-  /** Space the rule keeps out of the backup. */
-  bytes: number;
 }
 
 export type IssueAction =

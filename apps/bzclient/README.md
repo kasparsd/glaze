@@ -86,6 +86,13 @@ A prefix is what Backblaze calls a *computer*; the volumes it covers are its *dr
 one prefix per machine; see [docs/approach/backups-and-drives.md](../../docs/approach/backups-and-drives.md)
 for when a second one is worth it.
 
+## Exclusions
+
+Glaze skips what the official Backblaze client skips. `--exclude <glob>` skips more
+(`--exclude node_modules --exclude 'photos/*.jpg'`), and a glob starting with `!` keeps files
+that are only skipped by default (`--exclude '!*.dmg'`). See
+[docs/approach/exclude-rules.md](../../docs/approach/exclude-rules.md).
+
 ## Offline audit and status alerts
 
 ```bash

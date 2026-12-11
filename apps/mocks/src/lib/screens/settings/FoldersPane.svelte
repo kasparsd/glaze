@@ -30,6 +30,6 @@
   {/each}
 </Group>
 
-<Group title="Skipped automatically" footer="System files, apps and caches can be reinstalled, so backing them up would only slow things down.">
-  <Row title="Exclusions" subtitle="{store.rules.filter((r) => r.enabled).length} rules keep {f.bytes(store.excludedBytes)} out of your backup." icon="eye-off" chevron onclick={() => onopen?.('exclusions')} />
+<Group title="Skipped automatically" footer="System files, apps and caches can be reinstalled, so Glaze leaves them out.">
+  <Row title="Exclusions" subtitle="See the file types and folders Glaze skips." icon="eye-off" chevron onclick={() => onopen?.('exclusions')} />
 </Group>

@@ -18,6 +18,11 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::time::UNIX_EPOCH;
 
+/// Not the system temp directory: on macOS and Windows that is a folder backups always skip.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+}
+
 fn hguid() -> String {
     "a".repeat(24)
 }
@@ -88,7 +93,7 @@ fn report(lines: &[Line]) -> bzengine::inherit::InheritReport {
 }
 
 fn fixture(days: &[(&str, String)]) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempdir().unwrap();
     let dc = d.path().join("bzbackup").join("bzdatacenter");
     std::fs::create_dir_all(&dc).unwrap();
     std::fs::write(
@@ -392,7 +397,7 @@ fn day_files_are_read_oldest_first_with_splits_and_odd_names_skipped() {
 
 #[test]
 fn a_missing_or_wrong_folder_is_an_error() {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempdir().unwrap();
     assert!(matches!(
         locate(&d.path().join("nope")),
         Err(InheritError::NotFound(_))
@@ -414,7 +419,7 @@ fn a_folder_with_no_logs_is_a_successful_empty_read() {
 #[cfg(not(windows))]
 #[test]
 fn disk_comparison_finds_match_differ_missing_and_foreign() {
-    let tree = tempfile::tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let same = tree.path().join("same.txt");
     let changed = tree.path().join("changed.txt");
     let gone = tree.path().join("gone.txt");
@@ -454,7 +459,7 @@ fn disk_comparison_finds_match_differ_missing_and_foreign() {
 #[cfg(not(windows))]
 #[test]
 fn same_size_with_a_different_mtime_is_counted_apart() {
-    let tree = tempfile::tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let f = tree.path().join("f");
     std::fs::write(&f, b"abc").unwrap();
     let l = Line {
@@ -474,7 +479,7 @@ fn same_size_with_a_different_mtime_is_counted_apart() {
 #[test]
 fn verify_sha1_hashes_matching_files_only() {
     use sha1::{Digest, Sha1};
-    let tree = tempfile::tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let ok = tree.path().join("ok");
     let bad = tree.path().join("bad");
     let moved = tree.path().join("moved");
@@ -525,7 +530,7 @@ fn verify_sha1_hashes_matching_files_only() {
 
 #[test]
 fn glaze_ids_are_compared_without_allocating() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempdir().unwrap();
     let index = home.path().join("index.sqlite");
     let (a_id, b_id);
     {
@@ -586,7 +591,7 @@ fn glaze_ids_are_compared_without_allocating() {
 
 #[test]
 fn a_missing_glaze_profile_is_reported_not_created() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempdir().unwrap();
     let index = home.path().join("prefixes/default/index.sqlite");
     let d = fixture(&[("bz_done_20260101_0.dat", text(&[whole("/a", 1)]))]);
     let r = inherit_dry_run(
@@ -650,10 +655,10 @@ fn diff(a: &Snapshot, b: &Snapshot) -> Vec<PathBuf> {
 #[cfg(not(windows))]
 #[test]
 fn reading_changes_nothing_in_the_official_folder_or_the_glaze_index() {
-    let tree = tempfile::tempdir().unwrap();
+    let tree = tempdir().unwrap();
     let f = tree.path().join("f");
     std::fs::write(&f, b"hello").unwrap();
-    let home = tempfile::tempdir().unwrap();
+    let home = tempdir().unwrap();
     let index = home.path().join("index.sqlite");
     {
         let ix = Index::open(&index).unwrap();
@@ -848,7 +853,7 @@ fn the_json_report_has_the_documented_top_level_shape() {
 
 #[test]
 fn an_index_path_with_odd_characters_opens_for_a_report() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempdir().unwrap();
     // `?` isn't allowed in a Windows file name.
     let name = if cfg!(windows) {
         "my backup 100%#é"

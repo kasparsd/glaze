@@ -234,7 +234,7 @@ are in [spec.md §4](../protocol/spec.md#server-side-consumers-of-the-catalog-re
   from the client's built-in copy
   ([source](https://www.reddit.com/r/backblaze/comments/1lyh3tf/_/n2uupfl/),
   [source](https://www.reddit.com/r/backblaze/comments/qqafqs/_/hz6g1rs/)).
-  `excludes.rs` mirrors these rules. Keep the split visible, so a user can tell
+  Glaze uses the same list and tiers ([exclude-rules.md](exclude-rules.md)). Keep the split visible, so a user can tell
   "Glaze refuses" apart from "Glaze suggests".
 
 **Ideas the author had that Glaze can build:**

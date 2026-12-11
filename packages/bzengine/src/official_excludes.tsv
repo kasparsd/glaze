@@ -1,0 +1,478 @@
+# The official Backblaze client's exclude rules. Source: the rule files and bzinfo.xml a Windows
+# client wrote at install (captured 2026-12-10). See docs/approach/exclude-rules.md.
+# Tab-separated: tier, platform, starts_with (after the first character), contains, contains,
+# does_not_contain (alternatives split by |), ends_with, extension. `*` means no condition.
+# Lowercase with `/` separators. Rules for Windows XP and Mac OS X 10.5/10.6 are left out.
+fixed	win	:/programdata/backblaze/	*	*	*	*	*
+fixed	win	:/.bzvol/	*	*	*	*	*
+fixed	win	:/windows/	*	*	*	*	*
+fixed	win	:/windows.old/	*	*	*	*	*
+fixed	win	:/program files/	*	*	*	*	*
+fixed	win	:/program files (x86)/	*	*	*	*	*
+fixed	win	:/$recycle.bin/	*	*	*	*	*
+fixed	win	:/$recycler/	*	*	*	*	*
+fixed	win	:/filehistory/	*	*	*	*	*
+fixed	win	:/$windows.~bt/	*	*	*	*	*
+fixed	win	:/$windows.~ws/	*	*	*	*	*
+fixed	win	:/wd smartware.swstor/	*	*	*	*	*
+fixed	win	:/wdsmartware.swstor/	*	*	*	*	*
+fixed	win	:/wdbackup.swstor/	*	*	*	*	*
+fixed	win	:/recycler/	*	*	*	*	*
+fixed	win	:/msocache/	*	*	*	*	*
+fixed	win	:/system volume information/	*	*	*	*	*
+fixed	win	:/i386/	*	*	*	*	*
+fixed	win	:/users/	:/users/all users/microsoft/	*	*	*	*
+fixed	win	:/users/	:/users/all users/microsoft help/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/onedrive/logs/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows/caches/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows/	*	*	*	log
+fixed	win	:/programdata/	:/programdata/usoprivate/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/usoshared/	*	*	*	*
+fixed	win	*	*	*	*	pagefile.sys	sys
+fixed	win	*	*	*	*	hiberfil.sys	sys
+fixed	win	*	*	*	*	swapfile.sys	sys
+fixed	win	:/programdata/	:/programdata/microsoft/search/data/	*	*	*	*
+fixed	win	*	*	*	*	/thumbs.db	db
+fixed	win	*	*	*	*	/thumbcache_sr.db	db
+fixed	win	*	*	*	*	/thumbcache_1024.db	db
+fixed	win	*	*	*	*	/thumbcache_256.db	db
+fixed	win	*	*	*	*	/thumbcache_32.db	db
+fixed	win	*	*	*	*	/thumbcache_idx.db	db
+fixed	win	*	*	*	*	/dfsr.db	db
+fixed	win	*	/appdata/local/microsoft/windows/explorer/iconcache_	*	*	*	db
+fixed	win	*	*	*	*	/iconcache.db	db
+fixed	win	:/users/	/microsoft/windows/recent/	*	*	*	lnk
+fixed	win	:/users/	/microsoft/windows/recent/	*	*	*	automaticdestinations-ms
+fixed	win	:/users/	/microsoft/office/recent/	*	*	*	lnk
+fixed	win	*	*	*	*	/tmp.edb	edb
+fixed	win	*	*	*	*	/tempedb.edb	edb
+fixed	win	*	/microsoft/messenger/	*	*	.log.gz	gz
+fixed	win	:/users/	*	*	*	/messenger/activesharingfolder.dat	dat
+fixed	win	:/users/	/microsoft/terminal server client/	*	*	*	bmc
+fixed	win	*	*	*	*	/currentdatabase_360.wmdb	wmdb
+fixed	win	*	*	*	*	/members.stg	stg
+fixed	win	:/programdata/	/mcafee/desktopprotection/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/microsoft antimalware/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/microsoft security client/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/windows defender/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/windows/caches/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/rac/	*	*	*	*
+fixed	win	*	*	*	*	/fsr.chk	chk
+fixed	win	:/users/	/appdata/local/microsoft/device	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/windows/wer/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/crypto/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/microsoft/assistance/	*	*	*	*
+fixed	win	:/users/	/appdata/locallow/microsoft/cryptneturlcache/	*	*	*	*
+fixed	win	:/users/	/updatususer/appdata/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/avg9/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/nvidia corporation/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/nvidia/	*	*	*	*
+fixed	win	*	/updatus	*	*	/updatus/journalbs.jour.dat	dat
+fixed	win	*	/updatus	*	*	.tm.blf	blf
+fixed	win	*	retrospect	*	*	*	rdb
+fixed	win	*	backup set	*	*	*	rdb
+fixed	win	:/programdata/	*	*	*	/downloader/qmgr0.dat	dat
+fixed	win	:/programdata/	*	*	*	/downloader/qmgr1.dat	dat
+fixed	win	:/users/	/microsoft/internet explorer/recovery/active/recoverystore	*	*	*	dat
+fixed	win	:/users/	*	*	*	*	regtrans-ms
+fixed	win	:/users/	*	*	*	.customdestinations-ms	*
+fixed	win	:/users/	/appdata/local/microsoft/windows defender/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows/wer/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows/notifications/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/explorer/thumbcache_	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows/explorer/thumbcache_	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft/windows mail/stationery/	*	*	*	*
+fixed	win	:/users/	/appdata/local/microsoft help	*	*	*	*
+fixed	win	:/users/	/appdata/local/bravesoftware/brave-browser/user data/default/cache/cache_data	*	*	*	*
+fixed	win	:/users/	/appdata/local/adobe/	*	*	*	*
+fixed	win	*	*	*	*	/reviewplayer.sol	sol
+fixed	win	*	*	*	*	/settings.sol	sol
+fixed	win	*	*	*	*	/videostats.sol	sol
+fixed	win	*	/macromedia/flash player/#sharedobjects/	*	*	*	sol
+fixed	win	*	previews.lrdata/	*	*	*	*
+fixed	win	*	*	*	*	catalog.lrcat-journal	*
+fixed	win	*	*	*	*	catalog.lrcat.lock	lock
+fixed	win	:/programdata/	:/programdata/mcafee/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/sophos/endpoint defense/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/sentinel/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/avg/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/f-secure/log/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/kaspersky lab/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/norton/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/checkpoint/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/symantec/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/avast software/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/gfi/	*	*	*	*
+fixed	win	:/programdata/	:/programdata/malwarebytes/	*	*	*	*
+fixed	win	:/users/	*	*	*	/google/googleearth/dbcache.dat	dat
+fixed	win	:/users/	/appdata/local/google/drivefs/	/content_cache/	*	*	*
+fixed	win	:/users/	/appdata/local/box/box/cache/	*	*	*	*
+fixed	win	:/users/	/.lucid/	/cache/	*	*	*
+fixed	win	:/users/	/appdata/local/pcloud/cache/	*	*	*	*
+fixed	win	:/users/	/appdata/local/cyberduck/cache/	*	*	*	*
+fixed	mac	private/var/tmp/	*	*	*	*	*
+fixed	mac	private/tmp/	*	*	*	*	*
+fixed	mac	.bzvol/	*	*	*	*	*
+fixed	mac	.fseventsd/	*	*	*	*	*
+fixed	mac	.spotlight-v100/	*	*	*	*	*
+fixed	mac	*	.trashes/	*	*	*	*
+fixed	mac	.hotfiles.btree/	*	*	*	*	*
+fixed	mac	.com.apple.timemachine.supported	*	*	*	*	*
+fixed	mac	.mobilebackups/	*	*	*	*	*
+fixed	mac	.documentrevisions-v100/	*	*	*	*	*
+fixed	mac	.file	*	*	*	*	*
+fixed	mac	.com.apple.netbootx/	*	*	*	*	*
+fixed	mac	afs/	*	*	*	*	*
+fixed	mac	applications/	*	*	*	*	*
+fixed	mac	automount/	*	*	*	*	*
+fixed	mac	desktop db	*	*	*	/desktop db	*
+fixed	mac	desktop df	*	*	*	/desktop df	*
+fixed	mac	developer/	*	*	*	*	*
+fixed	mac	library/	*	*	*	*	*
+fixed	mac	private/	*	*	*	*	*
+fixed	mac	network/	*	*	*	*	*
+fixed	mac	system/	*	*	*	*	*
+fixed	mac	bin/	*	*	*	*	*
+fixed	mac	dev/	*	*	*	*	*
+fixed	mac	etc/	*	*	*	*	*
+fixed	mac	net/	*	*	*	*	*
+fixed	mac	opt/	*	*	*	*	*
+fixed	mac	sbin/	*	*	*	*	*
+fixed	mac	usr/	*	*	*	*	*
+fixed	mac	home/	*	*	*	*	*
+fixed	mac	mach	*	*	*	mach_kernel	*
+fixed	mac	mach	*	*	*	mach_kernel.ctfsys	ctfsys
+fixed	mac	previous systems	*	*	*	*	*
+fixed	mac	cores/	*	*	*	*	*
+fixed	mac	backups.backupdb/	*	*	*	*	*
+fixed	mac	wd smartware.swstor/	*	*	*	*	*
+fixed	mac	wdsmartware.swstor/	*	*	*	*	*
+fixed	mac	wdbackup.swstor/	*	*	*	*	*
+fixed	mac	users/	/library/	/saved application state/	*	*	*
+fixed	mac	users/	/library/	/caches/	*	*	*
+fixed	mac	users/	/library/	/developer/	*	*	*
+fixed	mac	users/	/library/	/metadata/	*	*	*
+fixed	mac	*	*	*	*	/caches/com.apple.softwareupdate/cache.db	db
+fixed	mac	*	*	*	*	*	lockn
+fixed	mac	*	*	*	*	/.ds_store	ds_store
+fixed	mac	*	*	*	*	/.localized	localized
+fixed	mac	.pkinstallsandboxmanager-systemsoftware/	*	*	*	/.localized	localized
+fixed	mac	*	*	*	*	*	ithmb
+fixed	mac	*	/.spotlight-v100/	*	*	*	*
+fixed	mac	*	/render files/	/high quality media/	*	*	*
+fixed	mac	*	/render files/	/peaks data/	*	*	*
+fixed	mac	*	/render files/	/thumbnail media/	*	*	*
+fixed	mac	*	retrospect	*	*	*	rdb
+fixed	mac	*	backup set	*	*	*	rdb
+fixed	mac	volumes/we_still_hardcode_this_one_rule_in_the_source_code	*	*	*	*	*
+fixed	mac	users/.	*	*	*	*	*
+fixed	mac	users/shared/blizzard	*	*	*	*	*
+fixed	mac	users/documents/microsoft user data/office 2011 identities/main identity/database	*	*	*	*	*
+fixed	mac	users/	/library/preferences/sdmhelpdata	*	*	*	*
+fixed	mac	users/deleted users/	*	*	*	*	*
+fixed	mac	users/	/movies/	/render files/	*	*	*
+fixed	mac	users/	/.trash/	*	*	*	*
+fixed	mac	users/	/.dropbox/cache/	*	*	*	*
+fixed	mac	users/	/itunes/	*	*	*	ipsw
+fixed	mac	users/	/iphoto library/	ipod photo cache	*	*	*
+fixed	mac	users/	/iphoto library/	thumbnails	*	*	*
+fixed	mac	users/	/iphoto library.photolibrary/	ipod photo cache	*	*	*
+fixed	mac	users/	/iphoto library.photolibrary/	thumbnails	*	*	*
+fixed	mac	users/	/iphoto library.migratedphotolibrary/	ipod photo cache	*	*	*
+fixed	mac	users/	/iphoto library.migratedphotolibrary/	thumbnails	*	*	*
+fixed	mac	users/	/photos library.photoslibrary/	ipod photo cache	*	*	*
+fixed	mac	users/	/photos library.photoslibrary/	thumbnails	*	*	*
+fixed	mac	*	/iphoto library	/apple tv photo cache/	*	*	*
+fixed	mac	*	/photos library	/apple tv photo cache/	*	*	*
+fixed	mac	users/	.aplibrary/	/thumbnails/	*	*	*
+fixed	mac	users/	.aplibrary/	/previews/	*	*	*
+fixed	mac	users/	/library/application support/	iphone simulator/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/backup/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/syncservices/local/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/busysync/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/secondlife/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/techtool protection/	*	*	*
+fixed	mac	users/	/library/application support/	/mountain duck/	*	*	*
+fixed	mac	users/	/cloud-drive/	*	*	*	*
+fixed	mac	users/	/library/caches/	*	*	*	*
+fixed	mac	users/	/library/safari/icons	*	*	*	*
+fixed	mac	users/	/library/safari/historyindex.sk	*	*	*	*
+fixed	mac	users/	/library/safari/webpageicons.db	*	*	*	*
+fixed	mac	users/	/library/logs/	*	*	*	*
+fixed	mac	users/	/library/pubsub/feeds/	*	*	*	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/envelope index	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/envelope index-shm	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/envelope index-wal	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/availablefeeds	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/availablefeeds-shm	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/availablefeeds-wal	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/defaultcounts	*
+fixed	mac	users/	/library/mail/	*	*	/maildata/lsmmap2	*
+fixed	mac	users/	/library/saved application state	*	*	envelope index	*
+fixed	mac	users/	/library/application support/steam/	*	*	*	blob
+fixed	mac	users/	/library/application support/steam/	*	*	*	log
+fixed	mac	users/	/library/application support/steam/	*	*	*	plist
+fixed	mac	users/	/library/application support/steam/	*	*	*	vdf
+fixed	mac	users/	/library/application support/steam/	/library/application support/steam/appcache	*	*	*
+fixed	mac	users/	/library/application support/steam/	/library/application support/steam/config/	*	*	*
+fixed	mac	users/	/library/application support/steam/	/library/application support/steam/logs	*	*	*
+fixed	mac	users/	/library/application support/steam/	/library/application support/steam/userdata	*	*	*
+fixed	mac	users/	/library/application support/steam/steamapps	/library/application support/steam/steamapps/sourcemods	save	*	*
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	uax
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ucl
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ukx
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	upl
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	usx
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	utx
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ico
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ifr
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	inc
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ini
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	int
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	md5
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	mov
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	mp3
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	mix
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	pcx
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	pdf
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	png
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	asi
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	bik
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	bmp
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	css
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	dmx
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	fxc
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	gcf
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	gif
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	htm
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	jpg
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ncf
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ogg
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	rom
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	tmp
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ttf
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	vtf
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	u
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	dt
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	ka
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	sh
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	cache
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	dylib
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	icns
+fixed	mac	users/	/library/application support/steam/steamapps	*	save	*	manifest
+fixed	mac	users/	/library/developer/	*	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/tmp/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/var/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/tmp.cache	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/caches/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/application support/bitdefender virus scanner plus/logs/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/application support/bitdefender virus scanner plus/cache/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/application support/bitdefender virus scanner plus/quarantine/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/application aupport/bitdefender virus scanner plus/antivirus.bundle/	*	*	*
+fixed	mac	users/	/library/	/com.bitdefender.virusscannerplus/data/library/application support/	*	*	*
+fixed	mac	users/	/library/application support/	/library/application support/adobe/dreamweaver 9/configuration/temp	*	*	*
+fixed	mac	*	previews.lrdata/	*	*	*	*
+fixed	mac	*	*	*	*	catalog.lrcat-journal	*
+fixed	mac	*	*	*	*	catalog.lrcat.lock	lock
+fixed	mac	*	*	*	*	*	xip
+fixed	mac	users/	/.colima/_lima/colima/	*	*	*	*
+fixed	mac	users/	/.local/share/containers/	*	*	*	*
+fixed	mac	users/	/.lucid/instance_501/35b5ccd7-23b0-44df-9251-71a583802e42/	*	*	*	*
+fixed	mac	users/	/dropbox/.dropbox.cache/old_files/	*	*	*	*
+fixed	mac	users/	/fivewest interiors dropbox/.dropbox.cache/old_files/	*	*	*	*
+fixed	mac	users/	/library/applemediaservices/engagement/	*	*	*	*
+fixed	mac	users/	/library/application support/bravesoftware/	*	*	*	*
+fixed	mac	users/	/library/application support/clouddocs/	*	*	*	*
+fixed	mac	users/	/library/application support/com.narrative.select/	*	*	*	*
+fixed	mac	users/	/library/application support/diskdrill/	*	*	*	*
+fixed	mac	users/	/library/application support/firefox/	*	*	*	*
+fixed	mac	users/	/library/application support/google/	*	*	*	*
+fixed	mac	users/	/library/application support/notion/	*	*	*	*
+fixed	mac	users/	/library/application support/plex media server/	*	*	*	*
+fixed	mac	users/	/library/application support/rancher-desktop/	*	*	*	*
+fixed	mac	users/	/library/biome/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.maps/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.safari/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.siri.media-indexer/	*	*	*	*
+fixed	mac	users/	/library/containers/com.google.drivefs.fpext/	*	*	*	*
+fixed	mac	users/	/library/containers/com.macpaw.cleanmymac-mas/	*	*	*	*
+fixed	mac	users/	/library/containers/com.microsoft.teams2/	*	*	*	*
+fixed	mac	users/	/library/containers/com.microsoft.word/	/officefilecache/	*	*	*
+fixed	mac	users/	/library/containers/com.utmapp.utm/	*	*	*	*
+fixed	mac	users/	/library/containers/nz.co.pixeleyes.automounter/	*	*	*	*
+fixed	mac	users/	/library/duetexpertcenter/streams/	*	*	*	*
+fixed	mac	users/	/library/group containers/243lu875e5.groups.com.apple.podcasts/	*	*	*	*
+fixed	mac	users/	/library/group containers/2e337ypczy.airmail/	*	*	*	*
+fixed	mac	users/	/library/group containers/3l68kqb4hg.group.com.readdle.smartemail/	*	*	*	*
+fixed	mac	users/	/library/group containers/6n38vws5bx.ru.keepcoder.telegram/	*	*	*	*
+fixed	mac	users/	/library/group containers/eqhxz8m8av.group.com.google.drivefs/	*	*	*	*
+fixed	mac	users/	/library/group containers/g69scx94xu.duck/	*	*	*	*
+fixed	mac	users/	/library/group containers/g7hh3f8cak.com.getdropbox.dropbox.sync/	*	*	*	*
+fixed	mac	users/	/library/group containers/group.com.apple.chronod/	*	*	*	*
+fixed	mac	users/	/library/group containers/group.com.apple.replicatord/	*	*	*	*
+fixed	mac	users/	/library/group containers/group.com.apple.screencapture/	*	*	*	*
+fixed	mac	users/	/library/group containers/group.com.apple.transparency/	*	*	*	*
+fixed	mac	users/	/library/group containers/group.net.whatsapp.whatsapp.shared/	*	*	*	*
+fixed	mac	users/	/library/group containers/huaq24hbr6.dev.orbstack/	*	*	*	*
+fixed	mac	users/	/library/group containers/jq525l2mzd.com.adobe.growthsdk/	*	*	*	*
+fixed	mac	users/	/library/group containers/ubf8t346g9.com.microsoft.teams/	*	*	*	*
+fixed	mac	users/	/library/group containers/ubf8t346g9.office/	*	*	*	*
+fixed	mac	users/	/library/group containers/ubf8t346g9.onedrivestandalonesuite/	*	*	*	*
+fixed	mac	users/	/library/group containers/ubf8t346g9.onedrivesyncclientsuite/	*	*	*	*
+fixed	mac	users/	/library/httpstorages/com.adobe.armdchelper/	*	*	*	*
+fixed	mac	users/	/library/httpstorages/com.apple.addressbooksourcesync/	*	*	*	*
+fixed	mac	users/	/library/httpstorages/com.apple.icloudnotificationagent/	*	*	*	*
+fixed	mac	users/	/library/httpstorages/com.microsoft.autoupdate.fba/	*	*	*	*
+fixed	mac	users/	/library/intelligenceplatform/artifacts/	*	*	*	*
+fixed	mac	users/	/library/metadata/	*	*	*	*
+fixed	mac	users/	/library/mobile documents/57t9237fn3~net~whatsapp~whatsapp/	*	*	*	*
+fixed	mac	users/	/library/parallels/windows disks/	*	*	*	*
+fixed	mac	users/	/library/statuskit/database/	*	*	*	*
+fixed	mac	users/	/library/thunderbird/profiles/	*	*	*	*
+fixed	mac	users/	/orbstack/docker/containers/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.mail/data/library/webkit/websitedata/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.geod/data/tmp/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.podcasts/data/tmp/	*	*	*	*
+fixed	mac	users/	/library/containers/com.tinyspeck.slackmacgap/data/library/application support/slack/cache/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.safari/data/library/caches/	*	*	*	*
+fixed	mac	users/	/library/containers/com.blackmagic-design.diskspeedtest/data/library/caches/	*	*	*	*
+fixed	mac	users/	/library/daemon containers/	*	*	*	*
+fixed	mac	users/	/library/application support/com.apple.sbd/	*	*	*	*
+fixed	mac	users/	/library/application support/zoom.us/data/	*	*	*	*
+fixed	mac	users/	/library/application support/google/chrome/	/file system/	*	*	*
+fixed	mac	users/	/library/application support/google/chrome/	/cachestorage/	*	*	*
+fixed	mac	users/	/library/application support/google/chrome/	/scriptcache/	*	*	*
+fixed	mac	users/	/library/application support/slack/	/cachestorage/	*	*	*
+fixed	mac	users/	/library/application support/slack/	/scriptcache/	*	*	*
+fixed	mac	users/	/library/messages/caches/previews/	*	*	*	*
+fixed	win	:/programdata/	dell/dtp/db/	*	*	*	*
+fixed	win	:/programdata/	dell/inventorycollector/log/	*	*	*	*
+fixed	win	:/programdata/	dell/saremediation/systemrepair/	*	*	*	*
+fixed	win	:/programdata/	malwarebytes endpoint agent/plugins/edrplugin/	*	*	*	*
+fixed	win	:/programdata/	microsoft/clicktorun/productreleases/	*	*	*	*
+fixed	win	:/programdata/	microsoft/windows/apprepository/	*	*	*	*
+fixed	win	:/users/	videos/cacheclip/	*	*	*	*
+fixed	win	:/users/	appdata/local/microsoft/edge/	/cache/	*	*	*
+fixed	win	:/users/	appdata/local/microsoft/edge/	/code cache/	*	*	*
+fixed	win	:/users/	appdata/local/microsoft/edge/	/cachestorage/	*	*	*
+fixed	win	:/users/	appdata/local/microsoft/edge/user data/smartscreen/local/	uricache	*	*	*
+fixed	win	:/users/	appdata/local/google/chrome/	/cache/	*	*	*
+fixed	win	:/users/	appdata/local/google/chrome/	/code cache/	*	*	*
+fixed	win	:/users/	appdata/local/google/chrome/	/optguideondevicemodel/	*	*	*
+fixed	win	:/users/	appdata/local/packages/	/code cache/	*	*	*
+fixed	win	:/users/	appdata/local/packages/	/cachestorage/	*	*	*
+fixed	win	:/config.msi/	*	*	*	*	*
+fixed	win	:/$winreagent/	*	*	*	*	*
+fixed	win	:/$sysreset/	*	*	*	*	*
+fixed	mac	users/	/library/cloudstorage/	*	*	*	*
+fixed	mac	users/	/library/containers/com.apple.clouddocs.iclouddrivefileprovider	/tmp/	*	*	*
+editable	win	:/users/	*	*	*	/microsoft/windows/webcache/webcachev01.dat	dat
+editable	win	:/users/	*	*	*	/cookies/index.dat	dat
+editable	win	:/users/	*	*	*	/recent/index.dat	dat
+editable	win	:/users/	*	*	*	/userdata/index.dat	dat
+editable	win	:/users/	*	*	*	/feeds cache/index.dat	dat
+editable	win	:/users/	/local settings/temporary internet files/	*	*	*	*
+editable	win	:/users/	/windows/temporary internet files/	*	*	*	*
+editable	win	:/users/	/microsoft/windows/cookies/	/appdata/	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft	/cookies/	*	*	txt
+editable	win	:/users/	/appdata/local/temp/	*	*	*	*
+editable	win	:/users/	/appdata/local/microsoft/windows/history/	*	*	*	*
+editable	win	:/users/	/appdata/local/microsoftedge/sharedcachecontainers/	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.windows.cortana	*	*	*	*
+editable	win	:/users/	*	*	*	/ntuser.dat	dat
+editable	win	:/users/	*	*	*	/ntuser.dat.log	log
+editable	win	:/users/	*	*	*	/ntuser.dat.log1	log1
+editable	win	:/users/	*	*	*	/ntuser.dat.log2	log2
+editable	win	:/users/	*	*	*	/microsoft/windows/usrclass.dat	dat
+editable	win	:/users/	*	*	*	/microsoft/windows/usrclass.dat.log1	log1
+editable	win	:/users/	*	*	*	/microsoft/windows/usrclass.dat.log2	log2
+editable	win	:/users/	/ntuser.dat	*	*	.tm.blf	blf
+editable	win	:/users/	/usrclass.dat	*	*	.tm.blf	blf
+editable	win	*	*	*	*	/ntuser.ini	ini
+editable	win	:/users/	/appdata/local/mozilla/	/cache/	*	*	*
+editable	win	:/users/	/local settings/application data/mozilla/	/cache/	*	*	*
+editable	win	:/users/	/flock/browser/profiles/	/cache/	*	*	*
+editable	win	:/users/	/flock/browser/profiles/	*	*	/urlclassifier3.sqlite	sqlite
+editable	win	:/users/	/appdata/local/google/	/appdata/local/google/chrome/user data	bookmarks|shortcuts|preferences	*	*
+editable	win	:/users/	/local settings/application data/google/	*	*	*	*
+editable	win	*	/itunes/	/itunes/itunes music/podcasts/	*	*	*
+editable	win	*	/itunes/	/itunes/itunes media/podcasts/	*	*	*
+editable	mac	users/	/itunes/	/itunes/itunes music/podcasts/	*	*	*
+editable	mac	users/	/itunes/	/itunes/itunes media/podcasts/	*	*	*
+editable	mac	users/	/library/application support/google/chrome/	/safe browsing	*	*	*
+editable	mac	users/	/library/application support/google/chrome/default	/history	*	*	*
+editable	mac	users/	/library/application support/google/chrome/default	/thumbnails	*	*	*
+editable	mac	users/	/library/application support/google/chrome/default	/archived history	*	*	*
+editable	mac	users/	/firefox/	/library/caches/firefox/profiles/	bookmark	*	*
+editable	win	:/programdata/	:/programdata/microsoft/storage health/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/diagnosis/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/windows/devicemetadatacache/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/windows/power efficiency diagnostics/	*	*	*	*
+editable	win	:/programdata/	:/programdata/intel/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/network/downloader/	*	*	*	*
+editable	win	:/programdata/	:/programdata/seagate/	*	*	*	*
+editable	win	:/programdata/	:/programdata/vipre business agent/	*	*	*	*
+editable	win	:/programdata/	:/programdata/pcdr/	*	*	*	*
+editable	win	:/programdata/	:/programdata/supportassist/	*	*	*	*
+editable	win	:/users/	/appdata/local/microsoft/windows/filehistory/	*	*	*	*
+editable	win	:/users/	/appdata/local/connecteddevicesplatform/	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.windows.contentdeliverymanager	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.windowsstore	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.oneconnect	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.windowscommunicationsapps	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/microsoft.windows.cloudexperiencehost	*	*	*	*
+editable	win	:/users/	/appdata/local/packages/	.netflix_	*	*	*
+editable	win	:/users/	/appdata/local/packages/spotify	*	*	*	*
+editable	win	:/users/	/slack/service worker/cachestorage/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/windows/apprepository/packages/	activationstore.dat	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/windows/apprepository/packages/	*	*	*	log
+editable	win	:/programdata/	:/programdata/dockerdesktop/	*	*	*	*
+editable	win	:/programdata/	:/programdata/microsoft/windows/apprepository/packages/	*	*	*	*
+editable	win	*	*	*	*	/desktop.ini	ini
+editable	all	*	*	*	*	*	appicon
+editable	all	*	*	*	*	*	appinfo
+editable	all	*	*	*	*	*	cab
+editable	all	*	*	*	*	*	dl_
+editable	all	*	*	*	*	*	dll
+editable	all	*	*	*	*	*	dmg
+editable	all	*	*	*	*	*	drk
+editable	all	*	*	*	*	*	exe
+editable	all	*	*	*	*	*	fdd
+editable	all	*	*	*	*	*	hdd
+editable	all	*	*	*	*	*	hds
+editable	all	*	*	*	*	*	iso
+editable	all	*	*	*	*	*	ithmb
+editable	all	*	*	*	*	*	log
+editable	all	*	*	*	*	*	mem
+editable	all	*	*	*	*	*	menudata
+editable	all	*	*	*	*	*	msi
+editable	all	*	*	*	*	*	nvram
+editable	all	*	*	*	*	*	o
+editable	all	*	*	*	*	*	ost
+editable	all	*	*	*	*	*	pva
+editable	all	*	*	*	*	*	pvi
+editable	all	*	*	*	*	*	pvm
+editable	all	*	*	*	*	*	pvs
+editable	all	*	*	*	*	*	qtch
+editable	all	*	*	*	*	*	sparseimage
+editable	all	*	*	*	*	*	sys
+editable	all	*	*	*	*	*	vdi
+editable	all	*	*	*	*	*	vhd
+editable	all	*	*	*	*	*	vhdx
+editable	all	*	*	*	*	*	vmc
+editable	all	*	*	*	*	*	vmdk
+editable	all	*	*	*	*	*	vmem
+editable	all	*	*	*	*	*	vmsd
+editable	all	*	*	*	*	*	vmsn
+editable	all	*	*	*	*	*	vmss
+editable	all	*	*	*	*	*	vmx
+editable	all	*	*	*	*	*	vmxf
+editable	all	*	*	*	*	*	vo1
+editable	all	*	*	*	*	*	vo2
+editable	all	*	*	*	*	*	vsv
+editable	all	*	*	*	*	*	vud
+editable	all	*	*	*	*	*	wab~
+editable	all	*	*	*	*	*	wim
+# Linux has no official client. These two rules are Glaze's own.
+fixed	linux	*	/.cache/	*	*	*	*
+fixed	linux	*	/.local/share/trash/	*	*	*	*
