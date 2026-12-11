@@ -14,6 +14,7 @@
     "screenshots:check": "playwright test"
   },
   "devDependencies": {
+    "@napi-rs/image": "^1.16.1",
     "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
