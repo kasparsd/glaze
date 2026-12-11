@@ -14,10 +14,18 @@
 //! index is opened with `Index::open_read_only` and no fileId is allocated. Reading may update a
 //! file's access time, as any read does.
 
+mod apply;
 mod census;
 mod compare;
 mod fold;
 mod report;
+mod state;
+
+pub use apply::{
+    inherit_apply, official_in, running_official_processes, ApplyError, ApplyReport, ApplyRequest,
+    DayImported, FilesImported, IdsImported, APPLY_REPORT_KIND, APPLY_REPORT_VERSION,
+    OFFICIAL_PROCESSES,
+};
 
 pub use report::{
     ActionCensus, Anomalies, BzFileIds, Census, ChunkNumbers, ConflictList, Conflicts, Counted,

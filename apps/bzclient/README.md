@@ -30,9 +30,10 @@ bzclient [--data <dir>] [--backup <name>] [--threads <n>] <command>
   push     upload specific files
   verify   compare local files with the existing backup index
            [paths...] [--check-sha1]
-  inherit  read the official Backblaze client's local state and report what would be
-           inherited: --dry-run [--from <bzdata dir>] [--verify-sha1] [--json] [--samples N]
-           (without --dry-run it refuses: inheriting isn't available yet)
+  inherit  take over the official Backblaze client's backup (same hguid, key, fileIds, bz_done);
+           --dry-run only reports. [--from <bzdata dir>] [--install-dir <dir with userPub.pem>]
+           [--public-key <file>] [--server production|<url>] [--lenient] [--skip-running-check]
+           [--verify-sha1] [--json] [--samples N]. Stop the official client first.
   status   index summary, recovery state, and known drives
            --all for every prefix; --check to evaluate backup health
   recovery setup   create or rotate this backup's recovery key (own server only)
@@ -122,8 +123,10 @@ client's `bzbackup/bzdatacenter/bz_done_*.dat` logs, folds them into per-path st
 that with the disk and with this backup's index, and checks the log's columns against the values
 Glaze assumes. It changes nothing: the official files are opened read-only, nothing is created,
 locked or uploaded, `bzfileids.dat` is not opened (only its presence and size are shown), and the
-Glaze index is opened read-only with no fileId allocated. Without `--dry-run` the command refuses
-and exits 2. Design and stage 2: [protocol-parity.md](../../docs/approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).
+Glaze index is opened read-only with no fileId allocated. Without `--dry-run` the command creates a
+new backup that continues the official one (no sign-in; the official client must be stopped; the
+official folders are only read). It refuses with exit 2, writing nothing, when the state is
+inconsistent. Design and stage 2: [protocol-parity.md](../../docs/approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).
 
 `--from` is the `bzdata` folder. The default is `/Library/Backblaze.bzpkg/bzdata` on macOS and
 `C:\ProgramData\Backblaze\bzdata` on Windows. If reading is denied, copy the folder (a read-only copy is

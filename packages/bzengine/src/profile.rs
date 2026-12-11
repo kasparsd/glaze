@@ -205,6 +205,43 @@ impl Store {
         })
     }
 
+    /// Stop using a backup on this machine: its directory (keys, index, identity) moves to
+    /// `removed/<name>-<unix time>/`, where nothing uploads it and the name is free again.
+    /// Nothing is deleted and nothing on the server changes. Returns where it went.
+    ///
+    /// # Errors
+    /// If there is no such backup, a pass is uploading it right now, or the move fails.
+    pub fn remove(&self, name: &str) -> Result<PathBuf> {
+        let p = self.existing_profile(name)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p.root.join("backup.lock"))
+            .map_err(io_ctx("cannot open the backup lock", &p.root))?;
+        fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| {
+            err(format!(
+                "backup {name:?} is uploading right now. Pause backups, wait a moment, then \
+                 remove it"
+            ))
+        })?;
+        let removed = self.root.join("removed");
+        std::fs::create_dir_all(&removed)?;
+        let stamp = chrono::Utc::now().timestamp();
+        let mut dst = removed.join(format!("{name}-{stamp}"));
+        let mut n = 1;
+        while dst.exists() {
+            n += 1;
+            dst = removed.join(format!("{name}-{stamp}-{n}"));
+        }
+        // Windows can't rename a directory holding an open file; elsewhere the lock is held
+        // across the move so no pass can start in between.
+        #[cfg(windows)]
+        drop(lock);
+        std::fs::rename(&p.root, &dst).map_err(io_ctx("cannot move the backup aside", &p.root))?;
+        Ok(dst)
+    }
+
     /// Move a pre-prefix flat layout (`<data>/{live-identity.json,index.sqlite,keys/}`) into
     /// `prefixes/default/`, once. Returns whether anything was moved.
     ///
@@ -254,6 +291,9 @@ pub struct ProfileMeta {
     /// The destination this profile signed in to (`production` or a server URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// The email address signed in with, so front ends can tell several accounts apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// The hardware id of the machine this backup belongs to (see [`crate::machine`]), recorded
     /// at registration. A different id at upload time means the profile was copied elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -497,9 +537,25 @@ impl Profile {
     /// # Errors
     /// If the data key can't be read.
     pub fn public_key(&self) -> Result<RsaPublicKey> {
+        // An inherited backup holds only the public half: the official client keeps no private
+        // key on the machine (Backblaze holds it), and uploading needs only the public key.
+        if !self.key_path().exists() {
+            if let Ok(pem) = std::fs::read_to_string(self.public_key_path()) {
+                use rsa::pkcs8::DecodePublicKey;
+                return RsaPublicKey::from_public_key_pem(&pem)
+                    .map_err(|e| err(format!("keys/pek_public.pem is not a public key: {e}")));
+            }
+        }
         Ok(RsaPublicKey::from(&crypto::load_private_key(
             &self.key_path(),
         )?))
+    }
+
+    /// The public half alone, for a backup taken over from the official client
+    /// (`bzclient inherit`), which has no private key here.
+    #[must_use]
+    pub fn public_key_path(&self) -> PathBuf {
+        self.root.join("keys").join("pek_public.pem")
     }
 
     /// The catalog key, when this backup's recovery is set up.
@@ -580,7 +636,13 @@ impl Profile {
         Ok(())
     }
 
-    fn save_identity(&self, id: &LiveIdentity, server: &str) -> Result<()> {
+    fn save_account(&self, email: &str) -> Result<()> {
+        let mut meta = self.meta();
+        meta.account = Some(email.to_string());
+        self.save_meta(&meta)
+    }
+
+    pub(crate) fn save_identity(&self, id: &LiveIdentity, server: &str) -> Result<()> {
         crypto::write_private_file(&self.identity_path(), &serde_json::to_vec_pretty(id)?)?;
         let mut meta = self.meta();
         meta.server = Some(server.to_string());
@@ -753,6 +815,7 @@ pub async fn register_retrying(
     data_keys.extend(previous);
     p.save_data_keys(&data_keys)?;
     p.save_identity(&identity, server)?;
+    p.save_account(email)?;
     let recovery = if production {
         RecoveryOutcome::Unsupported
     } else {
@@ -1069,6 +1132,7 @@ pub async fn recover(
 
     p.save_keys(&keys)?;
     p.save_identity(&id, server)?;
+    p.save_account(email)?;
     Ok(RecoverOutcome::Recovered {
         hguid,
         files: imported.files,
@@ -1300,6 +1364,30 @@ mod tests {
         assert_eq!(store.names().unwrap(), ["default", "photos"]);
         assert!(store.profile("../x").is_err());
         assert!(store.profile("").is_err());
+    }
+
+    #[test]
+    fn removing_a_backup_keeps_its_files_and_frees_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store.profile("photos").unwrap();
+        std::fs::write(p.key_path(), b"key").unwrap();
+        store.profile("default").unwrap();
+        // A pass holds the lock: refused, nothing moves.
+        let held = p.lock().unwrap();
+        let e = store.remove("photos").unwrap_err().to_string();
+        assert!(e.contains("uploading"), "{e}");
+        drop(held);
+        let moved = store.remove("photos").unwrap();
+        assert_eq!(store.names().unwrap(), ["default"]);
+        assert_eq!(
+            std::fs::read(moved.join("keys/pek_private.der")).unwrap(),
+            b"key"
+        );
+        assert!(store.remove("photos").is_err());
+        // The name can be used, and removed, again.
+        store.profile("photos").unwrap();
+        assert_ne!(store.remove("photos").unwrap(), moved);
     }
 
     #[test]

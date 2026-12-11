@@ -57,6 +57,9 @@ pub struct BackupReport {
     pub name: String,
     pub registered: bool,
     pub server: Option<String>,
+    /// The email address signed in with. `null` for a backup registered before it was recorded.
+    #[serde(default)]
+    pub account: Option<String>,
     pub destination: Destination,
     pub recovery: Recovery,
     pub sources: Vec<String>,
@@ -142,6 +145,7 @@ fn backup_report(
         name: name.to_string(),
         registered,
         server: meta.server.clone(),
+        account: meta.account.clone(),
         destination: if backblaze {
             Destination::Backblaze
         } else {

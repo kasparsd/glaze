@@ -585,6 +585,36 @@ encrypted chunks and decrypt them locally.
 
 Full detail in [capture-log.md](capture-log.md) §8.
 
+## 8. The official client's local state
+
+What `bzclient inherit` reads. Source: two Windows installs of 10.0.4.1081 (machine 1: `bzdata`
+snapshots; machine 2: a live install, read only), 2026-12-10/11. CONFIRMED means seen on at least
+one machine; ASSUMED means inferred. No value is recorded here, only the shape.
+
+| Item | Where | Shape | Status |
+|---|---|---|---|
+| hguid | `bzdata/bzreports/bzhost_testimony_x.xml` `hguid`; `<install>/bzinstall.xml` `<bzuniqueid hguid>`; `new_hguid.txt`; every `bz_done` fguid (`4_h<hguid>_`, `r_h<hguid>_`) | 24 lowercase hex | CONFIRMED (equal across sources) |
+| cluster | testimony `cluster_num`; `bzinstall.xml` `<bzcluster cluster_num bzcaurl>`; `bzdc_synchostinfo.xml`; fguid `_c003` | 3 digits | CONFIRMED |
+| host name (nqhost) | testimony `nqhost_hex` = hex of `bzinfo.xml` `myidentity online_hostname` | hex | CONFIRMED |
+| host public key | `<install>/userPub.pem` (not in `bzdata`) | SPKI PEM, 451 bytes, ends with a newline; byte-identical to the `bzpostp` part sent in `sync_host_info` | CONFIRMED |
+| host private key | not on disk | the only PEM in the install is `userPub.pem`; binaries mention `set_pek`, `has_pek`, `lock_PEK`, `/api/hostkey` | absent CONFIRMED; Backblaze-side escrow ASSUMED |
+| sign-in or client token | not on disk | none found | ASSUMED (absence) |
+| cached write token | `bzdata/bzdc_synchostinfo.xml` | last `sync_host_info` reply: `bz_auth_token` (82 chars), `bz_cvt`, `bz_upload_url`, `hexAccountId`, `bzuserid`, `emailaddr`, `bzlogin`, `safety_frozen` | CONFIRMED; short-lived, not imported |
+| account id | `hexAccountId` above (12 hex) | used only for display | ASSUMED to be the account id |
+| fileIds | `bzdata/bzbackup/bzfileids.dat` | text lines `<16hex id>\t<path>`; a large file's part: `x<16hex>_5_<5hex part index>\t<path>` (the `5` is ASSUMED a format version). Holds ids of paths scanned but not yet uploaded | CONFIRMED |
+| id counter | `bzdata/bzbackup/bzlastassignedfileid.dat` | hex of the highest assigned id, no padding, no newline (`3e` = 62); equals the maximum over plain and part ids | CONFIRMED (two machines) |
+| log | `bzdata/bzbackup/bzdatacenter/bz_done_YYYYMMDD_0.dat` | §4; the day in the name is not the day of the line timestamps (lines stamped two days later were in a file named for the earlier day), so days are imported by file name | CONFIRMED |
+| marker line | same files | first column `#`, action `+`, flags `b--`, fguid `r_h<hguid>_...`, fileId `0123456789abcdef`, path under `zzz_bloat_yyy`. Not file state: ignored, and it never feeds the id counter | CONFIRMED |
+| running signal | `bzserv_heartbeat.txt` (unix ms) | written about every 10 minutes (603 s deltas), so it can't say "stopped" | CONFIRMED; process names are used instead |
+
+**Authentication needs only the public key.** `sync_host_info` with `bzauthenticatemethod=actualkey`,
+the key as `bzpostp`, and no Authorization header returns a fresh write token (CONFIRMED in the
+capture). So taking over a host needs no password, sign-in or stored token.
+
+**What `inherit` does with it** is in
+[protocol-parity.md](../approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).
+macOS locations (`/Library/Backblaze.bzpkg`) of `userPub.pem` and `bzinstall.xml` are ASSUMED.
+
 ## 7. Conformance
 
 Changes land in `packages/protocol-ts` first, then `node conformance/generate.ts`

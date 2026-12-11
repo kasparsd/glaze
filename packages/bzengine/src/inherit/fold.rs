@@ -56,6 +56,11 @@ struct Pending {
 pub(crate) struct PathState {
     pub file_ids: Vec<u64>,
     pub current: Option<Version>,
+    /// The newest `=` line since the last `+` or `!`: the path's bytes were already on the server,
+    /// so nothing was sent, and this line carries the file's size, time and SHA-1 as then seen.
+    /// It does not change [`PathKind`] (what `=` means is not documented); apply uses it as the
+    /// version to compare the disk with.
+    pub reference: Option<Version>,
     pending: Option<Pending>,
     pub deleted: bool,
     pub expired: bool,
@@ -310,6 +315,7 @@ impl Ingest {
                     self.anomalies.abandoned_part_runs += 1;
                 }
                 st.current = Some(version(&l, l.sha1));
+                st.reference = None;
                 st.versions += 1;
                 st.deleted = false;
                 st.expired = false;
@@ -342,6 +348,7 @@ impl Ingest {
                     v.parts = Some(Vec::new());
                 }
                 st.current = Some(v);
+                st.reference = None;
                 st.versions += 1;
                 st.deleted = false;
                 st.expired = false;
@@ -363,6 +370,7 @@ impl Ingest {
             }
             (Action::Deduplicated, _) => {
                 st.dedup_refs += 1;
+                st.reference = Some(version(&l, l.sha1));
             }
         }
         if new_id {

@@ -1461,6 +1461,42 @@ impl Index {
         Ok(true)
     }
 
+    /// Record `path` as already uploaded by the official client (`inherit`): the file counts as
+    /// backed up as of `stat`, with the plaintext `sha1` its log line carries (none for a large
+    /// file: the official log has no whole-file hash for one). `tag` is a native-length version
+    /// key, so the file is not treated as a legacy submission. No chunk is recorded: Glaze does
+    /// not hold the official chunks' keys or locations, so the version is not restorable through
+    /// this index (restore from Backblaze's own tools).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub(crate) fn import_inherited(
+        &self,
+        path: &str,
+        stat: &Stat,
+        sha1: Option<&[u8]>,
+        tag: &[u8],
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO files(path, size, mtime_ns, inode, ctime_ns, sha1, version_key, state, reason, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, NULL, ?8)
+                 ON CONFLICT(path) DO UPDATE SET size=?2, mtime_ns=?3, inode=?4, ctime_ns=?5,
+                   sha1=?6, version_key=?7, state=1, reason=NULL, deleted_at=NULL, updated_at=?8",
+            )?
+            .execute(params![
+                path,
+                to_db(stat.size),
+                stat.mtime_ns,
+                to_db(stat.inode),
+                stat.ctime_ns,
+                sha1,
+                tag,
+                Self::now()
+            ])?;
+        Ok(())
+    }
+
     /// The largest fileId of any recorded chunk, if there are any.
     ///
     /// # Errors

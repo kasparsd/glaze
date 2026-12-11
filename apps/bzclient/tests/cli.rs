@@ -1584,21 +1584,25 @@ fn official_bzdata(tree: &std::path::Path) -> tempfile::TempDir {
 }
 
 #[test]
-fn inherit_without_dry_run_refuses_with_exit_2() {
+fn inherit_refuses_with_exit_2_listing_every_reason_and_writes_nothing() {
     let state = tempdir().unwrap();
     let tree = tempdir().unwrap();
     let official = official_bzdata(tree.path());
+    // The fixture has no identity files and no host public key, whatever else is wrong.
     let o = bz(state.path())
         .arg("inherit")
+        .arg("--skip-running-check")
         .arg("--from")
         .arg(official.path())
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
     let e = String::from_utf8_lossy(&o.stderr);
-    assert!(e.contains("Inheriting isn't available yet"), "{e}");
-    assert!(e.contains("--dry-run"), "{e}");
+    assert!(e.contains("inherit refused"), "{e}");
+    assert!(e.contains("userPub.pem"), "{e}");
+    assert!(e.contains("Nothing was written."), "{e}");
     assert!(o.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
 }
 
 #[test]

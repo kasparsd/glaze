@@ -906,6 +906,17 @@ impl Index {
         Ok(())
     }
 
+    /// Close an `inherit` import: record each imported day's file state (its bytes and line
+    /// count, with the rows already inserted through [`Index::append_done_line`]) and mark every
+    /// row as already written to the files, so the first sync appends only what comes after.
+    pub(crate) fn finish_official_import(&self, days: &[(String, u64, u64)]) -> Result<()> {
+        for (day, bytes, lines) in days {
+            let seq = self.done_max_seq_of_day(day)?;
+            self.set_done_file_state(day, *bytes, *lines, seq)?;
+        }
+        self.set_done_synced_seq(self.done_max_seq()?)
+    }
+
     fn done_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn

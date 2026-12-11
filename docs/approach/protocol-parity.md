@@ -304,20 +304,64 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      cluster. They agree with each other, so Glaze now writes both (spec §4 "REPORTED values").
      They also confirm that a part line's fguid carries the part's own `cf` id. A real log still
      has to settle `+ k0` and `-` lines.
-2. **Stage 2: the same command without `--dry-run`. Blocked.** Take on the official hguid, load
-   the folded state into the Glaze index (fileIds with their `claim_file_id`, versions, parts),
-   continue the official `bz_done` log, and publish it as `bz_comb`. It waits for:
-   - **The `bz_comb` capture** ([capture-plan E1](../protocol/capture-plan.md)): without it Glaze
-     cannot publish a continued log, and Backblaze would not see what Glaze adds.
-   - **The official client stopped first**, and uninstalled or disabled: two clients writing one
-     backup's log and fileIds would collide. The command must check that nothing else is running
-     and must not touch the official folder, only copy from it.
-   - **The never-shrink rule applies to the continued log.** Continuing means appending to the
-     official lines as they are, kept byte for byte; a shorter or rewritten log gets the backup
-     safety-frozen. The existing check (`bzdone::check_not_shrunk`) must cover the imported days.
-   - **The census differences.** Glaze's own new lines should match the official ones in the
-     same log.
-Without `--dry-run` the command refuses with exit code 2 and says so.
+2. **Stage 2: the same command without `--dry-run`. Built (local only; not yet run against
+   production).** Glaze becomes the same Backblaze computer: same hguid, same host public key, same
+   fileIds and `bz_done` log. Nothing Backblaze already has is uploaded again. Code:
+   `bzengine::inherit::{state, apply}`, `bzclient inherit`. The state it reads, with the evidence
+   for each item, is in [spec §8](../protocol/spec.md#8-the-official-clients-local-state).
+   - **No sign-in, no token reuse.** `sync_host_info` authenticates with the host public key
+     (`bzpostp`, `bzauthenticatemethod=actualkey`, no Authorization header; CONFIRMED) and mints a
+     fresh write token. The official client keeps only the public half (`userPub.pem`, 451 bytes);
+     the private half is escrowed with Backblaze. So `inherit` needs the public key, the hguid and
+     the cluster, and stores `auth_token = ""`. The first `backup` calls `sync_host_info` and that is
+     the first request Backblaze sees from Glaze. The cached `bz_auth_token` in
+     `bzdc_synchostinfo.xml` is short-lived and is deliberately not imported.
+   - **Command.** `bzclient --backup <name> inherit [--from <bzdata>] [--install-dir <dir with
+     userPub.pem>] [--public-key <file>] [--server production|<url>] [--lenient]
+     [--skip-running-check] [--json]`. Defaults come from the official install locations. It
+     reads the official folders and never writes to them.
+   - **What it creates.** A Glaze backup prefix with `live-identity.json` (hguid, cluster, nqhost,
+     the key text verbatim, Backblaze endpoints), `keys/pek_public.pem` (so no private key is
+     needed to upload; restore needs the key Backblaze holds, which is not available locally),
+     the official day files copied byte for byte into the log folder and into the index's
+     `done_log`, the file rows (path, stat, SHA-1, a version tag) for every path the log says is
+     uploaded and unchanged on disk, every fileId claimed, and `next_file_id` set to one past the
+     highest id seen in `bzlastassignedfileid.dat`, `bzfileids.dat` and the log. The imported days
+     are recorded as a never-shrink floor, so a later truncation freezes the backup.
+   - **After it.** A scan finds a path unchanged when size and modification time (to the
+     millisecond) match the log. Same bytes with a new mtime are hashed and only refreshed. Edited,
+     new, missing-then-back and previously incomplete paths are uploaded; an edited file keeps its
+     official fileId, a new file takes the next id.
+   - **Refuses (exit 2, nothing written)** when: an official process is running (`bzserv`,
+     `bztransmit`, `bzfilelist`, `bzscheduler`, the control panel, the installer; or the process
+     list can't be read); the hguid or cluster differs between testimony, `bzinstall.xml`,
+     `bzdc_synchostinfo.xml` and the log's fguids; the log holds another hguid; a split (`_1`..)
+     file exists; a line is not UTF-8 or the last line has no newline (a client mid-write); no
+     `userPub.pem`/`--public-key`, or one that is not an RSA public key; the prefix already exists;
+     no `bz_done` files. `--lenient` overrides only: a fileId on two paths, a counter that can't
+     be established (no counter file and the log has large or incomplete files), and a log whose
+     paths are all in the other OS's style.
+   - **State Glaze can't use** stays in the log byte for byte and is reported, but is not marked
+     uploaded: lines it can't parse (version 4 and others), deleted, expired and incomplete paths,
+     and files that changed or are missing. Anything still on disk is uploaded again under its
+     old id. Nothing is dropped from the log.
+   - **Still blocked: publishing `bz_comb`** ([capture-plan E1](../protocol/capture-plan.md);
+     `Error::BzCombUnverified`). Glaze uploads chunks under the official ids and keeps the
+     continued log locally, but Backblaze's catalog (web restore, version pruning, mobile apps)
+     does not list what Glaze uploads until `bz_comb` is captured and implemented. Until then an
+     inherited backup is a safe continuation of the upload side, not a restorable one on
+     Backblaze's side. Glaze can't restore imported versions either: the index has no chunk
+     records for them.
+   - **Unverified.** The macOS locations of `userPub.pem` and `bzinstall.xml`, and the macOS process
+     names, were not seen (no macOS official install was available); pass `--install-dir`. The
+     `account_id` Glaze displays is `hexAccountId` from `bzdc_synchostinfo.xml` (ASSUMED the same
+     id). The first `sync_host_info` from Glaze against production is the first real test of the
+     key-only path. The official client is not known to tolerate Glaze having continued its log:
+     going back to it is not tested.
+   - **Tests.** `packages/bzengine/tests/inherit_apply.rs` (synthetic state, refusals, scan result,
+     ids), `apps/bzclient/tests/cli.rs`, and `e2e/bzclient-emulator.ts` (`checkInherit`: an
+     "official" state is inherited against the emulator in `backblaze` mode, and the next backup
+     uploads only the new and the changed file with continued ids, sealed to the official key).
 
 ## What is not a gap
 

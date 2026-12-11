@@ -376,6 +376,11 @@ impl Supervisor {
         });
     }
 
+    /// Stop reporting a backup that was removed while the daemon runs.
+    pub fn remove_backup(&self, name: &str) {
+        self.update(|f| f.backups.retain(|b| b.name != name));
+    }
+
     /// Whether `D/paused` existed when last polled.
     #[must_use]
     pub fn paused(&self) -> bool {

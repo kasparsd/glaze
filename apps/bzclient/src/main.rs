@@ -156,6 +156,9 @@ enum Cmd {
     /// re-read the server catalog, skip past every fileId the server may hold, and resume
     /// uploads. Until then `moved` health holds and nothing uploads.
     Takeover,
+    /// Stop backing up `--backup <name>` from this machine. Its keys and index move to
+    /// `<data>/removed/`; nothing is deleted, and files already uploaded stay on the server.
+    Remove,
     /// Set up (or rotate) this backup's recovery key: a new data key wrapped by a new recovery key,
     /// stored on your server with the encrypted catalog. Run once for a backup signed in before
     /// recovery existed; run again to rotate a recovery key that may have leaked.
@@ -193,11 +196,14 @@ enum Cmd {
         #[arg(long)]
         check_sha1: bool,
     },
-    /// Inherit a backup from the official Backblaze client (its "Inherit Backup State").
-    /// Only `--dry-run` exists so far: it reads the official client's local state, changes
-    /// nothing, and reports what would be inherited (docs/approach/protocol-parity.md).
+    /// Take over the official Backblaze client's backup as the same computer (its "Inherit
+    /// Backup State"): same hguid and host key, its backup log and fileIds continued, and every
+    /// file it already uploaded known, so only new and changed files are uploaded next.
+    /// `--dry-run` only reads and reports. Stop and disable the official client first. Creates
+    /// the backup named by `--backup` (default `default`), which must not exist yet. Nothing is
+    /// sent to Backblaze and nobody is signed in (docs/approach/protocol-parity.md).
     Inherit {
-        /// Read and report only. Required for now: inheriting itself isn't available yet.
+        /// Read and report only: change nothing, create nothing.
         #[arg(long)]
         dry_run: bool,
         /// The official client's `bzdata` folder (default: macOS
@@ -205,15 +211,35 @@ enum Cmd {
         /// read-only copy works too.
         #[arg(long, value_name = "DIR")]
         from: Option<PathBuf>,
-        /// Hash the files whose size and time match and compare with the logged SHA-1.
+        /// Hash the files whose size and time match and compare with the logged SHA-1
+        /// (`--dry-run` only).
         #[arg(long)]
         verify_sha1: bool,
         /// One JSON object on stdout (schema in apps/bzclient/README.md).
         #[arg(long)]
         json: bool,
-        /// How many examples to keep per list.
+        /// How many examples to keep per list (`--dry-run` only).
         #[arg(long, default_value_t = bzengine::inherit::DEFAULT_SAMPLES)]
         samples: usize,
+        /// Where the official install keeps `userPub.pem` and `bzinstall.xml`, if not next to
+        /// the `bzdata` folder or at the usual place.
+        #[arg(long, value_name = "DIR")]
+        install_dir: Option<PathBuf>,
+        /// The host public key file (SPKI PEM), instead of the install's `userPub.pem`.
+        #[arg(long, value_name = "FILE")]
+        public_key: Option<PathBuf>,
+        /// Destination: `production` (Backblaze, the default), or the URL of a server speaking
+        /// the official protocol (a local emulator in tests).
+        #[arg(long, env = "BZCLIENT_SERVER", default_value = "production")]
+        server: String,
+        /// Go on past fileId conflicts and other-OS paths (the conflicting claim is dropped and
+        /// that path gets a fresh id; other-OS paths are not imported).
+        #[arg(long)]
+        lenient: bool,
+        /// Don't check that the official client is stopped. Only for a copy taken from a
+        /// machine where it is stopped for good.
+        #[arg(long)]
+        skip_running_check: bool,
     },
     /// Run the backup daemon: supervise every backup that has recorded sources, event-driven,
     /// with a periodic full rescan. One per data directory; launchd/systemd run it at login
@@ -547,6 +573,18 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Cmd::Service { cmd } => return service_cmd(cmd, &data_root),
+        Cmd::Remove => {
+            if !cli.prefix_explicit {
+                return Err("name the backup to remove: --backup <name>".into());
+            }
+            let moved = Store::at(&data_root).remove(&cli.prefix)?;
+            println!(
+                "removed backup {:?}; its keys and index are kept in {}",
+                cli.prefix,
+                moved.display()
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
     if let Cmd::Verify { paths, check_sha1 } = &cli.cmd {
@@ -558,22 +596,35 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         verify_sha1,
         json,
         samples,
+        install_dir,
+        public_key,
+        server,
+        lenient,
+        skip_running_check,
     } = &cli.cmd
     {
-        if !dry_run {
-            eprintln!(
-                "Inheriting isn't available yet: Glaze can't publish the backup log to Backblaze \
-                 (bz_comb). Run with --dry-run to see what would be inherited."
+        if *dry_run {
+            return inherit_dry_run(
+                &data_root,
+                &cli.prefix,
+                from.as_deref(),
+                *verify_sha1,
+                *json,
+                *samples,
             );
-            return Ok(ExitCode::from(2));
         }
-        return inherit_dry_run(
+        return inherit_apply(
             &data_root,
             &cli.prefix,
-            from.as_deref(),
-            *verify_sha1,
-            *json,
-            *samples,
+            &InheritArgs {
+                from: from.as_deref(),
+                install_dir: install_dir.as_deref(),
+                public_key: public_key.as_deref(),
+                server,
+                lenient: *lenient,
+                skip_running_check: *skip_running_check,
+                json: *json,
+            },
         );
     }
     // Commands that only read or change an existing backup never create one: a typo'd name is
@@ -775,6 +826,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         | Cmd::Daemon { .. }
         | Cmd::Pause
         | Cmd::Resume
+        | Cmd::Remove
         | Cmd::Service { .. } => {
             unreachable!("handled before a backup is opened")
         }
@@ -1006,6 +1058,58 @@ fn inherit_dry_run(
         print!("{}", report.summary());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+struct InheritArgs<'a> {
+    from: Option<&'a Path>,
+    install_dir: Option<&'a Path>,
+    public_key: Option<&'a Path>,
+    server: &'a str,
+    lenient: bool,
+    skip_running_check: bool,
+    json: bool,
+}
+
+/// `inherit` without `--dry-run`: take over the official client's backup into `--backup`.
+/// Exit 2 when it refuses (nothing written), 1 when it fails.
+fn inherit_apply(data: &Path, prefix: &str, a: &InheritArgs<'_>) -> AnyResult<ExitCode> {
+    use bzengine::inherit::{self, ApplyError};
+    let default = inherit::default_bzdata();
+    let Some(bzdata) = a.from.map(Path::to_path_buf).or(default) else {
+        return Err(
+            "no default location for the official client's state on this OS: \
+                    pass --from <bzdata dir>"
+                .into(),
+        );
+    };
+    let processes = inherit::running_official_processes;
+    let req = inherit::ApplyRequest {
+        data_root: data,
+        prefix,
+        bzdata: &bzdata,
+        install_dir: a.install_dir,
+        public_key: a.public_key,
+        server: a.server,
+        lenient: a.lenient,
+        skip_running_check: a.skip_running_check,
+        processes: &processes,
+    };
+    match inherit::inherit_apply(&req) {
+        Ok(report) => {
+            if a.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.summary());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(ApplyError::Refused(reasons)) => {
+            eprintln!("{}", ApplyError::Refused(reasons));
+            eprintln!("Nothing was written.");
+            Ok(ExitCode::from(2))
+        }
+        Err(e @ ApplyError::Failed(_)) => Err(e.to_string().into()),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1650,6 +1754,9 @@ fn pass(
         return Ok(());
     }
     let _prefix_lock = ctx.profile.lock()?;
+    if !ctx.profile.root.is_dir() {
+        return Err("this backup was removed".into());
+    }
     // A profile copied from another Mac must not upload as that Mac (`takeover` fixes it).
     ctx.profile.require_this_machine()?;
     let id = ctx.profile.identity()?;
@@ -1914,6 +2021,9 @@ fn watch(
                 if s.should_stop() {
                     return Ok(false);
                 }
+                if !ctx.profile.root.is_dir() {
+                    return Ok(false);
+                }
                 if now >= owed.next_meta_check {
                     owed.next_meta_check = now + ROOTS_CHECK;
                     let meta = ctx.profile.meta();
@@ -1960,7 +2070,7 @@ fn watch(
         Ok(true)
     })?;
     // Stopping cleanly (daemon shutdown, changed sources): don't leave the catalog behind.
-    if !args.dry_run {
+    if !args.dry_run && ctx.profile.root.is_dir() {
         flush_pending_catalog(ctx, &ix);
     }
     Ok(())
@@ -2034,6 +2144,11 @@ fn supervise_backup(
 ) {
     let name = ctx.profile.name.as_str();
     while !sup.should_stop() {
+        if !ctx.profile.root.is_dir() {
+            say!(ctx, "backup removed; no longer watching it");
+            sup.remove_backup(name);
+            return;
+        }
         // A profile copied from another Mac stays idle (and says so) until `takeover`.
         match ctx.profile.check_machine() {
             Ok(MachineCheck::Moved) => {
@@ -2190,6 +2305,8 @@ fn run_daemon(
         }
         if now >= next_discovery {
             next_discovery = now + Duration::from_secs(15);
+            // A removed backup's thread has ended: forget it, so the name can be used again.
+            running.retain(|(_, h)| !h.is_finished());
             for name in backups_with_sources(store) {
                 if !running.iter().any(|(n, _)| *n == name) {
                     sup.add_backup(&name);
