@@ -1,6 +1,7 @@
 <script lang="ts">
   // Every form of the Glaze mark. The Liquid Glass images are rendered by scripts/render-icons.py.
   import { Logo } from '../lib/ui';
+  import CookieDrive from './CookieDrive.svelte';
   import TrayIcon from '../lib/shells/TrayIcon.svelte';
   import { iconColor, palettes } from '../lib/model/iconColor.svelte';
   import type { Status } from '../lib/model/status';
@@ -98,6 +99,25 @@
             <figcaption>{t.name}</figcaption>
           </figure>
         {/each}
+      </div>
+    {/each}
+  </section>
+
+  <section>
+    <h2>Considered alternative: cookie drive <span class="tag pending">Not used</span></h2>
+    <p>A glazed drive that reads as a cookie. The muffin stays the Glaze mark.</p>
+    <h3>Colour</h3>
+    <div class="strip">
+      {#each logoSizes as s (s)}<figure><CookieDrive size={s} colour={iconColor.id} /><figcaption>{s} px</figcaption></figure>{/each}
+    </div>
+    <h3>Every colour</h3>
+    <div class="strip">
+      {#each palettes as c (c.id)}<figure><CookieDrive size={64} colour={c.id} /><figcaption>{c.name}</figcaption></figure>{/each}
+    </div>
+    <h3>Outline glyph</h3>
+    {#each monoOn.slice(0, 2) as m (m.name)}
+      <div class="strip" style:background={m.bg} style:color={m.ink}>
+        {#each monoSizes as s (s)}<figure><CookieDrive mono size={s} /><figcaption>{s} px</figcaption></figure>{/each}
       </div>
     {/each}
   </section>

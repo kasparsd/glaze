@@ -293,6 +293,19 @@ Where each form goes in the mocks:
 
 Implemented in `apps/mocks/src/lib/ui/Logo.svelte` (`mono` prop), with `AppIcon.svelte` for the per-platform app icon. The macOS app's menu bar icon today is the state's own SF Symbol (check, upload arrow, pause, …) with no mark; the mono muffin with a badge is a Future refinement.
 
+### Alternatives considered
+
+**Cookie drive** (2026-12-11, not used; the muffin stays). A rounded-square drive under a cream glaze that reads as a cookie: two chocolate chips and a third that glows as the drive light.
+
+| Variant | Notes |
+|---|---|
+| Colour | Same palettes as the muffin |
+| Outline glyph | Solid glaze with two drips and the shine cut out, an outlined body and the single light. Drawn on an 18 px grid; with three drips or two chips it started to look like a face |
+
+For it: says "your computer's drive, protected" more directly than the muffin. In one colour the outline style kept the drips readable, where a solid glyph with a gap along the drip turned into a squiggle.
+
+Also explored: a glazed document, floppy disk, jar, shield and stacked coats of glaze. All are on the [design canvas](https://claude.ai/artifact/HJRbeFYpnFnSwtaUgCGZ2y) (private). Both cookie drive variants are in the mocks under **Icons** (`apps/mocks/src/gallery/CookieDrive.svelte`).
+
 ## Decisions
 
 | Date | Decision | Rationale |
