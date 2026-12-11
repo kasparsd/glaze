@@ -396,10 +396,25 @@ struct UploadArgs {
     /// Plan and report what would be uploaded; touch nothing remote.
     #[arg(long)]
     dry_run: bool,
-    /// Stop a pass after this many consecutive refused batches.
-    #[arg(long, default_value_t = 3)]
+    /// End a pass after this many consecutive batches that both tries (the slot's target, then
+    /// its fallback) failed. The official client ends the pass after the first.
+    #[arg(long, default_value_t = 1)]
     max_failures: usize,
 }
+
+/// A pass that ended with files still waiting because the upload service refused them (or no
+/// upload target could be had). It is an error, not a quiet exit 0: the command exits 1, and a
+/// daemon retries after [`RETRY_AFTER`] instead of waiting for the next file change.
+#[derive(Debug)]
+struct PassIncomplete(String);
+
+impl std::fmt::Display for PassIncomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PassIncomplete {}
 
 struct Ctx {
     /// The active profile: its keys, identity, index and metadata.
@@ -1862,6 +1877,7 @@ fn pass(
         BackupOptions {
             upload: opts,
             max_failures: args.max_failures,
+            targets: bzengine::targets::TargetPolicy::default(),
             public_key: &public_key,
             catalog: catalog_key.as_deref().map(|key| CatalogOptions {
                 key,
@@ -1879,7 +1895,7 @@ fn pass(
     } else {
         "files backed up"
     };
-    if r.batches_ok + r.batches_refused > 0 || r.changed > 0 {
+    if r.batches_ok + r.batches_refused > 0 || r.changed > 0 || r.stopped_early {
         let completed = upload_completion_label(backblaze);
         say!(
         ctx,
@@ -1925,11 +1941,19 @@ fn pass(
         if e.contains("interrupted") {
             say!(
                 ctx,
-                "  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  \
-                 trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  \
-                 files stay queued and are retried on the next pass."
+                "  note: the pod answers \"interrupted\" when a batch's framing, a SHA-1, a JAMCRC\n  \
+                 trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md), and also\n  \
+                 when something about a target is refusing it (BZCLIENT_UPLOAD_TRACE=1 logs each attempt). Refused files stay queued and are retried\n  \
+                 on the next pass."
             );
         }
+    }
+    if r.batch_retries > 0 {
+        say!(
+            ctx,
+            "  {} batch(es) were refused by their target and sent to the fallback target ({} fetch(es) of targets)",
+            r.batch_retries, r.target_fetches
+        );
     }
     if r.interrupted {
         say!(
@@ -1937,12 +1961,29 @@ fn pass(
             "  stopping here: the rest stays pending and resumes later"
         );
     }
-    if r.stopped_early {
+    // A refused batch, or a pass that gave up, leaves files waiting: say so plainly and fail.
+    if r.batches_refused > 0 || r.stopped_early {
+        let waiting = c.pending + c.rejected;
+        if r.stopped_early {
+            say!(
+                ctx,
+                "  stopped early: a batch was refused by its target and by the fallback ({} allowed in a row, --max-failures), or no upload target could be had",
+                args.max_failures
+            );
+        }
         say!(
             ctx,
-            "  stopped after {} consecutive refusals (--max-failures)",
-            args.max_failures
+            "  NOT FINISHED: {waiting} file(s) still waiting to upload ({} refused by the upload service, {} not tried yet). The next pass tries them again.",
+            c.rejected, c.pending
         );
+        return Err(Box::new(PassIncomplete(format!(
+            "upload incomplete: {waiting} file(s) still waiting after {} refused batch(es){}",
+            r.batches_refused,
+            r.last_error
+                .as_deref()
+                .map(|e| format!("; last refusal: {e}"))
+                .unwrap_or_default()
+        ))));
     }
     Ok(r.interrupted)
 }
@@ -2058,8 +2099,12 @@ fn watch(
     // being watched while it uploads or waits for its turn.
     if sup.is_some() {
         owed.pass = true;
-    } else {
-        attempt(&mut owed)?;
+    } else if let Err(e) = attempt(&mut owed) {
+        // Refused files are not a reason to stop watching: the next change retries them.
+        if e.downcast_ref::<PassIncomplete>().is_none() {
+            return Err(e);
+        }
+        warn!(ctx, "{e}; will retry on the next change");
     }
     say!(
         ctx,

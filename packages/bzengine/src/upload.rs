@@ -552,12 +552,37 @@ impl UploadJob {
         Ok(true)
     }
 
-    /// Seal batch `batch`, skipping chunks of `skip` sources (files that already failed upload).
+    /// Seal batch `batch` for the job's own targets ([`UploadJob::set_targets`]: batch `b` goes
+    /// to target `b % len`), skipping chunks of `skip` sources (files that already failed
+    /// upload). This is [`UploadJob::prepare`] followed by [`PreparedBatch::encode`].
     ///
     /// # Errors
     /// If sealing fails (bad header inputs — a programming error, not an I/O condition; read
     /// failures drop the file and are reported in [`SealedBatch::changed`]).
     pub fn seal(&mut self, batch: usize, skip: &HashSet<usize>) -> Result<SealedBatch> {
+        let target = if self.cvts.is_empty() {
+            0
+        } else {
+            batch % self.cvts.len()
+        };
+        let cvt = self
+            .cvts
+            .get(target)
+            .map_or(PLACEHOLDER_CVT, String::as_str)
+            .to_string();
+        self.prepare(batch, skip)?.encode(target, &cvt)
+    }
+
+    /// The first half of sealing batch `batch`: read each chunk, hash it, find the files whose
+    /// bytes are already uploaded, and fix everything that does not depend on the upload target.
+    /// This is the stateful half (it advances the file readers and the running whole-file
+    /// SHA-1s), so it runs once per batch. [`PreparedBatch::encode`] is the other half: it
+    /// names a target's cvt in each chunk's `bz_done` line and compresses and encrypts, and it
+    /// can run again for another target when the first was replaced or refused.
+    ///
+    /// # Errors
+    /// As [`UploadJob::seal`].
+    pub fn prepare(&mut self, batch: usize, skip: &HashSet<usize>) -> Result<PreparedBatch> {
         let specs = self.plan[batch].chunks.clone();
         let mut kept: Vec<(ChunkSpec, Vec<u8>)> = Vec::with_capacity(specs.len());
         let mut changed = Vec::new();
@@ -595,22 +620,6 @@ impl UploadJob {
             }
         }
 
-        // Each chunk's plaintext starts with the file's own `bz_done` line (CONFIRMED, official
-        // client), which names the target's cvt and the chunk header's time. It is the line
-        // `commit_batch` logs once the batch is accepted.
-        let target = if self.cvts.is_empty() {
-            0
-        } else {
-            batch % self.cvts.len()
-        };
-        let cvt = self
-            .cvts
-            .get(target)
-            .map_or(PLACEHOLDER_CVT, String::as_str)
-            .to_string();
-        let at = livewire::stamp_time(&self.timestamp)
-            .ok_or_else(|| Error::Other("upload stamp is not a time".into()))?;
-        let batch_fguid = livewire::fguid(&self.hguid, 0, &cvt, at)?;
         let mut sha1s: Vec<[u8; 20]> = kept
             .par_iter()
             .map(|(_, buf)| Sha1::digest(buf).into())
@@ -651,85 +660,12 @@ impl UploadJob {
         }
         let vault = self.plan[batch].vault;
         let thread = bzkit::bzdone::request_thread(batch);
-        let mut texts = Vec::with_capacity(kept.len());
-        for ((spec, _), sha1) in kept.iter().zip(&sha1s) {
-            let file = &self.files[spec.source];
-            // A tab or newline in a path can't be written in a line. How the official client
-            // writes one is unknown (ASSUMED rare); the record, which production never reads,
-            // carries the path with each such character as a space. The log still counts the
-            // file as not written (commit_batch).
-            let path = file.path.replace(['\t', '\r', '\n'], " ");
-            let facts = bzdone::FileFacts {
-                path: &path,
-                file_id: self.path_ids[spec.source],
-                size: if spec.large {
-                    spec.len as u64
-                } else {
-                    file.stat.size
-                },
-                create_ms: self.created_ms.get(&spec.source).copied().flatten(),
-                mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
-            };
-            let fguid = bzdone::file_fguid(&batch_fguid, spec.file_id, &self.timestamp);
-            let line = if spec.large {
-                bzdone::added_part(&facts, spec.chunk_index, spec.file_id, *sha1, &fguid)
-            } else {
-                bzdone::added_whole(&facts, *sha1, &fguid, &thread, vault)
-            };
-            texts.push(line.encode()?);
-        }
-        let plain_sha1s = sha1s;
-
-        // CPU-bound: encrypt + frame every kept chunk in parallel.
-        let (hguid, ts, public_key, keys) =
-            (&self.hguid, &self.timestamp, &self.public_key, &self.keys);
-        let entries: Vec<Bzmany2Entry> = kept
-            .par_iter()
-            .zip(&texts)
-            .map(|((spec, buf), line)| {
-                native::build_official_chunk(
-                    hguid,
-                    spec.file_id,
-                    ts,
-                    &self.files[spec.source].path,
-                    line,
-                    buf,
-                    &keys[spec.source],
-                    public_key,
-                )
-            })
-            .collect::<bzkit::Result<_>>()?;
-
-        let mut records = Vec::with_capacity(kept.len());
-        let mut parts = Vec::with_capacity(kept.len());
-        let mut sources = Vec::with_capacity(kept.len());
+        let mut items = Vec::with_capacity(kept.len());
         let mut completed = Vec::new();
-        for (((spec, _), e), plain_sha1) in kept.iter().zip(&entries).zip(plain_sha1s) {
+        for ((spec, buf), plain_sha1) in kept.into_iter().zip(sha1s) {
             let file = &self.files[spec.source];
             let created_ms = self.created_ms.get(&spec.source).copied().flatten();
-            parts.push(PartFacts {
-                plain_sha1,
-                path_file_id: self.path_ids[spec.source],
-                large: spec.large,
-                created_ms,
-                size: file.stat.size,
-                mod_ms: u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0),
-                stat: file.stat,
-            });
-            records.push(ChunkRecord {
-                file_id: spec.file_id,
-                path: file.path.clone(),
-                chunk_index: spec.chunk_index,
-                offset: spec.offset,
-                len: spec.len,
-                sealed_key: self.version_keys[spec.source].clone(),
-                content_sha1: e.content_sha1.clone(),
-                batch_fguid: String::new(),
-                cvt: String::new(),
-                uploaded_at: 0,
-                stamp: self.timestamp.clone(),
-            });
-            sources.push(spec.source);
+            let mod_ms = u64::try_from(file.stat.mtime_ns.max(0) / 1_000_000).unwrap_or(0);
             if u64::from(spec.chunk_index) + 1 == self.n_chunks[spec.source] {
                 let sha1 = self
                     .hashers
@@ -749,25 +685,205 @@ impl UploadJob {
                     created_ms,
                 });
             }
+            items.push(PreparedChunk {
+                path: file.path.clone(),
+                stat: file.stat,
+                path_file_id: self.path_ids[spec.source],
+                created_ms,
+                mod_ms,
+                key: self.keys[spec.source],
+                version_key: self.version_keys[spec.source].clone(),
+                plain_sha1,
+                spec,
+                plain: buf,
+            });
         }
-        let sealed = SealedBatch {
+        Ok(PreparedBatch {
             batch,
-            target,
-            cvt,
             vault,
             thread,
             stamp: self.timestamp.clone(),
+            hguid: self.hguid.clone(),
+            public_key: self.public_key.clone(),
+            catalog: self.catalog,
+            planned_len: self.plan[batch].encoded_len,
+            items,
             dedups,
+            completed,
+            changed,
+            torn,
+        })
+    }
+}
+
+/// One chunk of a [`PreparedBatch`]: its plaintext and what its `bz_done` line and index record
+/// need.
+struct PreparedChunk {
+    spec: ChunkSpec,
+    plain: Vec<u8>,
+    plain_sha1: [u8; 20],
+    path: String,
+    stat: Stat,
+    path_file_id: u64,
+    created_ms: Option<u64>,
+    mod_ms: u64,
+    key: [u8; AES_BLOCK],
+    version_key: Vec<u8>,
+}
+
+/// A batch read, hashed and deduplicated, not yet sealed for an upload target. The chunk's
+/// plaintext starts with the file's own `bz_done` line (CONFIRMED, official client), whose fguid
+/// names the target's cvt, so the sealed bytes depend on the target: [`PreparedBatch::encode`]
+/// seals them for one, and can do it again for another. It holds the batch's plaintext, which is
+/// what makes re-sealing possible without reading the files a second time.
+pub struct PreparedBatch {
+    pub batch: usize,
+    vault: bool,
+    thread: String,
+    stamp: String,
+    hguid: String,
+    public_key: RsaPublicKey,
+    catalog: bool,
+    planned_len: usize,
+    items: Vec<PreparedChunk>,
+    dedups: Vec<Dedup>,
+    completed: Vec<CompletedFile>,
+    changed: Vec<String>,
+    torn: Vec<String>,
+}
+
+impl PreparedBatch {
+    /// Whether anything in it is uploaded (as opposed to only recorded, or empty).
+    #[must_use]
+    pub fn has_upload(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    /// Whether the caller has anything to do with it: upload it, or only commit it (every file
+    /// in it was deduplicated).
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        !self.items.is_empty() || !self.dedups.is_empty()
+    }
+
+    /// Paths dropped because they changed on disk since planning; they remain queued.
+    #[must_use]
+    pub fn changed(&self) -> &[String] {
+        &self.changed
+    }
+
+    /// Paths among [`PreparedBatch::changed`] whose saved progress no longer matches the file.
+    #[must_use]
+    pub fn torn(&self) -> &[String] {
+        &self.torn
+    }
+
+    /// Seal the batch for upload target `target`, whose cvt is `cvt`: compress, encrypt and
+    /// frame every chunk in parallel (CPU-bound). Pure: the same batch can be sealed again for
+    /// another target.
+    ///
+    /// # Errors
+    /// If sealing fails (bad header inputs — a programming error, not an I/O condition).
+    pub fn encode(&self, target: usize, cvt: &str) -> Result<SealedBatch> {
+        let at = livewire::stamp_time(&self.stamp)
+            .ok_or_else(|| Error::Other("upload stamp is not a time".into()))?;
+        let batch_fguid = livewire::fguid(&self.hguid, 0, cvt, at)?;
+        let mut texts = Vec::with_capacity(self.items.len());
+        for c in &self.items {
+            // A tab or newline in a path can't be written in a line. How the official client
+            // writes one is unknown (ASSUMED rare); the record, which production never reads,
+            // carries the path with each such character as a space. The log still counts the
+            // file as not written (commit_batch).
+            let path = c.path.replace(['\t', '\r', '\n'], " ");
+            let facts = bzdone::FileFacts {
+                path: &path,
+                file_id: c.path_file_id,
+                size: if c.spec.large {
+                    c.spec.len as u64
+                } else {
+                    c.stat.size
+                },
+                create_ms: c.created_ms,
+                mod_ms: c.mod_ms,
+            };
+            let fguid = bzdone::file_fguid(&batch_fguid, c.spec.file_id, &self.stamp);
+            let line = if c.spec.large {
+                bzdone::added_part(
+                    &facts,
+                    c.spec.chunk_index,
+                    c.spec.file_id,
+                    c.plain_sha1,
+                    &fguid,
+                )
+            } else {
+                bzdone::added_whole(&facts, c.plain_sha1, &fguid, &self.thread, self.vault)
+            };
+            texts.push(line.encode()?);
+        }
+        let entries: Vec<Bzmany2Entry> = self
+            .items
+            .par_iter()
+            .zip(&texts)
+            .map(|(c, line)| {
+                native::build_official_chunk(
+                    &self.hguid,
+                    c.spec.file_id,
+                    &self.stamp,
+                    &c.path,
+                    line,
+                    &c.plain,
+                    &c.key,
+                    &self.public_key,
+                )
+            })
+            .collect::<bzkit::Result<_>>()?;
+
+        let mut records = Vec::with_capacity(entries.len());
+        let mut parts = Vec::with_capacity(entries.len());
+        let mut sources = Vec::with_capacity(entries.len());
+        for (c, e) in self.items.iter().zip(&entries) {
+            parts.push(PartFacts {
+                plain_sha1: c.plain_sha1,
+                path_file_id: c.path_file_id,
+                large: c.spec.large,
+                created_ms: c.created_ms,
+                size: c.stat.size,
+                mod_ms: c.mod_ms,
+                stat: c.stat,
+            });
+            records.push(ChunkRecord {
+                file_id: c.spec.file_id,
+                path: c.path.clone(),
+                chunk_index: c.spec.chunk_index,
+                offset: c.spec.offset,
+                len: c.spec.len,
+                sealed_key: c.version_key.clone(),
+                content_sha1: e.content_sha1.clone(),
+                batch_fguid: String::new(),
+                cvt: String::new(),
+                uploaded_at: 0,
+                stamp: self.stamp.clone(),
+            });
+            sources.push(c.spec.source);
+        }
+        let sealed = SealedBatch {
+            batch: self.batch,
+            target,
+            cvt: cvt.to_string(),
+            vault: self.vault,
+            thread: self.thread.clone(),
+            stamp: self.stamp.clone(),
+            dedups: self.dedups.clone(),
             catalog: self.catalog,
             entries,
             sources,
             records,
             parts,
-            completed,
-            changed,
-            torn,
+            completed: self.completed.clone(),
+            changed: self.changed.clone(),
+            torn: self.torn.clone(),
         };
-        if sealed.wire_len() > self.plan[batch].encoded_len {
+        if sealed.wire_len() > self.planned_len {
             return Err(Error::Other(
                 "sealed batch exceeded its planned size".into(),
             ));

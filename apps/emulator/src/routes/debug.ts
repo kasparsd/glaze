@@ -2,7 +2,8 @@
 // what a client sent. Never mounted unless BZ_DEBUG=1 (see server.ts).
 //
 //   POST /debug/seed       load a seed: hosts (with their files as official-form chunks, license, ibs_code)
-//   POST /debug/faults     script faults: an HTTP status for the next N requests to a path (optionally one pod)
+//   POST /debug/faults     script faults: an HTTP status for the next N requests to a path (optionally one pod);
+//                          `distinctTargets: true` gives every issued upload target its own pod and cvt (see below)
 //   POST /debug/reset      forget faults and the request journal
 //   GET  /debug/requests   the journal: every request with headers, body outline and the status sent
 //   /pod/<n>/...           the same server as upload pod n (rewritten to /...), so a client can be given
@@ -23,6 +24,18 @@ import { publicUrl } from '../lib/http.ts';
 interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string }
 let faults: Fault[] = [];
 let podCount = 1;
+/**
+ * `distinctTargets: true`: every target `get_b1_upload_urls` hands out is its own pod
+ * (`/pod/<serial>`, serials never reused) with its own cvt (MODELLED; production's four targets
+ * are on different vaults). A batch must then name the cvt of the target it goes to, in the batch
+ * fguid and in every chunk's own record (MODELLED: a chunk sealed for another target is refused
+ * with `interrupted`). Faults by `pod` then hit one target: production refuses with HTTP 500
+ * `interrupted` (CONFIRMED), why is UNKNOWN, so a fault is "this target answers 500 for the next
+ * n requests", not a use count.
+ */
+let distinctTargets = false;
+let targetSerial = 0;
+const podCvts = new Map<number, string>();
 interface Entry {
   seq: number; at: number; method: string; path: string; pod: number | null; status: number | null; fault: boolean;
   headers: { names: string[]; contentType: string; userAgent: string; authorization: 'none' | 'present'; accountId: boolean };
@@ -44,8 +57,22 @@ export function podRewrite(req: Request, _res: Response, next: NextFunction): vo
 
 /** The upload targets `get_b1_upload_urls` hands out: this server N times, as pods 0..N-1 when more than one. */
 export function uploadTargets(cvt: string, base: string): Array<{ cvt: string; url: string }> {
+  if (distinctTargets) {
+    return Array.from({ length: Math.max(podCount, 1) }, () => {
+      const serial = targetSerial++;
+      const own = cvt.replace(/_v(\d{7})_/, (_m, v: string) => `_v${String(Number(v) + serial + 1).padStart(7, '0')}_`);
+      podCvts.set(serial, own);
+      return { cvt: own, url: `${base}/pod/${serial}` };
+    });
+  }
   if (podCount <= 1) return [{ cvt, url: base }];
   return Array.from({ length: podCount }, (_, i) => ({ cvt, url: `${base}/pod/${i}` }));
+}
+
+/** The cvt this request's upload target was issued with, in `distinctTargets` mode. */
+export function podCvt(req: Request): string | undefined {
+  const pod = (req as Request & { pod?: number }).pod;
+  return distinctTargets && pod !== undefined ? podCvts.get(pod) : undefined;
 }
 
 function outlineParts(body: Buffer, ct: string): NonNullable<Entry['body']['parts']> {
@@ -124,22 +151,25 @@ export const debugMiddleware: Router = Router();
 debugMiddleware.use(record, inject);
 
 r.get('/debug/requests', (_req: Request, res: Response) => res.json(journal));
-r.post('/debug/reset', (_req: Request, res: Response) => { faults = []; podCount = 1; journal.length = 0; res.json({ ok: true }); });
+r.post('/debug/reset', (_req: Request, res: Response) => {
+  faults = []; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; res.json({ ok: true });
+});
 
 /**
- * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], uploadTargets?: n}`.
+ * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], uploadTargets?: n, distinctTargets?: bool}`.
  * The next `times` requests to `path` (after `skip` good ones) get `status`. `type` defaults to xml for
  * `/api/` paths (the pods and control plane answer XML) and json otherwise.
  */
 r.post('/debug/faults', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; uploadTargets?: number; replace?: boolean };
+  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
   if (b.replace !== false) faults = [];
   for (const f of b.faults ?? []) {
     if (typeof f.path !== 'string' || typeof f.status !== 'number') return void res.status(400).json({ error: 'path and status are required' });
     faults.push({ path: f.path, pod: f.pod, status: f.status, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });
   }
   if (typeof b.uploadTargets === 'number') podCount = Math.max(1, Math.min(8, b.uploadTargets));
-  res.json({ faults: faults.length, uploadTargets: podCount });
+  if (typeof b.distinctTargets === 'boolean') { distinctTargets = b.distinctTargets; podCvts.clear(); }
+  res.json({ faults: faults.length, uploadTargets: podCount, distinctTargets });
 });
 
 // ---- seeds ----

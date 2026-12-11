@@ -1341,9 +1341,16 @@ impl LiveClient {
             let url = join(&t.url, path);
             let mut headers = vec![("User-Agent", livewire::user_agent_agent())];
             headers.extend(extra);
+            let sent_bytes = b.len();
             match self.send(&url, b, &headers).await {
                 Ok((status, data)) => {
                     let text = String::from_utf8_lossy(&data).into_owned();
+                    upload_trace(
+                        what,
+                        &t.url,
+                        sent_bytes,
+                        &format!("status={status} body={}", redact(&text)),
+                    );
                     let a = livewire::response_attributes(&text);
                     if status == 200 && a.get("result").map(String::as_str) == Some("true") {
                         return Ok(t.clone());
@@ -1359,7 +1366,10 @@ impl LiveClient {
                         .unwrap_or_default();
                     errors.push(format!("{}: HTTP {status} {reason}{detail}", t.url));
                 }
-                Err(e) => errors.push(format!("{}: {e}", t.url)),
+                Err(e) => {
+                    upload_trace(what, &t.url, sent_bytes, &format!("transport error: {e}"));
+                    errors.push(format!("{}: {e}", t.url));
+                }
             }
         }
         Err(BzError::Api(format!(
@@ -1370,9 +1380,60 @@ impl LiveClient {
     }
 }
 
+/// With `BZCLIENT_UPLOAD_TRACE=1`, one stderr line per pod request: the call, the target's host
+/// (no path or query), the request size and the pod's status and answer.
+fn upload_trace(what: &str, url: &str, bytes: usize, outcome: &str) {
+    if std::env::var_os("BZCLIENT_UPLOAD_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+        let host = url
+            .split_once("://")
+            .map_or(url, |(_, r)| r)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        eprintln!("upload-trace: reply call={what} host={host} request_bytes={bytes} {outcome}");
+    }
+}
+
+/// A pod's answer for a log: at most 400 characters, with every run of 24 or more token-like
+/// characters (a token, a key, a hash) replaced.
+fn redact(text: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= 24 {
+            out.push_str("<redacted>");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for ch in text.chars().take(400) {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '/' | '=') {
+            run.push(ch);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_answers_hide_tokens() {
+        let body =
+            r#"<response result="false" reason="interrupted" tok="1_abcdefghijklmnopqrstuvwx"/>"#;
+        let r = redact(body);
+        assert!(
+            r.contains("reason=\"interrupted\"")
+                && r.contains("<redacted>")
+                && !r.contains("abcdefgh")
+        );
+    }
 
     #[test]
     fn transfer_timeout_scales_with_size() {

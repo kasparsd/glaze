@@ -32,6 +32,7 @@ pub mod resume;
 pub mod scan;
 pub mod service;
 pub mod status;
+pub mod targets;
 pub mod upload;
 pub mod verify;
 pub mod volumes;

@@ -42,7 +42,7 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
-defaults to cores − 1. Upload verbs take `--dry-run` and `--max-failures`. Chunk and batch sizing
+defaults to cores − 1. Upload verbs take `--dry-run` and `--max-failures` (consecutive batches both of whose tries failed before the pass ends; default 1, as the official client). A pass that ends with refused batches prints `NOT FINISHED: N file(s) still waiting` and exits 1. `BZCLIENT_UPLOAD_TRACE=1` logs every upload attempt (target host, slot, sizes, timings, the pod's answer) to stderr. Chunk and batch sizing
 is the official client's (files up to 15,000,000 bytes batched, bigger files whole and alone up to
 100 MiB, larger files in 10 MiB parts; a file with the same bytes as an earlier upload is not
 sent again); it is not a setting.

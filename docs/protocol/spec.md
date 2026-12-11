@@ -1254,11 +1254,19 @@ The log is read as UTC.
    no fallback and no retry (5 of 42 steps got 503; the log shows the run ending at each); one repost is coded for a CRC failure only
    (`U_F_F attempting repost once because crc_failed`).
 
-What Glaze does differently (code on main, 2026-12-11; the machine 2 flows below may come from the older `99916a1` binary, but `pod_post` and the `max_failures` loop are unchanged on main): it fetches once per pass but, for each batch,
-tries **every** target in order until one accepts (`LiveClient::pod_post`), so a refused batch
-costs up to 4 POSTs and the pass goes on to the next batch, stopping only after `max_failures`
-consecutive batches. The official client makes at most 2 attempts per batch and ends the pass
-on the first batch that loses both. See R26. **Not explained by anything in the captures:** why
+What Glaze does (R26, `bzengine::targets` and `bzengine/src/backup.rs`, 2026-12-11; before it tried
+**every** target in order for each batch and went on to the next batch until `max_failures`
+batches in a row failed): one `get_b1_upload_urls` (4 targets) per pass, on the pass's first batch; 4
+slots, slot `n % 4` for batch `n`; a refused batch goes at once to the slot's fallback (the
+same batch with that target's cvt in the fguid and every `bz_done` line), and a working fallback becomes
+the slot's primary; when both refuse, the pass fetches targets once more, rejects the batch (it
+waits for the next pass) and ends (`--max-failures`, default 1). Known versus assumed: the
+one fetch, the two tries, the swap, the refetch and the end of the pass are CONFIRMED official behaviour;
+the fallback (next target with another URL) and the slot rule (round robin, one batch in flight where the
+official client has up to four) are ASSUMED. A fallback is skipped when its cvt equals the first
+one, as officially. Diagnostics: `BZCLIENT_UPLOAD_TRACE=1` prints one stderr line per attempt
+(batch, slot, attempt, the target's host, files, bytes, seconds since the fetch, sealing and send times,
+accepted or refused) and one per pod answer (status and body, token-like runs replaced). **Not explained by anything in the captures:** why
 production answers Glaze with HTTP 500 `interrupted` on every target after about 4 accepted
 batches (machine 2, flows 186-201: batches 1 to 4 accepted by 4 different targets, then every
 later batch refused by all 4, including the first target again). Ruled out by the capture: age of

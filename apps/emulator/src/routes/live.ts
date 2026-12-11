@@ -28,7 +28,7 @@ import authRouter from '../auth/router.ts';
 import { accountForInstall, accountForSync } from '../auth/sessions.ts';
 import { b2Error, publicUrl } from '../lib/http.ts';
 import { noteSync } from './catalog.ts';
-import { uploadTargets, expectedIbs } from './debug.ts';
+import { uploadTargets, expectedIbs, podCvt } from './debug.ts';
 
 const debugOn = process.env.BZ_DEBUG === '1';
 
@@ -156,7 +156,7 @@ const sha1 = (b: Buffer): Buffer => createHash('sha1').update(b).digest();
  * file bytes, as zlib (type digit 1) or stored (0). Chunks from older Glaze clients hold the
  * file bytes alone, always zlib; those carry no record and stay accepted.
  */
-function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | number; payload: Buffer }): string | null {
+function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | number; payload: Buffer }, wantCvt?: string): string | null {
   const h = live.host(hguid);
   if (!h) return null;
   let body: Buffer;
@@ -191,6 +191,8 @@ function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | nu
   const fg = (line[4] ?? '').split('_');
   if (fg.length !== 8 || fg[2] !== `f${fid}`) return 'record fguid fileId differs from the chunk header';
   if (line[6] !== fid && line[11] !== `cf${fid}`) return 'record names neither this fileId nor this part id';
+  // BZ_DEBUG target mode (MODELLED): the record's fguid names the cvt of the target it was sealed for.
+  if (wantCvt && fg.slice(5).join('_') !== wantCvt) return `record fguid names cvt ${fg.slice(5).join('_')}, this target is ${wantCvt}`;
   return null;
 }
 
@@ -201,13 +203,13 @@ export function setRefuseVault(on: boolean): void { refuseVault = on; }
 const BATCH_LIMIT_TEST_AID = 16_000_000;
 
 /** Returns why a batch would be refused, or null if the pod would accept it. */
-function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
+function validateBatch(body: Buffer, t: live.WriteToken, podCvtWanted?: string): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
   if (body.length < 15 + 1 + 83 + 4 + 8 + 20) return { reason: 'batch too short' };
   let dec;
   try { dec = decodeBzmany2(body); } catch (e) { return { reason: (e as Error).message }; }
   if (dec.totalSize !== body.length) return { reason: `totalSize ${dec.totalSize} != body ${body.length}` };
   if (!dec.indexSha1Valid) return { reason: 'index SHA-1 mismatch' };
-  if (!dec.fguid.endsWith('_' + t.cvt)) return { reason: 'fguid does not carry the issued cvt' };
+  if (!dec.fguid.endsWith('_' + (podCvtWanted ?? t.cvt))) return { reason: 'fguid does not carry the issued cvt' };
   if (!dec.fguid.startsWith(`4_h${t.hguid}_`)) return { reason: 'fguid hguid does not match the token' };
   if (dec.entries.length === 0) return { reason: 'empty batch' };
 
@@ -225,7 +227,7 @@ function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | {
     // is not "first entry". Older Glaze clients put 0 first.
     if (c.typeDigit !== 0 && c.typeDigit !== 1) return { reason: `chunk ${fileId}: wrong type digit` };
     if (!verifyBzffTrailer(e.chunk)) return { reason: `chunk ${fileId}: JAMCRC trailer mismatch` };
-    const bad = innerProblem(t.hguid, c);
+    const bad = innerProblem(t.hguid, c, podCvtWanted);
     if (bad) return { reason: `chunk ${fileId}: ${bad}` };
     if (!sha1(e.chunk).equals(e.contentSha1)) return { reason: `chunk ${fileId}: content SHA-1 mismatch` };
     // Both native and Glaze uploads use this terminator. The pod stores the body as supplied.
@@ -254,7 +256,7 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
   if (body.length > BATCH_LIMIT_TEST_AID) {
     return xmlResponse(res, 400, { result: 'false', reason: 'content_length_greater_than_maximum' });
   }
-  const v = validateBatch(body, t);
+  const v = validateBatch(body, t, podCvt(req));
   if ('reason' in v) {
     // The real pod answers every framing/integrity failure with "interrupted"; glaze_detail
     // says which check failed (an extension the client surfaces when present).
@@ -294,7 +296,7 @@ r.post('/api/upload_to_vault', (req: Request, res: Response, next: NextFunction)
   }
   if (!chunk || chunk.length < 80 + 9) return fail('missing or short bzdata');
   if (!/^4_h[0-9a-f]{24}_f[0-9a-f]{16}_d[0-9]{8}_m[0-9]{6}_c[0-9]{3}_v[0-9]{7}_t[0-9]{4}$/.test(fguid)) return fail('bad fguid');
-  if (!fguid.endsWith('_' + t.cvt)) return fail('fguid does not carry the issued cvt');
+  if (!fguid.endsWith('_' + (podCvt(req) ?? t.cvt))) return fail('fguid does not carry the issued cvt');
   if (!fguid.startsWith(`4_h${t.hguid}_`)) return fail('fguid hguid does not match the token');
   if (text('bz_sha1') !== sha1(chunk).toString('hex')) return fail('bz_sha1 mismatch');
   let c;
@@ -304,7 +306,7 @@ r.post('/api/upload_to_vault', (req: Request, res: Response, next: NextFunction)
   if (fguid.slice(29, 45) !== fileId) return fail('fguid fileId differs from the chunk header');
   if (c.typeDigit !== 0 && c.typeDigit !== 1) return fail('wrong type digit');
   if (!verifyBzffTrailer(chunk)) return fail('JAMCRC trailer mismatch');
-  const bad = innerProblem(t.hguid, c);
+  const bad = innerProblem(t.hguid, c, podCvt(req));
   if (bad) return fail(bad);
   if (!hasBzffPayloadTerminator(c.payload)) return fail('payload missing the 0x71 terminator');
   if (!/^[0-9]{14}$/.test(c.timestamp)) return fail('header timestamp is not 14 digits');

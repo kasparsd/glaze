@@ -1,17 +1,18 @@
 //! A reusable upload pass for the CLI and other backup clients.
 
-use crate::app::seal_pipeline;
+use crate::app::{seal_pipeline, PassEvent};
 use crate::catalog;
 use crate::drives::DriveCache;
 use crate::index::Index;
-use crate::upload::{self, UploadJob, UploadOptions};
+use crate::targets::{TargetPolicy, TargetPool};
+use crate::upload::{self, PreparedBatch, SealedBatch, UploadJob, UploadOptions, PLACEHOLDER_CVT};
 use crate::{Error, Result};
-use bzkit::live_client::{HostSession, LiveClient, LiveEndpoints, LiveIdentity};
+use bzkit::live_client::{HostSession, LiveClient, LiveEndpoints, LiveIdentity, UploadTarget};
 use bzkit::livewire;
 use rsa::RsaPublicKey;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub struct CatalogOptions<'a> {
@@ -30,7 +31,11 @@ impl CatalogOptions<'_> {
 
 pub struct BackupOptions<'a> {
     pub upload: UploadOptions,
+    /// End the pass after this many batches in a row that both tries failed to place. The
+    /// official client ends it after the first (1).
     pub max_failures: usize,
+    /// How upload targets are fetched and used ([`crate::targets`]).
+    pub targets: TargetPolicy,
     pub public_key: &'a RsaPublicKey,
     pub catalog: Option<CatalogOptions<'a>>,
     /// Where to write the `bz_done` daily files (see [`crate::bzdone`]); `None` keeps the log in
@@ -43,17 +48,40 @@ pub struct BackupOptions<'a> {
 
 #[derive(Clone, Debug)]
 pub enum BackupEvent {
-    FilesChanged { count: usize },
-    BatchAccepted { batch: usize, bytes: u64 },
-    BatchRefused { batch: usize, reason: String },
-    CatalogPublished { files: usize },
-    CatalogDeferred { reason: String },
+    FilesChanged {
+        count: usize,
+    },
+    BatchAccepted {
+        batch: usize,
+        bytes: u64,
+    },
+    /// The slot's primary target refused a batch; it goes to the slot's fallback.
+    BatchRetry {
+        batch: usize,
+        attempt: usize,
+        reason: String,
+    },
+    BatchRefused {
+        batch: usize,
+        reason: String,
+    },
+    CatalogPublished {
+        files: usize,
+    },
+    CatalogDeferred {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Default)]
 pub struct PassReport {
     pub batches_ok: usize,
+    /// Batches both tries of which failed. Their files are rejected until the next pass.
     pub batches_refused: usize,
+    /// Batches whose first try failed and went to the fallback target.
+    pub batch_retries: usize,
+    /// How many times `get_b1_upload_urls` was called.
+    pub target_fetches: usize,
     pub bytes: u64,
     pub changed: usize,
     pub stopped_early: bool,
@@ -237,6 +265,7 @@ async fn upload_pass_inner(
     let BackupOptions {
         upload: opts,
         max_failures,
+        targets,
         public_key,
         catalog,
         done_log,
@@ -277,16 +306,10 @@ async fn upload_pass_inner(
     let live = LiveClient::new(LiveEndpoints::default(), Some(id))?;
     let hs = live.sync_host_info("1234", "none", false).await?;
     if let Some(mut job) = job {
-        let targets = live.get_upload_targets(&hs, 4).await?;
-        if targets.is_empty() {
-            return Err(Error::Other(
-                "get_b1_upload_urls returned no targets".into(),
-            ));
-        }
-
-        // Each chunk holds its own bz_done line, which names its target's cvt: seal for the
-        // targets this pass will upload to.
-        job.set_targets(targets.iter().map(|t| t.cvt.clone()).collect());
+        // Upload targets come from one fetch per pass, as the official client's do
+        // ([`crate::targets`]), and each batch is sealed for the target it goes to (a chunk's
+        // `bz_done` line names that target's cvt), so the job is given none: it only reads and
+        // hashes ahead.
         // Files whose bytes are already uploaded get a `=` line instead of an upload. The seal
         // thread reads the index through its own read-only handle.
         if let Some(db) = ix.db_path() {
@@ -297,29 +320,49 @@ async fn upload_pass_inner(
             }
         }
 
-        // Producer: seal batches on a worker thread, ahead of the uploader by a bounded queue.
+        // Producer: read and hash batches on a worker thread, ahead of the uploader by a
+        // bounded queue.
         let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
         let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed));
+        let mut pool = TargetPool::new(targets);
+        let trace = Trace::from_env();
 
         let upload_result: Result<()> = async {
             let mut consecutive = 0;
-            while let Some(sealed) = rx.recv().await {
-                let sealed = sealed?;
-                report.changed += sealed.changed.len();
+            // What was received (and perhaps armed) while the previous batch was in flight.
+            let mut next = Next::NotLooked;
+            loop {
+                let Ahead {
+                    prepared,
+                    mut armed,
+                } = match std::mem::replace(&mut next, Next::NotLooked) {
+                    Next::Batch(a) => *a,
+                    Next::End => break,
+                    Next::NotLooked => match rx.recv().await {
+                        Some(p) => Ahead {
+                            prepared: p.map(Arc::new),
+                            armed: None,
+                        },
+                        None => break,
+                    },
+                };
+                let prepared = prepared?;
+                report.changed += prepared.changed().len();
                 // Saved parts that no longer match their file: start that file over next pass.
-                for path in &sealed.torn {
+                for path in prepared.torn() {
                     ix.abandon_partial(path, chrono::Utc::now().timestamp())?;
                 }
-                if !sealed.changed.is_empty() {
+                if !prepared.changed().is_empty() {
                     event(BackupEvent::FilesChanged {
-                        count: sealed.changed.len(),
+                        count: prepared.changed().len(),
                     });
                 }
-                if !sealed.has_work() {
+                if !prepared.has_work() {
                     continue;
                 }
-                if sealed.is_empty() {
+                if !prepared.has_upload() {
                     // Every file in the batch was deduplicated: nothing to upload, only to record.
+                    let sealed = prepared.encode(0, PLACEHOLDER_CVT)?;
                     let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
                     upload::commit_batch(ix, &sealed, "", "", &failed_now)?;
                     sync_log(false, &mut report);
@@ -329,41 +372,85 @@ async fn upload_pass_inner(
                     }
                     continue;
                 }
-                let when = chrono::Utc::now();
-                // The batch's date and time are the ones its chunks and their records carry.
-                let at = livewire::stamp_time(&sealed.records[0].stamp).unwrap_or(when);
-                // The batch goes to the target it was sealed for first (its records name that
-                // cvt); the others only if that one fails.
-                let mut order: Vec<_> = targets.clone();
-                order.rotate_left(sealed.target % targets.len());
-                // A part of a large file goes to upload_to_vault as one bare chunk, the way the
-                // official client sends it (CONFIRMED, 10.0.4.1081 capture): its fguid carries
-                // the chunk's own fileId and the chunk header's date and time. Everything else
-                // is a bz_many_files_2 batch (fileId 0).
-                // The plan decides: a large-file part or a whole file above the batch limit
-                // goes alone by vault (`sealed.vault`); a 25 MiB file sent as a batch is
-                // refused by production (HTTP 400 content_length_greater_than_maximum).
-                let vault = sealed.vault && sealed.entries.len() == 1;
-                let result = if vault {
-                    let entry = &sealed.entries[0];
-                    live.upload_to_vault(&hs, &order, |t| {
-                        Ok((
-                            livewire::fguid(&hguid, entry.file_id, &t.cvt, at)?,
-                            entry.chunk.clone(),
-                        ))
-                    })
-                    .await
-                } else {
-                    live.upload_batch_of_files(&hs, &order, |t| {
-                        livewire::encode_bzmany2(
-                            &livewire::fguid(&hguid, 0, &t.cvt, at)?,
-                            &sealed.entries,
-                        )
-                    })
-                    .await
+
+                // The first try: the slot's primary target (sealed ahead during the previous
+                // batch when the targets were already known).
+                let current = match armed.take() {
+                    Some(a) => a,
+                    None => match arm(&live, &hs, &mut pool, &prepared).await {
+                        Ok(a) => a,
+                        Err(Unarmed::Fatal(e)) => return Err(e),
+                        Err(Unarmed::Fetch(reason)) => {
+                            // No target to try says nothing about the files: they stay pending
+                            // (not rejected) and the next pass asks again.
+                            report.last_error = Some(reason);
+                            report.stopped_early = true;
+                            break;
+                        }
+                    },
                 };
-                match result {
-                    Ok(t) => {
+                // While it is in flight, receive the next batch and seal it for its target.
+                let first = if matches!(next, Next::NotLooked) {
+                    let (first, ahead) = tokio::join!(
+                        send_batch(&live, &hs, &hguid, &current, 1, pool.age_secs(), &trace),
+                        look_ahead(&mut rx, &live, &hs, &mut pool)
+                    );
+                    next = ahead.map_or(Next::End, |a| Next::Batch(Box::new(a)));
+                    first
+                } else {
+                    send_batch(&live, &hs, &hguid, &current, 1, pool.age_secs(), &trace).await
+                };
+                let slot = current.slot;
+                let outcome = match first {
+                    Ok(t) => Outcome::Accepted(t, current.sealed),
+                    Err(first_error) => {
+                        // One more try, at once, on the slot's fallback (when it is another
+                        // target): the same batch with that target's cvt. If it accepts, the slot
+                        // keeps it as its primary.
+                        let reason = first_error;
+                        if current.fallback.cvt == current.target.cvt {
+                            Outcome::Refused(reason, current.sealed)
+                        } else {
+                            // Armed for the next batch with this slot's old target: re-armed later.
+                            if let Next::Batch(a) = &mut next {
+                                if a.armed.as_ref().is_some_and(|x| x.slot == slot) {
+                                    a.armed = None;
+                                }
+                            }
+                            report.batch_retries += 1;
+                            event(BackupEvent::BatchRetry {
+                                batch: prepared.batch,
+                                attempt: 1,
+                                reason,
+                            });
+                            let fallback = current.fallback.clone();
+                            match seal_for(&prepared, current.slot, fallback).await {
+                                Err(e) => return Err(e),
+                                Ok(second) => match send_batch(
+                                    &live,
+                                    &hs,
+                                    &hguid,
+                                    &second,
+                                    2,
+                                    pool.age_secs(),
+                                    &trace,
+                                )
+                                .await
+                                {
+                                    Ok(t) => {
+                                        pool.swap(slot);
+                                        Outcome::Accepted(t, second.sealed)
+                                    }
+                                    Err(e) => Outcome::Refused(e, second.sealed),
+                                },
+                            }
+                        }
+                    }
+                };
+                match outcome {
+                    Outcome::Accepted(t, sealed) => {
+                        let vault = sealed.vault && sealed.entries.len() == 1;
+                        let at = batch_time(&sealed)?;
                         let fguid = if vault {
                             livewire::fguid(&hguid, sealed.entries[0].file_id, &t.cvt, at)?
                         } else {
@@ -381,8 +468,8 @@ async fn upload_pass_inner(
                         });
                         consecutive = 0;
                     }
-                    Err(e) => {
-                        let reason: String = e.to_string().chars().take(300).collect();
+                    Outcome::Refused(reason, sealed) => {
+                        let reason: String = reason.chars().take(300).collect();
                         let sources = upload::reject_batch(ix, &sealed, &reason)?;
                         if let Ok(mut f) = failed.lock() {
                             f.extend(sources);
@@ -394,6 +481,23 @@ async fn upload_pass_inner(
                         });
                         report.last_error = Some(reason);
                         consecutive += 1;
+                        // Both tries failed. The official client now fetches targets once more
+                        // (no `sync_host_info`) and ends the pass; the batch waits for the next
+                        // one. With a larger `max_failures` the new set is used to go on.
+                        pool.invalidate();
+                        next = match next {
+                            Next::Batch(a) => Next::Batch(Box::new(Ahead { armed: None, ..*a })),
+                            other => other,
+                        };
+                        let refreshed = live.get_upload_targets(&hs, pool.policy().count).await;
+                        trace.line(&format!(
+                            "refresh after giving up on batch {}: {}",
+                            sealed.batch,
+                            if refreshed.is_ok() { "ok" } else { "failed" }
+                        ));
+                        if let Ok(set) = refreshed {
+                            pool.install(set);
+                        }
                         if consecutive >= max_failures {
                             report.stopped_early = true;
                             break;
@@ -409,6 +513,7 @@ async fn upload_pass_inner(
             Ok(())
         }
         .await;
+        report.target_fetches = pool.fetches();
         drop(rx);
         producer
             .join()
@@ -434,6 +539,200 @@ async fn upload_pass_inner(
     }
     record_if_complete(ix, backblaze, &report)?;
     Ok(report)
+}
+
+/// A batch sealed for the target it will be sent to, in the slot it belongs to.
+struct Armed {
+    slot: usize,
+    /// The target this sealing names.
+    target: UploadTarget,
+    /// The slot's other target, for the second try.
+    fallback: UploadTarget,
+    sealed: SealedBatch,
+    seal_ms: u128,
+}
+
+/// A batch received from the reading thread, with its target when one was ready.
+struct Ahead {
+    prepared: Result<Arc<PreparedBatch>>,
+    armed: Option<Armed>,
+}
+
+enum Next {
+    /// Nothing received ahead yet.
+    NotLooked,
+    /// The reading thread has no more batches.
+    End,
+    Batch(Box<Ahead>),
+}
+
+enum Outcome {
+    Accepted(UploadTarget, SealedBatch),
+    /// Both tries failed: the last reason and the batch as last sealed.
+    Refused(String, SealedBatch),
+}
+
+enum Unarmed {
+    /// `get_b1_upload_urls` failed or returned nothing.
+    Fetch(String),
+    /// Sealing failed: a bug, not a network condition.
+    Fatal(Error),
+}
+
+/// Seal the batch for `target` (compress, encrypt, frame: CPU-bound, off the async threads).
+async fn seal_for(
+    prepared: &Arc<PreparedBatch>,
+    slot: usize,
+    target: UploadTarget,
+) -> Result<Armed> {
+    let started = Instant::now();
+    let (p, cvt) = (Arc::clone(prepared), target.cvt.clone());
+    let sealed = tokio::task::spawn_blocking(move || p.encode(slot, &cvt))
+        .await
+        .map_err(|e| Error::Other(format!("sealing failed: {e}")))??;
+    Ok(Armed {
+        slot,
+        fallback: target.clone(),
+        target,
+        sealed,
+        seal_ms: started.elapsed().as_millis(),
+    })
+}
+
+/// Take the next slot from the pool (fetching the pass's set first when it has none) and seal the
+/// batch for the slot's primary target.
+async fn arm(
+    live: &LiveClient,
+    hs: &HostSession,
+    pool: &mut TargetPool,
+    prepared: &Arc<PreparedBatch>,
+) -> std::result::Result<Armed, Unarmed> {
+    if pool.needs_fetch() {
+        let set = live
+            .get_upload_targets(hs, pool.policy().count)
+            .await
+            .map_err(|e| Unarmed::Fetch(e.to_string().chars().take(300).collect()))?;
+        if set.is_empty() {
+            return Err(Unarmed::Fetch(
+                "get_b1_upload_urls returned no targets".into(),
+            ));
+        }
+        pool.install(set);
+    }
+    let a = pool
+        .assign()
+        .ok_or_else(|| Unarmed::Fetch("no upload target".into()))?;
+    let mut armed = seal_for(prepared, a.slot, a.primary)
+        .await
+        .map_err(Unarmed::Fatal)?;
+    armed.fallback = a.fallback;
+    Ok(armed)
+}
+
+/// Receive the next batch from the reading thread and, when it has anything to upload and the
+/// pass already has its targets, seal it for its slot. `None` when no more batches are coming.
+async fn look_ahead(
+    rx: &mut tokio::sync::mpsc::Receiver<PassEvent>,
+    live: &LiveClient,
+    hs: &HostSession,
+    pool: &mut TargetPool,
+) -> Option<Ahead> {
+    let prepared = match rx.recv().await? {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            return Some(Ahead {
+                prepared: Err(e),
+                armed: None,
+            })
+        }
+    };
+    // Never fetches here: the pass's one fetch happens on its first batch.
+    let armed = if prepared.has_upload() && !pool.needs_fetch() {
+        arm(live, hs, pool, &prepared).await.ok()
+    } else {
+        None
+    };
+    Some(Ahead {
+        prepared: Ok(prepared),
+        armed,
+    })
+}
+
+/// The date and time a batch's chunks and records carry.
+fn batch_time(sealed: &SealedBatch) -> Result<chrono::DateTime<chrono::Utc>> {
+    Ok(livewire::stamp_time(&sealed.records[0].stamp).unwrap_or_else(chrono::Utc::now))
+}
+
+/// Per-attempt diagnostics for finding why production refuses batches: with
+/// `BZCLIENT_UPLOAD_TRACE=1`, one line on stderr per attempt (batch, slot, attempt, the target's
+/// host, files, bytes, seconds since the fetch, sealing time, send time, result), and the pod's
+/// status and answer from the kit. Hosts only: no URL path or query, no token.
+struct Trace(bool);
+
+impl Trace {
+    fn from_env() -> Self {
+        Self(std::env::var_os("BZCLIENT_UPLOAD_TRACE").is_some_and(|v| !v.is_empty() && v != "0"))
+    }
+
+    fn line(&self, text: &str) {
+        if self.0 {
+            eprintln!("upload-trace: {text}");
+        }
+    }
+}
+
+/// Send one sealed batch to the one target it was sealed for. `attempt` is 1 for the slot's
+/// primary and 2 for its fallback.
+///
+/// A part of a large file goes to upload_to_vault as one bare chunk, the way the official client
+/// sends it (CONFIRMED, 10.0.4.1081 capture): its fguid carries the chunk's own fileId and the
+/// chunk header's date and time. Everything else is a bz_many_files_2 batch (fileId 0). The plan
+/// decides: a large-file part or a whole file above the batch limit goes alone by vault
+/// (`sealed.vault`); a 25 MiB file sent as a batch is refused by production (HTTP 400
+/// content_length_greater_than_maximum).
+async fn send_batch(
+    live: &LiveClient,
+    hs: &HostSession,
+    hguid: &str,
+    armed: &Armed,
+    attempt: usize,
+    since_fetch: Option<f64>,
+    trace: &Trace,
+) -> std::result::Result<UploadTarget, String> {
+    let (sealed, target) = (&armed.sealed, std::slice::from_ref(&armed.target));
+    let at = batch_time(sealed).map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let result = if sealed.vault && sealed.entries.len() == 1 {
+        let entry = &sealed.entries[0];
+        live.upload_to_vault(hs, target, |t| {
+            Ok((
+                livewire::fguid(hguid, entry.file_id, &t.cvt, at)?,
+                entry.chunk.clone(),
+            ))
+        })
+        .await
+    } else {
+        live.upload_batch_of_files(hs, target, |t| {
+            livewire::encode_bzmany2(&livewire::fguid(hguid, 0, &t.cvt, at)?, &sealed.entries)
+        })
+        .await
+    };
+    if trace.0 {
+        trace.line(&format!(
+            "batch={} slot={} attempt={} host={} files={} bytes={} since_fetch={:.1}s seal={}ms send={}ms result={}",
+            sealed.batch,
+            armed.slot,
+            attempt,
+            crate::targets::host_of(&armed.target.url),
+            sealed.entries.len(),
+            sealed.wire_len(),
+            since_fetch.unwrap_or(0.0),
+            armed.seal_ms,
+            started.elapsed().as_millis(),
+            if result.is_ok() { "accepted" } else { "refused" },
+        ));
+    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Record `last_complete_pass_at` when a pass ended with nothing left to upload: nothing

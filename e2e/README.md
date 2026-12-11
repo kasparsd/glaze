@@ -37,7 +37,7 @@ The Wine capture machines (`tools/capture/wine`) are separate and not part of th
 
 ## Fault layers
 
-- Protocol faults (HTTP 500 from the first N upload targets, 429 from `filecheck`,
+- Protocol faults (HTTP 500 from the first N upload targets, `distinctTargets` (one pod and cvt per issued target, so a fallback and a re-seal are testable), 429 from `filecheck`,
   `incorrect_ibs_code`, a refused vault upload) are emulator routes, only with `BZ_DEBUG=1`:
   `POST /debug/faults`, `POST /debug/seed`, `GET /debug/requests`, `POST /debug/reset`
   (see `apps/emulator/src/routes/debug.ts`).
