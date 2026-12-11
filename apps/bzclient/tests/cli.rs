@@ -1747,3 +1747,32 @@ fn inherit_dry_run_fails_only_when_the_folder_cannot_be_read() {
         assert!(!String::from_utf8_lossy(&o.stderr).is_empty());
     }
 }
+
+#[test]
+fn a_failed_signin_leaves_no_phantom_backup() {
+    let (state, _tree) = with_backups(&["photos"]);
+    bz(state.path())
+        .args(["--profile", "offsite", "signin", "--label", "Offsite"])
+        .args(["--server", "http://127.0.0.1:1", "--email", "a@example.com"])
+        .args(["--password", "x"])
+        .assert()
+        .failure();
+    // `photos` is still the only backup: no name needed, and nothing else is reported.
+    let s = out(bz(state.path()).arg("status"));
+    assert!(s.contains("profile: photos"), "{s}");
+    let all = out(bz(state.path()).args(["status", "--all"]));
+    assert!(!all.contains("offsite"), "{all}");
+}
+
+#[test]
+fn a_refused_signin_does_not_rename_the_backup() {
+    let (state, _tree) = with_backups(&["photos"]);
+    bz(state.path())
+        .args(["--profile", "photos", "signin", "--label", "Wrong"])
+        .args(["--server", "http://127.0.0.1:1", "--email", "a@example.com"])
+        .args(["--password", "x"])
+        .assert()
+        .failure();
+    let meta = std::fs::read_to_string(state.path().join("profiles/photos/profile.json")).unwrap();
+    assert!(!meta.contains("Wrong"), "{meta}");
+}

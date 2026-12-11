@@ -44,7 +44,7 @@ suggests quitting the Backblaze app. Restore for Glaze uploads there is unverifi
 
 **Restore Files…** opens the Restore Files window (`GlazeUI/RestoreView.swift`,
 `GlazeCore/RestoreBrowser.swift`): browse or search what `bzclient ls` lists, pick a version, choose a
-destination, and it runs `bzclient --backup <name> restore <path> --to <dest>`. **Open Logs…** opens the daemon log. Messages ("Backups paused",
+destination, and it runs `bzclient --profile <name> restore <path> --to <dest>`. **Open Logs…** opens the daemon log. Messages ("Backups paused",
 "Backup finished", or the error text) appear under the buttons.
 
 ### Setup window

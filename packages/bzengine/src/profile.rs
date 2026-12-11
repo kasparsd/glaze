@@ -186,6 +186,23 @@ impl Store {
         Ok(names)
     }
 
+    /// Profiles that hold something: a registration, an index or recorded folders. A sign-in
+    /// that was cancelled or failed leaves an empty one behind, which must not count as a
+    /// backup when choosing one or judging health.
+    ///
+    /// # Errors
+    /// If the directory can't be read.
+    pub fn used_names(&self) -> Result<Vec<String>> {
+        let mut names = self.names()?;
+        names.retain(|name| {
+            let dir = self.profile_dir(name);
+            dir.join("live-identity.json").exists()
+                || dir.join("index.sqlite").exists()
+                || !read_meta(&dir, name).sources.is_empty()
+        });
+        Ok(names)
+    }
+
     /// Open a profile, creating it on first use (so a name is all a new backup needs).
     ///
     /// # Errors
@@ -578,6 +595,19 @@ impl Profile {
             ))?;
         fs2::FileExt::lock_exclusive(&lock)?;
         Ok(lock)
+    }
+
+    /// [`Profile::lock`] without waiting: `None` while another process holds it.
+    ///
+    /// # Errors
+    /// If the lock file can't be opened.
+    pub fn try_lock(&self) -> Result<Option<std::fs::File>> {
+        let lock = open_lock_file(&self.root.join("backup.lock"))?;
+        match fs2::FileExt::try_lock_exclusive(&lock) {
+            Ok(()) => Ok(Some(lock)),
+            Err(e) if e.kind() == fs2::lock_contended_error().kind() => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Whether this profile uploads to Backblaze rather than a glaze server.

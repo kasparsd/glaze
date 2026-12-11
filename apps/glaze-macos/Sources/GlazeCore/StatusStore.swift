@@ -202,15 +202,18 @@ public final class StatusStore: ObservableObject {
     /// `bzclient --profile <name> remove`: stop backing it up from this Mac. What was uploaded stays,
     /// and the engine moves the keys aside rather than deleting them. Waits for the batch in flight.
     public func removeBackup(_ name: String) async {
+        // This app holds the only copy of a key that was never saved: it has to be saved first.
+        guard !hasUnsavedRecoveryKey(for: name) else { return }
         let title = registeredBackups.first { $0.name == name }?.displayName ?? name
         let outcome = await perform(["--profile", name, "remove"], timeout: CommandTimeout.medium,
                                     success: "Removed “\(title)”")
         guard outcome?.isError == false else { return }
-        if pendingRecoveryKey?.backup == name { confirmRecoveryKey() }
         if selectedBackup == name { selectedBackup = nil }
     }
 
     // MARK: Recovery key and setup requests
+
+    public func hasUnsavedRecoveryKey(for backup: String) -> Bool { pendingRecoveryKey?.backup == backup }
 
     public func holdRecoveryKey(_ key: PendingRecoveryKey) { pendingRecoveryKey = key }
 

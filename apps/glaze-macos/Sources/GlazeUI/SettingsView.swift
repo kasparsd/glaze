@@ -50,12 +50,25 @@ public struct BackupsSettings: View {
             }
         }
         .padding(16)
-        .alert("Remove “\(removing?.displayName ?? "")”?", isPresented: isRemoving, presenting: removing) { backup in
-            Button("Remove", role: .destructive) { Task { await store.removeBackup(backup.name) } }
-            Button("Cancel", role: .cancel) {}
+        .alert(removalTitle, isPresented: isRemoving, presenting: removing) { backup in
+            if store.hasUnsavedRecoveryKey(for: backup.name) {
+                Button("OK", role: .cancel) {}
+            } else {
+                Button("Remove", role: .destructive) { Task { await store.removeBackup(backup.name) } }
+                Button("Cancel", role: .cancel) {}
+            }
         } message: { backup in
-            Text(Strings.removeBackupDetail(backup))
+            Text(store.hasUnsavedRecoveryKey(for: backup.name)
+                 ? Strings.saveKeyBeforeRemovingDetail
+                 : Strings.removeBackupDetail(backup))
         }
+    }
+
+    private var removalTitle: String {
+        guard let removing else { return "" }
+        return store.hasUnsavedRecoveryKey(for: removing.name)
+            ? Strings.recoveryKeyNotSavedTitle
+            : "Remove “\(removing.displayName)”?"
     }
 
     private var isRemoving: Binding<Bool> {

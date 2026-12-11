@@ -107,7 +107,7 @@ pub fn report(store: &Store, limits: HealthLimits) -> Result<StatusReport> {
     let mut backups = Vec::new();
     // The daemon's own probe wins: launchd attributes access to the daemon binary.
     let fda = daemon::full_disk_access(store.root());
-    for name in store.names()? {
+    for name in store.used_names()? {
         backups.push(backup_report(store, &name, limits, fda));
     }
     Ok(StatusReport {

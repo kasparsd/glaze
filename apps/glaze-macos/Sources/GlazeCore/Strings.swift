@@ -68,6 +68,7 @@ public enum Strings {
         return text
     }
 
+    public static let saveKeyBeforeRemovingDetail = "Save it before removing this backup: without it you may not be able to get the uploaded files back. Choose Show Recovery Key… in the Glaze menu."
     public static let recoveryKeyNotSavedTitle = "Your recovery key hasn't been saved yet"
     public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. You can show it again, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
     public static let newRecoveryKeyTitle = "Create a new recovery key?"

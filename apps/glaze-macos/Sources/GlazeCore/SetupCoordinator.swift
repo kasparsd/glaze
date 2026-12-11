@@ -113,7 +113,9 @@ public final class SetupCoordinator: ObservableObject {
 
     /// An id for a new backup made from its display name, not used by any in `taken`.
     nonisolated public static func newBackupID(_ displayName: String, taken: [String]) -> String {
-        let base = sanitizeBackupName(displayName, fallback: "backup")
+        // An id that starts with "-" would be read as an option by `--profile`.
+        let trimmed = String(sanitizeBackupName(displayName, fallback: "backup").drop { $0 == "-" })
+        let base = trimmed.isEmpty ? "backup" : trimmed
         let used = Set(taken.map { $0.lowercased() })
         var id = base
         var n = 1
@@ -361,6 +363,7 @@ public final class SetupCoordinator: ObservableObject {
             return true
         }
         func adopt(_ b: BackupStatus?, name: String) {
+            existingBackups = []; displayName = ""
             registration = SigninRegistration(backup: name, server: b?.server, destination: b?.destination ?? "glaze",
                                               recovery: b?.recovery)
             let known = b?.sources ?? []

@@ -70,7 +70,8 @@ public final class SigninSession: @unchecked Sendable {
         var a: [String] = []
         if let backup, !backup.isEmpty { a += ["--profile", backup] }
         a += ["signin", "--server", server, "--email", email, "--json"]
-        if let label, !label.isEmpty { a += ["--label", label] }
+        // One argument, so a name that starts with "-" isn't read as an option.
+        if let label, !label.isEmpty { a.append("--label=\(label)") }
         return a
     }
 

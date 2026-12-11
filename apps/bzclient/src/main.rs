@@ -651,7 +651,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
 
     // `status --all` reports across profiles, so it doesn't select one. So does a bare
     // `status` when there are several: answering for just one would hide a failing other.
-    let several_unnamed = !cli.profile_explicit && store.names()?.len() > 1;
+    let several_unnamed = !cli.profile_explicit && store.used_names()?.len() > 1;
     let every_backup = matches!(cli.cmd, Cmd::Status { all, .. } if all || several_unnamed);
     if let (
         true,
@@ -751,13 +751,12 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             json,
             force,
         } => {
-            if let Some(label) = &label {
-                ctx.profile.save_label(label)?;
-            }
+            let label = label.as_deref();
             if json {
-                return Ok(signin_json(&ctx, server, &email, host, force));
+                return Ok(signin_json(&ctx, server, &email, host, label, force));
             }
-            signin(&ctx, server, &email, host, password, code, force)?;
+            let answers = Answers { password, code };
+            signin(&ctx, server, &email, host, label, &answers, force)?;
         }
         Cmd::Restore { path, to, version } => restore(&ctx, &path, &to, version.as_deref())?,
         Cmd::Ls { under, json } => return ls(&ctx, under.as_deref(), json),
@@ -1139,7 +1138,7 @@ fn alarming(conditions: Vec<HealthCondition>) -> Vec<HealthCondition> {
 
 fn status_all(store: &Store, active: &str, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
     let StatusOptions { check, quiet, .. } = options;
-    let names = store.names()?;
+    let names = store.used_names()?;
     if names.is_empty() {
         if check {
             let holds = vec![(
@@ -1268,8 +1267,8 @@ fn signin(
     server: Option<String>,
     email: &str,
     host: Option<String>,
-    password: Option<String>,
-    code: Option<String>,
+    label: Option<&str>,
+    answers: &Answers,
     force: bool,
 ) -> AnyResult<()> {
     let _profile_lock = ctx.profile.lock()?;
@@ -1283,7 +1282,6 @@ fn signin(
             "no destination — pass --server <url> (your server) or --server production (Backblaze)",
         )?;
     let host = host.unwrap_or_else(profile::default_host_name);
-    let answers = Answers { password, code };
     let reg = ctx.rt.block_on(profile::register(
         &ctx.profile,
         &SigninRequest {
@@ -1295,6 +1293,7 @@ fn signin(
         },
         |c| answers.answer(c),
     ))?;
+    save_label(ctx, label);
     let id = &reg.identity;
     println!(
         "registered with {server}: account={} cluster={} hguid={} license={}",
@@ -1319,6 +1318,16 @@ fn signin(
         ),
     }
     Ok(())
+}
+
+/// The registration stands (and its recovery key must still be shown) even if the name
+/// can't be written.
+fn save_label(ctx: &Ctx, label: Option<&str>) {
+    if let Some(label) = label {
+        if let Err(e) = ctx.profile.save_label(label) {
+            eprintln!("warning: the name {label:?} could not be saved ({e})");
+        }
+    }
 }
 
 /// One line of `signin --json` output (docs/approach/macos-app.md).
@@ -1383,9 +1392,10 @@ fn signin_json(
     server: Option<String>,
     email: &str,
     host: Option<String>,
+    label: Option<&str>,
     force: bool,
 ) -> ExitCode {
-    match signin_json_run(ctx, server, email, host, force) {
+    match signin_json_run(ctx, server, email, host, label, force) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let message = e.to_string();
@@ -1419,6 +1429,7 @@ fn signin_json_run(
     server: Option<String>,
     email: &str,
     host: Option<String>,
+    label: Option<&str>,
     force: bool,
 ) -> AnyResult<()> {
     let _profile_lock = ctx.profile.lock()?;
@@ -1451,6 +1462,7 @@ fn signin_json_run(
             });
         },
     ))?;
+    save_label(ctx, label);
     let id = &reg.identity;
     let (recovery, recovery_error, recovery_key) = match &reg.recovery {
         RecoveryOutcome::Unsupported => ("unsupported", None, None),
@@ -1767,7 +1779,15 @@ fn pass(
     if ctx.leaving() {
         return Err("this backup was removed".into());
     }
-    let _profile_lock = ctx.profile.lock()?;
+    // The daemon must not wait here: it holds the turn, so every other backup would wait too.
+    let _profile_lock = if stop.is_some() {
+        match ctx.profile.try_lock()? {
+            Some(lock) => lock,
+            None => return Ok(true),
+        }
+    } else {
+        ctx.profile.lock()?
+    };
     // Checked again under the lock: it may have gone while we waited for it.
     if ctx.leaving() {
         return Err("this backup was removed".into());
@@ -1954,6 +1974,11 @@ fn watch(
             owed.pass = true;
             return Ok(());
         }
+        // Another process (a manual `backup`) has this one: still owed, try again later.
+        if sup.is_some() && ctx.profile.try_lock()?.is_none() {
+            owed.pass = true;
+            return Ok(());
+        }
         owed.pass = false;
         owed.retry_at = None;
         let r = pass(ctx, &ix, args, catalog_interval, sup);
@@ -2020,7 +2045,8 @@ fn watch(
                     say!(ctx, "{} file(s) deleted locally", r.deleted);
                 }
                 // A deletion needs a pass too: it writes the `-` lines to the log file.
-                if r.queued > 0 || r.deleted > 0 || catalog_due() {
+                let resume = owed.pass && !sup.is_some_and(Supervisor::paused);
+                if r.queued > 0 || r.deleted > 0 || resume || catalog_due() {
                     if let Err(e) = attempt(&mut owed) {
                         // Keep watching through transient failures (network down, token refresh, …).
                         warn!(
@@ -2452,7 +2478,7 @@ fn restore(ctx: &Ctx, path: &Path, to: &Path, version: Option<&str>) -> AnyResul
 /// The backup to use when none was named: the only one (`default` if there is none yet), or for
 /// `restore` the one whose index holds `path`. Otherwise a clear error naming the choices.
 fn resolve_backup(store: &Store, path: Option<&Path>) -> AnyResult<String> {
-    let names = store.names()?;
+    let names = store.used_names()?;
     if names.len() <= 1 {
         // Zero: `existing_profile` reports "no such backup". One: that is the backup.
         return Ok(names.into_iter().next().unwrap_or_else(|| "default".into()));

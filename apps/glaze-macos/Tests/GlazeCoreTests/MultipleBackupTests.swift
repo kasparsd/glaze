@@ -24,6 +24,8 @@ final class MultipleBackupTests: XCTestCase {
         XCTAssertEqual(SetupCoordinator.newBackupID("Home NAS", taken: []), "Home-NAS")
         XCTAssertEqual(SetupCoordinator.newBackupID("Home NAS", taken: ["home-nas", "Home-NAS-2"]), "Home-NAS-3")
         XCTAssertEqual(SetupCoordinator.newBackupID("写真", taken: []), "backup")
+        XCTAssertEqual(SetupCoordinator.newBackupID("-old Mac", taken: []), "old-Mac")
+        XCTAssertEqual(SetupCoordinator.newBackupID("---", taken: []), "backup")
     }
 
     func testOverlap() {
@@ -84,7 +86,7 @@ final class MultipleBackupTests: XCTestCase {
 
     func testSigninPassesTheLabel() {
         let a = SigninSession.arguments(backup: "Home-NAS", server: "https://nas.local", email: "a@b.co", label: "Home NAS")
-        XCTAssertEqual(Array(a.suffix(2)), ["--label", "Home NAS"])
+        XCTAssertEqual(a.last, "--label=Home NAS")
     }
 
     func testRemovalWarningMatchesWhatCanBeRestored() {
@@ -92,5 +94,13 @@ final class MultipleBackupTests: XCTestCase {
         let bb = BackupStatus(name: "bb", destination: "backblaze", recovery: "unsupported", sources: ["/a"])
         XCTAssertFalse(Strings.removeBackupDetail(bb).contains("recovery key"))
         XCTAssertFalse(Strings.removeBackupDetail(bb).contains("backing up"))
+    }
+
+    @MainActor func testABackupWithAnUnsavedRecoveryKeyKeepsIt() async {
+        let store = StatusStore(report: report([nas]),
+                                pendingRecoveryKey: PendingRecoveryKey(key: "K", backup: "home-nas", origin: .setup))
+        await store.removeBackup("home-nas")
+        XCTAssertTrue(store.hasUnsavedRecoveryKey(for: "home-nas"))
+        XCTAssertFalse(store.hasUnsavedRecoveryKey(for: "photos"))
     }
 }

@@ -12,10 +12,9 @@ Swift codebase.
 | Completed-version status, drive inventory, offline audit, transition alerts, and shared engine orchestration | `9077370` |
 
 `bzclient verify` audits supplied paths or recorded sources using the existing
-index. `status --all --check` evaluates each prefix and can run a notification
-hook on condition changes. `--backup` selects the local backup and `--prefix`
-remains available. Within `recover`, the subcommand's existing `--backup` flag
-selects the remote source.
+index. `status --all --check` evaluates each profile and can run a notification
+hook on condition changes. `--profile` selects the local backup. Within
+`recover`, `--backup` selects the remote source.
 
 ## Validation
 

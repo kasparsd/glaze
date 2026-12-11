@@ -323,6 +323,10 @@ async fn upload_pass_inner(
                     let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
                     upload::commit_batch(ix, &sealed, "", "", &failed_now)?;
                     sync_log(false, &mut report);
+                    if stop.is_some_and(|f| f()) {
+                        report.interrupted = true;
+                        break;
+                    }
                     continue;
                 }
                 let when = chrono::Utc::now();
