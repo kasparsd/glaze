@@ -703,6 +703,8 @@ impl LiveClient {
             pr.totbytes.to_string(),
             pr.lastbackup_ms.to_string(),
         );
+        // The boot volume's name as the official Mac client reports it; `none` elsewhere.
+        let top_level = crate::volumes::sync_field(&crate::volumes::top_level_drive_name());
         let fields: Vec<(&str, &str)> = vec![
             ("hguid", &id.hguid),
             ("version", &self.version),
@@ -715,7 +717,7 @@ impl LiveClient {
             ("nqhost_dirty", "false"),
             ("try_to_use_license", try_lic),
             ("try_to_use_prepaid_code", "none"),
-            ("top_level_drive_name_hex", "none"),
+            ("top_level_drive_name_hex", &top_level),
             ("num_bzcvt_requested", "4"),
             ("totfiles", &totfiles),
             ("curbytes", &curbytes),

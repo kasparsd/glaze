@@ -251,6 +251,54 @@ export function testimonyProblem(body: string): string | null {
   return null;
 }
 
+/** Every `<tag .../>` of `xml` as an attribute record. */
+export function allAttrs(xml: string, element: string): Array<Record<string, string>> {
+  const out: Array<Record<string, string>> = [];
+  for (const m of xml.matchAll(new RegExp(`<${element}\\s([^>]*?)/?>`, 'g'))) {
+    const a: Record<string, string> = {};
+    for (const x of m[1]!.matchAll(/([\w.]+)="([^"]*)"/g)) a[x[1]!] = x[2]!;
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * The volume part of a testimony, against what the official client sends (docs/protocol/spec.md
+ * section 10): a guid of `v`, a 3-hex short id and 24 hex; one `<mountpoint>` per `<bzvolume>`;
+ * mount paths that end in a separator; a drive name that is not a path. On a Mac the boot volume
+ * has short id 000, a real filesystem and a name; `top_level_drive_name_hex` is the hex of a name.
+ */
+export function volumesProblem(body: string): string | null {
+  const t = attrs(body, 'host_testimony');
+  const vols = allAttrs(body, 'bzvolume');
+  const points = allAttrs(body, 'mountpoint');
+  if (vols.length === 0 || vols.length !== points.length) return 'a testimony needs one <mountpoint> for each <bzvolume>';
+  const top = t.top_level_drive_name_hex ?? '';
+  if (!/^(?:[0-9a-f]{2})+$/.test(top)) return 'top_level_drive_name_hex is not hex';
+  const topName = Buffer.from(top, 'hex').toString('utf8');
+  if (t.plat === 'mac' && topName === 'none') return 'a Mac reports its boot volume name, not none';
+  const shorts = new Set<string>();
+  for (const [i, v] of vols.entries()) {
+    const g = v.bzVolumeGuid ?? '';
+    if (!/^v[0-9a-f]{3}[0-9a-f]{24}$/.test(g)) return `volume guid ${g} is not v + 3 hex + a 24-character id`;
+    if (shorts.has(g.slice(1, 4))) return `short id ${g.slice(1, 4)} is used twice`;
+    shorts.add(g.slice(1, 4));
+    const mount = Buffer.from(v.mountPointNameHex ?? '', 'hex').toString('utf8');
+    const p = points[i]!;
+    if (!/^(?:[0-9a-f]{2})+$/.test(v.mountPointNameHex ?? '') || !/[/\\]$/.test(mount)) return `mountPointNameHex does not decode to a path ending in a separator (${mount})`;
+    if (p.filepath !== mount) return `<mountpoint> ${p.filepath ?? ''} is not the volume's mount path ${mount}`;
+    if (!/^[0-9a-z]{2}$/.test(v.typeOfVolumeTwoCharCode ?? '')) return 'typeOfVolumeTwoCharCode is not two characters';
+    if (!p.user_readable_name || p.user_readable_name === p.filepath) return 'user_readable_name is empty or a path';
+    if (t.plat === 'mac') {
+      if (!p.filesystem) return 'a Mac mount point names its filesystem';
+      if (!['Internal', 'External', 'Network'].includes(p.type ?? '')) return `mount point type ${p.type ?? ''} is not Internal, External or Network`;
+      if ((p.boot_drive === 'true') !== (g.slice(1, 4) === '000')) return 'only the boot volume is 000 and boot_drive';
+    }
+  }
+  if (!vols.some((v) => v.bzVolumeGuid!.slice(1, 4) === '000') && t.plat === 'mac') return 'the boot volume (short id 000) is always listed';
+  return null;
+}
+
 export function attrs(xml: string, element: string): Record<string, string> {
   const m = new RegExp(`<${element}\\s([^>]*?)/?>`).exec(xml);
   const out: Record<string, string> = {};

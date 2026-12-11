@@ -34,6 +34,7 @@ pub mod service;
 pub mod status;
 pub mod upload;
 pub mod verify;
+pub mod volumes;
 pub mod watch;
 
 pub use error::{Error, Result};

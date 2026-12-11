@@ -248,6 +248,7 @@ interface CatalogView {
   combs: Array<{ day: string; size: number; sha1: string; valid: boolean; problem: string | null; bzDoneBytes: number | null; bzDone: string | null }>;
   testimonies: number;
   lastTestimony: Record<string, string> | null;
+  lastVolumes: Array<Record<string, string>>;
   lastBackupMs: number;
   stage: string;
   extras: { count: number; names: string[]; expected: string[]; opened: boolean };
@@ -270,6 +271,13 @@ async function checkCatalogPublication(hguid: string, nativeData: string, source
     'the pass pushed the backup-state extras: ten files in the official order');
   check(first.testimonies >= 1 && first.lastTestimony?.backup_stage === 'steady_state' && first.lastTestimony?.bzchk === '0123456789',
     'the pass sent a host testimony with its SHA-1 trailer');
+  // The boot volume as the official client reports it: guid v000 + an hguid-style id, its own name
+  // and filesystem, and the same name as top_level_drive_name_hex (the emulator refuses a
+  // testimony whose volumes are not in that shape).
+  const boot = first.lastVolumes.find((v) => v.bzVolumeGuid?.startsWith('v000'));
+  check(boot !== undefined && boot.bzVolumeGuid!.length === 28 && boot.mp_boot_drive === 'true' && (process.platform !== 'darwin' || (boot.mp_filesystem !== '' && boot.mp_type === 'Internal'
+    && first.lastTestimony?.top_level_drive_name_hex === Buffer.from(boot.mp_user_readable_name ?? '').toString('hex'))),
+  'the testimony reports the boot volume with its own guid, name, filesystem and type', JSON.stringify(first.lastVolumes));
   check(first.filechecks.length === 1 && first.filechecks[0]!.clean && first.filechecks[0]!.verifies === 1,
     'the file check named the sent comb and the server found it clean');
   check(first.lastBackupMs > 0 && first.stage === 'steady_state', 'the sync carries lastbackup and steady_state (the last-backup date)', `${first.lastBackupMs} ${first.stage}`);

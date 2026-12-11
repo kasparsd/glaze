@@ -20,6 +20,7 @@
 
 use crate::bzdone;
 use crate::index::{Index, NATIVE_VERSION_TAG_SIZE};
+use crate::volumes::{self, Reported};
 use crate::{Error, Result};
 use bzkit::catalog::{self, Testimony, Verify, Volume};
 use bzkit::live_client::{
@@ -69,24 +70,58 @@ impl Index {
     ///
     /// # Errors
     /// On a database error.
-    #[allow(clippy::cast_sign_loss)]
     pub fn publish_totals(&self) -> Result<Totals> {
-        let (files, bytes, rem_files, rem_bytes, last): (i64, i64, i64, i64, Option<i64>) =
-            self.conn.query_row(
-                "WITH f AS (
+        self.publish_totals_where(None, &[])
+    }
+
+    /// [`Index::publish_totals`] for the files under `include` (a mount point ending in a
+    /// separator) and not under any of `exclude`: one volume's share.
+    ///
+    /// # Errors
+    /// On a database error.
+    #[allow(clippy::cast_sign_loss)]
+    pub fn publish_totals_where(
+        &self,
+        include: Option<&str>,
+        exclude: &[String],
+    ) -> Result<Totals> {
+        use rusqlite::types::Value;
+        let mut filter = String::new();
+        let mut params: Vec<Value> = vec![Value::Integer(
+            i64::try_from(NATIVE_VERSION_TAG_SIZE).unwrap_or(16),
+        )];
+        for (prefix, keep) in include
+            .into_iter()
+            .map(|p| (p.to_string(), true))
+            .chain(exclude.iter().map(|p| (p.clone(), false)))
+        {
+            let len = i64::try_from(prefix.len()).unwrap_or(0);
+            filter.push_str(if keep {
+                " AND substr(path, 1, ?) = ?"
+            } else {
+                " AND substr(path, 1, ?) != ?"
+            });
+            params.push(Value::Integer(len));
+            params.push(Value::Text(prefix));
+        }
+        let sql = format!(
+            "WITH f AS (
                 SELECT size, deleted_at, updated_at,
-                       CASE WHEN state = 1 AND COALESCE(LENGTH(version_key), 0) != ?1
+                       CASE WHEN state = 1 AND COALESCE(LENGTH(version_key), 0) != ?
                             THEN 0 ELSE state END AS st
-                FROM files WHERE deleted_at IS NULL
+                FROM files WHERE deleted_at IS NULL{filter}
              )
              SELECT COUNT(*), COALESCE(SUM(size), 0),
                     COALESCE(SUM(st = 0), 0),
                     COALESCE(SUM(CASE WHEN st = 0 THEN size ELSE 0 END), 0),
                     MAX(CASE WHEN st = 1 THEN updated_at END)
-             FROM f",
-                [NATIVE_VERSION_TAG_SIZE],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
+             FROM f"
+        );
+        let (files, bytes, rem_files, rem_bytes, last): (i64, i64, i64, i64, Option<i64>) = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(params), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
         Ok(Totals {
             sel_files: files as u64,
             sel_bytes: bytes as u64,
@@ -145,48 +180,13 @@ fn meta_i64(ix: &Index, key: &str) -> Result<Option<i64>> {
 // Building what is sent
 // ---------------------------------------------------------------------------------------------
 
-/// Where a mount point's space is read from; zeros where the platform gives none.
-fn space(path: &str) -> (u64, u64) {
-    #[cfg(unix)]
-    {
-        use std::ffi::CString;
-        if let Ok(c) = CString::new(path) {
-            // SAFETY: `c` is a valid C string and `st` is plain data the call fills in.
-            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-            if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
-                #[allow(clippy::unnecessary_cast)]
-                let frag = st.f_frsize as u64;
-                return (
-                    u64::from(st.f_bavail).saturating_mul(frag),
-                    u64::from(st.f_blocks).saturating_mul(frag),
-                );
-            }
-        }
-    }
-    let _ = path;
-    (0, 0)
-}
-
-fn root_mount() -> &'static str {
-    if cfg!(windows) {
-        "C:\\"
-    } else {
-        "/"
-    }
-}
-
-/// A stable volume guid for the one volume Glaze reports (ASSUMED: `v` and 27 hex digits, as the
-/// capture shows; derived from the hguid so it never changes).
-fn volume_guid(hguid: &str) -> String {
-    format!(
-        "v{}",
-        &livewire::sha1_hex(format!("{hguid}/").as_bytes())[..27]
-    )
-}
-
-fn testimony(id: &LiveIdentity, version: &str, t: &Totals, steady: bool) -> Testimony {
-    let mount = root_mount();
-    let (free, total) = space(mount);
+fn testimony(
+    id: &LiveIdentity,
+    version: &str,
+    t: &Totals,
+    steady: bool,
+    vols: &[Reported],
+) -> Testimony {
     let last = gmt14(t.last_uploaded);
     Testimony {
         hguid: id.hguid.clone(),
@@ -206,20 +206,29 @@ fn testimony(id: &LiveIdentity, version: &str, t: &Totals, steady: bool) -> Test
         sel_bytes: t.sel_bytes,
         remaining_files: t.remaining_files,
         remaining_bytes: t.remaining_bytes,
-        latest_uploaded_gmt: last.clone(),
-        volumes: vec![Volume {
-            guid: volume_guid(&id.hguid),
-            mount_point: mount.into(),
-            included: true,
-            last_uploaded_gmt: last,
-            sel_files: t.sel_files,
-            sel_bytes: t.sel_bytes,
-            remaining_files: t.remaining_files,
-            remaining_bytes: t.remaining_bytes,
-            free,
-            used: total.saturating_sub(free),
-            total,
-        }],
+        latest_uploaded_gmt: last,
+        top_level_drive: bzkit::volumes::top_level_drive_name(),
+        volumes: vols
+            .iter()
+            .map(|v| Volume {
+                guid: v.guid.clone(),
+                mount_point: v.mount.clone(),
+                type_code: "gm".into(),
+                name: v.name.clone(),
+                filesystem: v.filesystem.clone(),
+                kind: v.kind.clone(),
+                boot: v.boot,
+                included: v.included,
+                last_uploaded_gmt: gmt14(v.totals.last_uploaded),
+                sel_files: v.totals.sel_files,
+                sel_bytes: v.totals.sel_bytes,
+                remaining_files: v.totals.remaining_files,
+                remaining_bytes: v.totals.remaining_bytes,
+                free: v.free,
+                used: v.total.saturating_sub(v.free),
+                total: v.total,
+            })
+            .collect(),
     }
 }
 
@@ -231,45 +240,66 @@ fn xml_text(s: &str) -> String {
 
 /// The ten files of the extras zip (names and order CONFIRMED; the contents are the official
 /// client's shapes with Glaze's values, ASSUMED where a Mac differs from the Windows capture).
+#[allow(clippy::too_many_arguments)]
 fn extras_zip(
     id: &LiveIdentity,
     login: &str,
     t: &Totals,
+    vols: &[Reported],
     last_complete_ms: i64,
     last_assigned: u64,
     sync_reply: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<u8>> {
     let ms = now.timestamp_millis();
-    let mount = root_mount();
-    let guid = volume_guid(&id.hguid);
-    let (free, total) = space(mount);
-    let local = livewire::hex_ascii(mount);
+    let boot = vols.iter().find(|v| v.boot).or(vols.first());
+    let mount = boot.map_or("/", |v| v.mount.as_str());
+    let guid = boot.map_or("", |v| v.guid.as_str());
+    let selected: Vec<&Reported> = vols.iter().filter(|v| v.included).collect();
+    let drives_to_backup: String = selected
+        .iter()
+        .map(|v| {
+            format!(
+                "    <bzvolume bzVolumeGuid=\"{}\" mountPointPath=\"{}\" />\n",
+                v.guid,
+                xml_text(&v.mount)
+            )
+        })
+        .collect();
+    let dir_filters: String = selected
+        .iter()
+        .map(|v| {
+            format!(
+                "    <bzdirfilter dir=\"{}\" whichfiles=\"all\" /> \n",
+                xml_text(&v.mount)
+            )
+        })
+        .collect();
     let info = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<bzinfo>\n<myidentity online_hostname=\"{}\" bzlogin=\"{}\" />\n\n\
          <myprefs allow_network_tests=\"true\" use_time_machine_excludes=\"false\" show_help_tips=\"true\" numdays_warn_if_no_backup=\"7\" lock_schedule=\"false\" lock_exclusion=\"false\" lock_PEK=\"false\" suppress_notification=\"false\" />\n\n\
          <uilang bzui_locale=\"default\" />\n\n{}\n\
          <mountpoints mountpoints_to_watch=\"{}\" />\n\n\
          <scratch_drive scratch_vol_guid=\"{guid}\" scratch_mountpoint=\"{}\" />\n\
-         <hard_drives_to_backup>\n    <bzvolume bzVolumeGuid=\"{guid}\" mountPointPath=\"{}\" />\n</hard_drives_to_backup>\n\n\
-         <do_backup dst_type=\"bzdatacenter\" dst_fileformat=\"bzff\" max_filesize_mb=\"1000000000\" backup_on_battery=\"true\" net_auto_throttle=\"true\" net_throttle=\"50\" num_backup_threads=\"1\" backup_schedule_type=\"continuously\" backup_schedule_detail=\"none\" backup_schedule_end_hour=\"none\" >\n    <bzdirfilter dir=\"{}\" whichfiles=\"all\" /> \n</do_backup>\n</bzinfo>\n",
+         <hard_drives_to_backup>\n{drives_to_backup}</hard_drives_to_backup>\n\n\
+         <do_backup dst_type=\"bzdatacenter\" dst_fileformat=\"bzff\" max_filesize_mb=\"1000000000\" backup_on_battery=\"true\" net_auto_throttle=\"true\" net_throttle=\"50\" num_backup_threads=\"1\" backup_schedule_type=\"continuously\" backup_schedule_detail=\"none\" backup_schedule_end_hour=\"none\" >\n{dir_filters}</do_backup>\n</bzinfo>\n",
         xml_text(&id.nqhost),
         xml_text(login),
         include_str!("official_bzinfo_filesets.xml").trim_end(),
         xml_text(mount),
         xml_text(mount),
-        xml_text(mount),
-        xml_text(mount),
     );
-    let vols = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<contents>\n\n<bzvol_metadata lastAssignedBzVolShortId=\"000\" gmtMillisThisFileWasWritten=\"{ms}\" gmtDateTimeFileWasWritten=\"{}\" />\n\n\
-         <bzvolume bzVolumeGuid=\"{guid}\" mountPointPathHex=\"{local}\" typeOfVolumeTwoCharCode=\"gm\" lastTimeVolumeWasSeenAttachedGmtMillis=\"{ms}\" numBytesFreeOnVolume=\"{free}\" numBytesUsedOnVolume=\"{}\" numBytesTotalOnVolume=\"{total}\" />\n\n</contents>\n",
-        catalog::timestamp14(now),
-        total.saturating_sub(free),
-    );
+    let vols_xml = volumes::bzvolumes_xml(vols, ms, &catalog::timestamp14(now));
     let totals = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<contents>\n<totals totnumfilesforbackup=\"{}\" totnumbytesforbackup=\"{}\" />\n<bzvolume bzVolumeGuid=\"{guid}\" pervol_sel_for_backup_numfiles=\"{}\" pervol_sel_for_backup_numbytes=\"{}\" />\n</contents>\n",
-        t.sel_files, t.sel_bytes, t.sel_files, t.sel_bytes
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<contents>\n<totals totnumfilesforbackup=\"{}\" totnumbytesforbackup=\"{}\" />\n{}</contents>\n",
+        t.sel_files,
+        t.sel_bytes,
+        vols.iter()
+            .map(|v| format!(
+                "<bzvolume bzVolumeGuid=\"{}\" pervol_sel_for_backup_numfiles=\"{}\" pervol_sel_for_backup_numbytes=\"{}\" />\n",
+                v.guid, v.totals.sel_files, v.totals.sel_bytes
+            ))
+            .collect::<String>()
     );
     let completed = Utc
         .timestamp_millis_opt(last_complete_ms)
@@ -293,7 +323,7 @@ fn extras_zip(
                 "bzexcluderules_editable.xml",
                 include_str!("official_bzexcluderules_editable.xml").as_bytes(),
             ),
-            ("bzvolumes.xml", vols.as_bytes()),
+            ("bzvolumes.xml", vols_xml.as_bytes()),
             ("bzlastassignedfileid.dat", assigned.as_bytes()),
             ("bzdc_synchostinfo.xml", sync_reply.as_bytes()),
             ("bzgeo_in_backupstate_extras.dat", geo.as_bytes()),
@@ -386,6 +416,9 @@ pub async fn publish_pass(
     };
     let login = login_of(dir);
     let hguid = id.hguid.clone();
+    // The volumes the testimony and the extras report; their ids are made once, under `bzdata`.
+    let bzdata = dir.ancestors().nth(2).unwrap_or(dir);
+    let vols = volumes::collect(ix, bzdata, &hguid, now.timestamp_millis())?;
     let cluster = id.cluster_num.clone();
     let live = LiveClient::new(LiveEndpoints::default(), Some(id.clone()))?;
     live.set_progress(progress);
@@ -400,7 +433,7 @@ pub async fn publish_pass(
 
         live.host_testimony(
             &hs,
-            &catalog::testimony_body(&testimony(&id, &live.version, &totals, steady)),
+            &catalog::testimony_body(&testimony(&id, &live.version, &totals, steady, &vols)),
         )
         .await?;
         ix.set_done_meta("testimony_at", Some(&stamp.to_string()))?;
@@ -460,6 +493,7 @@ pub async fn publish_pass(
                 &id,
                 &login,
                 &totals,
+                &vols,
                 complete.map_or(stamp * 1000, |s| s * 1000),
                 assigned,
                 &hs.raw,
@@ -589,6 +623,7 @@ mod tests {
             &identity(),
             "me@example.com",
             &t,
+            &[],
             1_796_947_000_000,
             0x20,
             "<content/>",
@@ -623,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_testimony_for_a_fresh_backup_says_initial_backup() {
-        let t = testimony(&identity(), "10.0.4.1081", &Totals::default(), false);
+        let t = testimony(&identity(), "10.0.4.1081", &Totals::default(), false, &[]);
         let body = catalog::testimony_body(&t);
         assert!(catalog::testimony_is_intact(&body));
         assert!(

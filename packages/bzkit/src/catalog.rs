@@ -630,12 +630,23 @@ pub fn parse_filecheck_reply(xml: &str) -> FilecheckReply {
 // host_testimony
 // ---------------------------------------------------------------------------------------------
 
-/// One volume of a testimony. Glaze reports the volumes it backs up; the guid and the type
-/// code are ASSUMED (the capture shows `v` + 27 digits and `gm` for a fixed Windows disk).
+/// One volume of a testimony. Glaze reports the volumes it backs up. The guid is `v`, a 3-hex
+/// short id and a 24-character hguid-style id (CONFIRMED by the official client's code); the
+/// `<mountpoint>` fields follow the macOS writer by static analysis (INFERRED, no wire sample).
 #[derive(Clone, Debug)]
 pub struct Volume {
     pub guid: String,
+    /// The mount point with its trailing separator (`/`, `/Volumes/Photos SSD/`, `C:\`).
     pub mount_point: String,
+    /// `typeOfVolumeTwoCharCode`: `gm` for a general-media volume.
+    pub type_code: String,
+    /// The volume's own name (`user_readable_name`): `Macintosh HD`, `Photos SSD`, `C:`.
+    pub name: String,
+    /// The real filesystem name (`apfs`, `exfat`); empty when unknown.
+    pub filesystem: String,
+    /// `Internal`, `External`, `Network` (macOS) or `Fixed` (the Windows capture).
+    pub kind: String,
+    pub boot: bool,
     pub included: bool,
     pub last_uploaded_gmt: String,
     pub sel_files: u64,
@@ -663,6 +674,8 @@ pub struct Testimony {
     pub remaining_bytes: u64,
     /// `YYYYMMDDHHMMSS` or `never`.
     pub latest_uploaded_gmt: String,
+    /// The boot volume's name (`top_level_drive_name_hex` carries its hex); `none` off macOS.
+    pub top_level_drive: String,
     pub volumes: Vec<Volume>,
 }
 
@@ -685,22 +698,22 @@ pub fn testimony_body(t: &Testimony) -> String {
     x.push_str(&format!(
         "<host_testimony hguid=\"{}\" version=\"{}\" bzchk=\"{TESTIMONY_BZCHK}\" cluster_num=\"{}\" ibs_code=\"{}\" nqhost_hex=\"{}\" nqhost_dirty=\"{}\" top_level_drive_name_hex=\"{}\" tot_sel_for_backup_numfiles=\"{}\" tot_sel_for_backup_numbytes=\"{}\" tot_remaining_files_numfiles=\"{}\" tot_remaining_files_numbytes=\"{}\" latest_file_on_computer_uploaded_gmt=\"{}\" plat=\"{}\" backup_stage=\"{}\" />",
         t.hguid, t.version, t.cluster, xml_attr(&t.ibs_code), livewire::hex_ascii(&t.nqhost), t.nqhost_dirty,
-        livewire::hex_ascii("none"), t.sel_files, t.sel_bytes, t.remaining_files, t.remaining_bytes,
+        livewire::hex_ascii(&t.top_level_drive), t.sel_files, t.sel_bytes, t.remaining_files, t.remaining_bytes,
         t.latest_uploaded_gmt, t.plat, t.backup_stage
     ));
     x.push_str("<zbytes_history></zbytes_history><per_volume_testimony>");
     for v in &t.volumes {
         x.push_str(&format!(
-            "<bzvolume bzVolumeGuid=\"{}\" mountPointNameHex=\"{}\" vol_is_included_in_backup=\"{}\" latest_file_on_this_vol_uploaded_gmt=\"{}\" pervol_sel_for_backup_numfiles=\"{}\" pervol_sel_for_backup_numbytes=\"{}\" pervol_remaining_files_numfiles=\"{}\" pervol_remaining_files_numbytes=\"{}\" typeOfVolumeTwoCharCode=\"gm\" numBytesFreeOnVolume=\"{}\" numBytesUsedOnVolume=\"{}\" numBytesTotalOnVolume=\"{}\" />",
+            "<bzvolume bzVolumeGuid=\"{}\" mountPointNameHex=\"{}\" vol_is_included_in_backup=\"{}\" latest_file_on_this_vol_uploaded_gmt=\"{}\" pervol_sel_for_backup_numfiles=\"{}\" pervol_sel_for_backup_numbytes=\"{}\" pervol_remaining_files_numfiles=\"{}\" pervol_remaining_files_numbytes=\"{}\" typeOfVolumeTwoCharCode=\"{}\" numBytesFreeOnVolume=\"{}\" numBytesUsedOnVolume=\"{}\" numBytesTotalOnVolume=\"{}\" />",
             v.guid, livewire::hex_ascii(&v.mount_point), v.included, v.last_uploaded_gmt, v.sel_files, v.sel_bytes,
-            v.remaining_files, v.remaining_bytes, v.free, v.used, v.total
+            v.remaining_files, v.remaining_bytes, xml_attr(&v.type_code), v.free, v.used, v.total
         ));
     }
     x.push_str("</per_volume_testimony><mountpoints>");
     for v in &t.volumes {
         x.push_str(&format!(
-            "<mountpoint type=\"Fixed\" filepath=\"{}\" filesystem=\"\" user_readable_name=\"{}\" removable=\"false\" readable=\"true\" writable=\"true\" boot_drive=\"{}\" case_sensitive=\"false\" selected_for_backup=\"{}\" total_bytes=\"{}\" free_bytes=\"{}\" bus.protocol=\"\" />",
-            xml_attr(&v.mount_point), xml_attr(&v.mount_point), v.mount_point == "/", v.included, v.total, v.free
+            "<mountpoint type=\"{}\" filepath=\"{}\" filesystem=\"{}\" user_readable_name=\"{}\" removable=\"false\" readable=\"true\" writable=\"true\" boot_drive=\"{}\" case_sensitive=\"false\" selected_for_backup=\"{}\" total_bytes=\"{}\" free_bytes=\"{}\" bus.protocol=\"\" />",
+            xml_attr(&v.kind), xml_attr(&v.mount_point), xml_attr(&v.filesystem), xml_attr(&v.name), v.boot, v.included, v.total, v.free
         ));
     }
     x.push_str("</mountpoints></content_testify>");
@@ -935,9 +948,15 @@ mod tests {
             remaining_files: 0,
             remaining_bytes: 0,
             latest_uploaded_gmt: "20261211080000".into(),
+            top_level_drive: "Macintosh HD".into(),
             volumes: vec![Volume {
                 guid: "v000000000000000000000000001".into(),
                 mount_point: "/".into(),
+                type_code: "gm".into(),
+                name: "Macintosh HD".into(),
+                filesystem: "apfs".into(),
+                kind: "Internal".into(),
+                boot: true,
                 included: true,
                 last_uploaded_gmt: "20261211080000".into(),
                 sel_files: 3,
@@ -956,6 +975,12 @@ mod tests {
             "sel_for_backup_numfiles=\"4\""
         )));
         assert!(b.contains("bzchk=\"0123456789\""));
+        assert!(b.contains("top_level_drive_name_hex=\"4d6163696e746f7368204844\""));
+        assert!(b.contains("mountPointNameHex=\"2f\""));
+        assert!(b.contains(
+            "<mountpoint type=\"Internal\" filepath=\"/\" filesystem=\"apfs\" user_readable_name=\"Macintosh HD\""
+        ));
+        assert!(b.contains("typeOfVolumeTwoCharCode=\"gm\""));
     }
 
     #[test]

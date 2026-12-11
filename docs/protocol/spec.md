@@ -828,7 +828,36 @@ vol_is_included_in_backup latest_file_on_this_vol_uploaded_gmt pervol_sel_for_ba
 numBytesTotalOnVolume/>...</per_volume_testimony><mountpoints><mountpoint .../>...</mountpoints></content_testify>`
 followed by `_zxqj_end_sha1_<SHA-1 of the XML before this marker>_zxqk_end_testify_`
 (verified on all 55). Reply: `<content><response result="true" reason="none" ... bzserver_time="<ms>" .../></content>`.
-Glaze reports one volume, the root (guid and `gm` type code ASSUMED).
+
+**Volumes (R3).** Glaze reports the volumes as the official client's code does (static analysis of
+macOS 10.0.4.1082 and Windows 10.0.4.1081; there is no macOS wire sample, so every value below is
+CONFIRMED *in code* but ASSUMED on the wire unless marked):
+
+| value | what Glaze sends | label |
+|---|---|---|
+| `bzVolumeGuid` | `v` + 3-hex short id + a 24-character id made like an hguid (the id is made once per volume and kept) | format CONFIRMED (Windows sample `v0006207041630016326a4230111`); that the id is not derived from the disk CONFIRMED |
+| short id | the boot volume is `000`; the next volume `001`, then up; `999` is skipped and the counter wraps to `001` above `ff9` | CONFIRMED in code |
+| `mountPointNameHex` | hex of the mount path with a trailing separator: `2f` for `/`, hex of `/Volumes/Photos SSD/` for a drive | CONFIRMED in code. The official client sends hex(`Drive_<n>`) instead when the user has a private encryption key; Glaze does not (UNKNOWN whether the server treats `/` specially) |
+| `typeOfVolumeTwoCharCode` | `gm` for every volume Glaze reports (`em` empty, `tm` Time Machine, `bc` Boot Camp are not sent) | CONFIRMED for `gm`; others not built |
+| `top_level_drive_name_hex` | testimony: hex of the boot volume's name. `sync_host_info`: the same hex, or `none` when the name is empty or `none`. macOS: `Macintosh HD` unless exactly one entry of `/Volumes` holds a `System` folder, which names it. Windows: `none` | CONFIRMED in code; Windows `none` CONFIRMED on the wire. Glaze sent `none` on every platform before |
+| `<mountpoint>` on macOS | `type` `Internal` for the boot volume, `Network` when `statfs` says not local, else `External`; `filesystem` the real name from `statfs` (`apfs`, `exfat`); `user_readable_name` the volume's own name; `boot_drive`; real total and free bytes | shape INFERRED from the writer. Calling every local non-boot volume `External` is ASSUMED (the client asks the OS whether it is internal) |
+| `<mountpoint>` on Windows | `type="Fixed"`, `user_readable_name="C:"`, `filesystem` empty | `Fixed` and `C:` CONFIRMED (capture); the empty filesystem is ASSUMED |
+| unselected volume | listed with `vol_is_included_in_backup="false"`, zero counts and `latest="never"` | CONFIRMED |
+| detached volume | stays listed; its last-seen time and sizes stay as last seen | CONFIRMED client side; the server's effect is UNKNOWN |
+
+Where the ids live: the official client writes `bzdata/bzvolumes.xml`,
+`bzdata/bzvol_system_volume/bzvol_id.xml` (boot) and `<mount>/.bzvol/bzvol_id.xml` on every other
+drive. Glaze **does not write into the user's drives**. It keeps each id in its own state,
+`bzdata/glaze_volumes.json`, keyed by the volume's identity from the OS (UUID where there is one),
+and writes the two official files under `bzdata` from it. The difference: an id is not on the drive,
+so a reformatted drive, or the drive read on another computer, gets a new id. The `bzvolumes.xml`
+that goes into the extras zip is the same file. Which volume a file belongs to is its path: a file
+under a drive's mount point is that drive's, every other file is the boot volume's. The
+official client writes `bz_done` paths for other drives as absolute `/Volumes/<name>/...` paths
+(INFERRED; how the log names the volume is UNKNOWN). Glaze's guids changed on 2026-12-11: before
+that it sent `v` + 27 hex derived from the hguid, which the dashboard listed as `Drive_Unknown`.
+Whether the new values change that label is the production check; the findings rank the
+`<mountpoint>` name and filesystem and `top_level_drive_name_hex` as the likely causes.
 
 ### `sync_host_info`: the progress fields
 

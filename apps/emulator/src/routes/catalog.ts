@@ -17,7 +17,7 @@ import type { NextFunction, Request, Response } from 'express';
 import * as live from '../lib/livestore.ts';
 import {
   attrs, bzsanityOf, checkComb, checkExtras, fieldOrderProblem, multipart, parseFilecheck,
-  sha1hex, testimonyProblem, EXTRAS_ENTRIES,
+  sha1hex, testimonyProblem, volumesProblem, allAttrs, EXTRAS_ENTRIES,
 } from '../lib/catalogwire.ts';
 
 const r: Router = Router();
@@ -33,6 +33,7 @@ interface HostSeen {
   requests: string[];
   testimonies: number;
   lastTestimony: Record<string, string> | null;
+  lastVolumes: Array<Record<string, string>>;
   /** `lastbackup` of the latest sync_host_info that sent one (ms), and the stage it reported. */
   lastBackupMs: number;
   stage: string;
@@ -46,7 +47,7 @@ const seen = new Map<string, HostSeen>();
 function of(hguid: string): HostSeen {
   let s = seen.get(hguid);
   if (!s) {
-    s = { requests: [], testimonies: 0, lastTestimony: null, lastBackupMs: 0, stage: '', extrasAt: null, extrasNames: [], extrasZip: null, extrasCount: 0, filechecks: [] };
+    s = { requests: [], testimonies: 0, lastTestimony: null, lastVolumes: [], lastBackupMs: 0, stage: '', extrasAt: null, extrasNames: [], extrasZip: null, extrasCount: 0, filechecks: [] };
     seen.set(hguid, s);
   }
   return s;
@@ -146,11 +147,14 @@ r.post('/api/host_testimony', (req: Request, res: Response, next: NextFunction) 
   const body = file.data.toString('utf8');
   const why = testimonyProblem(body);
   if (why) return bad(why);
+  const vp = volumesProblem(body);
+  if (vp) return bad(vp);
   const t = attrs(body, 'host_testimony');
   if (t.hguid !== hguid) return bad('the testimony names another host');
   const s = of(hguid);
   s.testimonies++;
   s.lastTestimony = t;
+  s.lastVolumes = allAttrs(body, 'bzvolume').map((v, i) => ({ ...v, ...Object.fromEntries(Object.entries(allAttrs(body, 'mountpoint')[i] ?? {}).map(([k, x]) => [`mp_${k}`, x])) }));
   s.requests.push('host_testimony');
   const a = { result: 'true', reason: 'none', emailaddr: 'none', bzlogin: 'none', bzuserid: 'none', ibs_err: 'none', ibs_hint: 'none', bzlicense: 'none', bzserver_time: String(Date.now()), cluster_num: 'none', bzlicense_status: 'none' };
   response(res, 200, a);
@@ -236,7 +240,7 @@ export function debugView(hguid: string): unknown {
   });
   const zipOk = s.extrasZip !== null;
   return {
-    requests: s.requests, combs, testimonies: s.testimonies, lastTestimony: s.lastTestimony, lastBackupMs: s.lastBackupMs, stage: s.stage,
+    requests: s.requests, combs, testimonies: s.testimonies, lastTestimony: s.lastTestimony, lastVolumes: s.lastVolumes, lastBackupMs: s.lastBackupMs, stage: s.stage,
     extras: { count: s.extrasCount, at: s.extrasAt, names: s.extrasNames, expected: EXTRAS_ENTRIES, opened: zipOk },
     filechecks: s.filechecks,
     // What the real service builds the inherit download from (CONFIRMED structure): the extras
