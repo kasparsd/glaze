@@ -67,6 +67,36 @@ def flows_size(client):
     return int(dx(client, f"stat -c %s {flows_file(client)}", user="root").stdout.strip())
 
 
+def finished(client, name):
+    return os.path.exists(os.path.join(RESULTS, f"{client}-{name}", "run.json"))
+
+
+def preflight(min_free_gb=3.0):
+    """Stop with a clear message when Docker or a machine is not in a measurable state (Docker Desktop
+    died once in the middle of a matrix). Re-run the same command to resume: finished runs are skipped."""
+    problems = []
+    if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+        raise SystemExit("PREFLIGHT: docker is not answering; restart Docker Desktop, bring the machines back "
+                         "(README: Recovering after a Docker restart) and re-run this command to resume")
+    free = shutil.disk_usage(HERE).free / 1e9
+    if free < min_free_gb:
+        problems.append(f"Mac disk has only {free:.1f} GB free")
+    for name, c in CONT.items():
+        st = subprocess.run(["docker", "inspect", c, "--format", "{{.State.Running}}"], capture_output=True, text=True).stdout.strip()
+        if st != "true":
+            problems.append(f"{c} is not running")
+            continue
+        r = dx(name, "pgrep -f '[m]itmdump' >/dev/null && echo mitm; iptables -t nat -S OUTPUT | grep -q 'REDIRECT --to-ports 8080' && echo redirect; "
+                     "pgrep -x wineserver >/dev/null && echo wineserver" + ("; pgrep -f '[b]zserv.exe' >/dev/null && echo bzserv" if name == "official" else ""),
+               user="root", check=False)
+        have = set(r.stdout.split())
+        for need in ["mitm", "redirect", "wineserver"] + (["bzserv"] if name == "official" else []):
+            if need not in have:
+                problems.append(f"{c}: {need} is not running")
+    if problems:
+        raise SystemExit("PREFLIGHT: " + "; ".join(problems))
+
+
 def rotate_flows_if_low(min_free_gb=6.0):
     """Mac disk guard: when free space is low, restart mitmproxy on a new flow file in every container and
     gzip the old one (flows hold the uploaded bytes, so they grow by about the upload size)."""
@@ -225,6 +255,7 @@ def glaze_cmd(args, threads=None):
 
 
 def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=None, extra=None, timeout=4 * 3600):
+    preflight()
     rotate_flows_if_low()
     """One measured pass. Official: run bzfilelist by hand, then wait for `expect_new` new bz_done lines
     matching `pattern` and for its processes to go quiet. Glaze: `backup C:\\bench` to exit."""
@@ -251,10 +282,26 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
         meta["wall_files_s"] = round(r.marks.get("files_done", r.marks["end"]) - t, 1)
     else:
         args = glaze_args or "backup 'C:\\bench'"
-        res = dx(client, glaze_cmd(args, threads), check=False, timeout=timeout)
+        # A pass can stop early (Backblaze refused batches; --max-failures 3). A user's client would try again
+        # on its next pass, so we run passes until nothing is pending or rejected, at most 6, and count
+        # them all in the window. `passes` and `refusals` are in run.json: a run with refusals is flagged.
+        passes, refused_total, outs = 0, 0, []
+        while True:
+            res = dx(client, glaze_cmd(args, threads), check=False, timeout=timeout)
+            passes += 1
+            out = res.stdout
+            m = re.search(r"(\d+) refused", out)
+            refused_total += int(m.group(1)) if m else 0
+            done = bool(re.search(r"\b0 pending, 0 rejected", out) or "nothing to do" in out) and res.returncode == 0
+            outs.append(out[-600:])
+            if done or passes >= 6 or res.returncode != 0 or args.startswith("watch"):
+                break
         r.mark("end")
         meta["exit"] = res.returncode
-        meta["stdout_tail"] = res.stdout[-1500:]
+        meta["passes"] = passes
+        meta["refused_batches"] = refused_total
+        meta["complete"] = done
+        meta["stdout_tail"] = "\n---\n".join(outs)[-2500:]
         meta["stderr_tail"] = res.stderr[-600:]
         meta["wall_files_s"] = round(r.marks["end"] - t, 1)
     meta["wall_total_s"] = round(r.marks["end"] - t, 1)
@@ -262,6 +309,8 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
 
 
 def run_set(client, name, threads=None, tag=""):
+    if finished(client, name + tag):
+        return log(f"skip {client} {name}{tag}: already measured")
     meta = stage(client, name)
     kind = name.split("-r")[0]
     pat = r"\\bench\\" + name + r"\\"
@@ -271,11 +320,15 @@ def run_set(client, name, threads=None, tag=""):
 
 
 def run_rescan(client, tag, threads=None):
+    if finished(client, f"rescan-{tag}"):
+        return log(f"skip {client} rescan-{tag}: already measured")
     log(f"rescan {client} {tag}")
     return measured_pass(client, f"rescan-{tag}", r"\\bench\\NOSUCHPATH", 0, threads=threads, extra={"kind": "rescan"})
 
 
 def run_incr(client, threads=None):
+    if finished(client, "incr"):
+        return log(f"skip {client} incr: already measured")
     meta = stage(client, "incr")
     pat = r"\\bench\\(tiny-r1|docs-r1|large-r1)\\"
     log(f"incr {client}: {meta['files']-1} changed/added files")
@@ -285,6 +338,9 @@ def run_incr(client, threads=None):
 
 def run_idle(client, minutes, interval=5.0):
     c = client
+    if finished(c, f"idle-{minutes}m"):
+        return log(f"skip {c} idle: already measured")
+    preflight()
     r = Run(c, f"idle-{minutes}m", interval)
     r.start()
     if c == "glaze":
