@@ -31,9 +31,12 @@ case "$(cd "$(dirname "$ENV_FILE")" && pwd)" in
     git -C "$ROOT" check-ignore -q "$ENV_FILE" || { echo "$ENV_FILE is inside the repo and not git-ignored" >&2; exit 1; };;
 esac
 
+# GLAZE_DATA / GLAZE_HOST set in the environment win over the env file, so a second test
+# computer can be registered without editing it.
+PRE_DATA=${GLAZE_DATA:-}; PRE_HOST=${GLAZE_HOST:-}
 set -a; . "$ENV_FILE"; set +a
 : "${BZ_EMAIL:?BZ_EMAIL missing in $ENV_FILE}" "${BZ_PASSWORD:?BZ_PASSWORD missing}" "${BZ_TOTP_SECRET:?BZ_TOTP_SECRET missing}"
-DATA=${GLAZE_DATA:-$HOME/glaze-bbtest}; HOST=${GLAZE_HOST:-glaze-test}; SERVER=${GLAZE_SERVER:-production}
+DATA=${PRE_DATA:-${GLAZE_DATA:-$HOME/glaze-bbtest}}; HOST=${PRE_HOST:-${GLAZE_HOST:-glaze-test}}; SERVER=${GLAZE_SERVER:-production}
 
 # RFC 6238: HMAC-SHA1, 30 s steps, 6 digits. Waits for a fresh step when the current one has
 # under 5 s left, so the code doesn't expire in flight.
