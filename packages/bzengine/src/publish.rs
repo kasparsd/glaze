@@ -439,7 +439,10 @@ pub async fn publish_pass(
             catalog::testimony_body(&testimony(&id, &live.version, &totals, steady, &vols));
         if clientversion_due {
             // As the official client, right after the sync. A failed check is not a failed pass.
-            let _ = live.clientversion(&testimony_xml).await;
+            // Never fails a pass, but say so: an update check the server refuses is worth knowing.
+            if let Err(e) = live.clientversion(&testimony_xml).await {
+                eprintln!("warning: update check (clientversion.xml) not accepted: {e}");
+            }
             ix.set_done_meta("clientversion_at", Some(&stamp.to_string()))?;
         }
         let known: Vec<CombInventoryEntry> = if changed.is_empty() {
