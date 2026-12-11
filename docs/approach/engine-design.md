@@ -52,7 +52,7 @@ RSA public key inside each chunk, so the index keeps no key for a version and na
 a random 16-byte tag. Restore unseals the first 256 bytes of each chunk with the private key.
 Versions uploaded before this keep a sealed file key in the index and the old
 `flag + IV + ciphertext` payload. Restore still reads them. Backblaze's native inner
-records, `bz_comb` publication, and restore of a Glaze upload remain unverified. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
+records and restore of a Glaze upload remain unverified; `bz_comb` publication is built and awaits the production check. [Payload specification](../protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
 ## Uploading
 
@@ -140,8 +140,10 @@ are still assumed are in [spec.md §4](../protocol/spec.md#what-glaze-writes-loc
   as, and start with the same bytes as, the last published one. The published length is kept in
   the index and in `bz_published.json` beside the logs, so a restored index doesn't forget it. A
   failure raises the `bzdone` health condition.
-- **Not published yet.** `bz_comb`'s byte layout is unverified, so nothing uploads the log. The
-  capture that unblocks it is in [protocol-parity.md](protocol-parity.md#gap-4-the-bz_done-catalog).
+- **Published after each pass.** `bzengine::publish` sends each changed day as `bz_comb`, then the
+  state extras, testimony and file check, as the official client does
+  ([spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Whether Backblaze now
+  lists the files is the pending production check in [protocol-parity.md](protocol-parity.md#gap-4-the-bz_done-catalog).
 - **Not a replacement for the index.** The index still drives dirty checks, restore and the
   encrypted catalog. The log is what Backblaze's own readers need.
 

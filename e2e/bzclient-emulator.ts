@@ -240,6 +240,64 @@ async function checkNativeUpload(): Promise<void> {
   }
   check(keys.size === 1 && ivs.size === 1 && Buffer.concat(slices).equals(input),
     'Node decrypts the Rust chunk byte-exact');
+  await checkCatalogPublication(hguid, nativeData, source);
+}
+
+interface CatalogView {
+  requests: string[];
+  combs: Array<{ day: string; size: number; sha1: string; valid: boolean; problem: string | null; bzDoneBytes: number | null; bzDone: string | null }>;
+  testimonies: number;
+  lastTestimony: Record<string, string> | null;
+  lastBackupMs: number;
+  stage: string;
+  extras: { count: number; names: string[]; expected: string[]; opened: boolean };
+  filechecks: Array<{ clean: boolean; verifies: number }>;
+  inheritable: boolean;
+}
+const catalogView = async (hguid: string): Promise<CatalogView> =>
+  (await (await fetch(`${URL_}/debug/catalog/${hguid}`)).json()) as CatalogView;
+
+/**
+ * After a Backblaze-mode pass the client publishes what the official one does (docs/protocol/spec.md
+ * section 9): the day's combined log, the state extras, the testimony and the file check, around a
+ * sync that carries the real progress. The emulator checks every request's fields, framing,
+ * SHA-1s and, with the host key, the contents (the index against the bz_done file).
+ */
+async function checkCatalogPublication(hguid: string, nativeData: string, source: string): Promise<void> {
+  const first = await catalogView(hguid);
+  check(first.combs.length === 1 && first.combs[0]!.valid, 'the pass sent one valid bz_comb (container, trailer, dashed chunk, index = bz_done)', JSON.stringify(first.combs.map((c) => c.problem)));
+  check(first.extras.count === 1 && first.extras.opened && first.extras.names.join() === first.extras.expected.join(),
+    'the pass pushed the backup-state extras: ten files in the official order');
+  check(first.testimonies >= 1 && first.lastTestimony?.backup_stage === 'steady_state' && first.lastTestimony?.bzchk === '0123456789',
+    'the pass sent a host testimony with its SHA-1 trailer');
+  check(first.filechecks.length === 1 && first.filechecks[0]!.clean && first.filechecks[0]!.verifies === 1,
+    'the file check named the sent comb and the server found it clean');
+  check(first.lastBackupMs > 0 && first.stage === 'steady_state', 'the sync carries lastbackup and steady_state (the last-backup date)', `${first.lastBackupMs} ${first.stage}`);
+  const order = first.requests;
+  const at = (n: string): number => order.indexOf(n);
+  check(at('host_testimony') > at('sync_host_info') && at('upload_bzcomb') > at('host_testimony') && at('upload_backup_state_extras') > at('upload_bzcomb')
+    && at('filecheck') > at('bz_comb_inventory') && order.lastIndexOf('sync_host_info') > at('filecheck'),
+    'the requests follow the official order (sync, testimony, comb, extras, inventory, filecheck, sync)', order.join(','));
+  const done = Buffer.from(first.combs[0]!.bzDone ?? '', 'base64').toString('utf8');
+  const lines = done.split('\n').filter((l) => l.length > 0 && !l.startsWith('#'));
+  check(lines.length >= 1 && lines.every((l) => l.split('\t').length === 14) && done.includes(source), 'the comb carries the bz_done lines of the upload');
+  check(first.inheritable, 'the server can build the inherit download: extras and a valid comb');
+
+  // A pass with nothing new sends nothing about the log.
+  const again = bz(['push', source], {}, nativeData);
+  const idle = await catalogView(hguid);
+  check(again.ok && idle.combs.length === 1 && idle.combs[0]!.sha1 === first.combs[0]!.sha1 && idle.requests.filter((r) => r === 'upload_bzcomb').length === 1,
+    'an idle pass sends no new comb', again.out);
+
+  // A new file changes the day's log: a new comb, never smaller than the last one.
+  const second = path.join(tmp, 'native-second.bin');
+  fs.writeFileSync(second, crypto.randomBytes(4096));
+  const more = bz(['push', second], {}, nativeData);
+  const after = await catalogView(hguid);
+  check(more.ok && after.combs.length >= 1 && after.combs[0]!.valid && after.combs[0]!.size >= first.combs[0]!.size && after.combs[0]!.sha1 !== first.combs[0]!.sha1,
+    'a new file sends a new comb for the day, no smaller than the last', more.out);
+  check(after.extras.count === 1, 'the extras are not pushed again within 24 hours');
+  check(after.filechecks.at(-1)?.clean === true && after.filechecks.at(-1)!.verifies === after.combs.length, 'the next file check names every comb');
 }
 
 /**

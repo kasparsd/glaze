@@ -10,11 +10,14 @@
 //! * [`live_client`] — the async production flow (auth → register → session → upload),
 //!   over `reqwest`. Behind the `net` feature (on by default).
 //! * [`bzdone`] — the `bz_done` v5 backup-log line codec (conformance-checked).
+//! * [`catalog`] — what a pass publishes besides the data: `bz_comb`, the state extras, the host
+//!   testimony and the `filecheck` request (docs/protocol/spec.md section 9).
 //! * [`bzftp`] — the restore (download) side: `bzftp` framing decoder and the Zip-restore
 //!   URL parser (ported from `packages/protocol-ts/src/bzftp.ts`).
 
 pub mod bzdone;
 pub mod bzftp;
+pub mod catalog;
 pub mod crypto;
 pub mod error;
 pub mod livewire;

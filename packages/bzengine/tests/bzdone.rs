@@ -455,7 +455,7 @@ fn a_shorter_log_is_refused_even_after_the_index_is_restored() {
         upload(&e, &[&p], WHEN + i as i64, |_| false);
     }
     sync_files(&e.ix, &e.log, true).unwrap();
-    // Nothing published yet: nothing to protect, and the upload is gated.
+    // Nothing published yet: nothing to protect.
     check_not_shrunk(&e.ix, &e.log).unwrap();
     let published = bzdone::read_day(&e.log, DAY).unwrap();
     record_published(&e.ix, &e.log, DAY, &published).unwrap();
@@ -468,10 +468,6 @@ fn a_shorter_log_is_refused_even_after_the_index_is_restored() {
     upload(&e, &[&d], WHEN + 10, |_| false);
     sync_files(&e.ix, &e.log, true).unwrap();
     check_not_shrunk(&e.ix, &e.log).unwrap();
-    assert!(matches!(
-        bzdone::upload_bz_comb(&e.ix, &e.log, DAY).unwrap_err(),
-        Error::BzCombUnverified
-    ));
 
     // The file loses its last line: refused, and flagged as a health condition.
     let path = e.log.join(format!("bz_done_{DAY}_0.dat"));
@@ -482,11 +478,9 @@ fn a_shorter_log_is_refused_even_after_the_index_is_restored() {
     assert!(err.to_string().contains("shorter log"), "{err}");
     assert!(e.ix.done_alert().unwrap().unwrap().contains("shorter log"));
     // The index still has the line, so a sync repairs the file (appending, never rewriting what
-    // is there) and the upload then stops at the gate.
-    assert!(matches!(
-        bzdone::upload_bz_comb(&e.ix, &e.log, DAY).unwrap_err(),
-        Error::BzCombUnverified
-    ));
+    // is there) and the check then passes.
+    sync_files(&e.ix, &e.log, true).unwrap();
+    check_not_shrunk(&e.ix, &e.log).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert!(e.ix.done_alert().unwrap().is_none());
     std::fs::write(&path, cut.join("\n") + "\n").unwrap();

@@ -13,6 +13,7 @@ import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
 import live, { setRefuseVault } from './routes/live.ts';
 import glaze from './routes/glaze.ts';
+import catalog, { debugView as debugCatalog } from './routes/catalog.ts';
 import * as authStore from './auth/store.ts';
 import { config as authConfig } from './auth/router.ts';
 import * as owner from './auth/owner.ts';
@@ -42,6 +43,8 @@ const RAW_PATHS = [
 app.use(RAW_PATHS, express.raw({ type: '*/*', limit: '1gb' }));
 // Glaze extension blobs: raw bytes of any content-type, PUT only (before the JSON parsers).
 app.put('/glaze/v1/blobs/*', express.raw({ type: () => true, limit: '512mb' }));
+// bz_comb_inventory sends JSON labelled x-www-form-urlencoded (sic, CONFIRMED, official client).
+app.use('/api/bz_comb_inventory', express.text({ type: 'application/x-www-form-urlencoded', limit: '1mb' }));
 // Registration sends a JSON body labelled x-www-form-urlencoded (sic); read it as text.
 app.use('/api2/at_install_time_add_host', express.text({ type: '*/*', limit: '1mb' }));
 // get_b1_upload_urls does the same: JSON labelled x-www-form-urlencoded (CONFIRMED, official client).
@@ -60,12 +63,13 @@ app.get('/', (_req: Request, res: Response) => res.json({
 // default, since a self-hosted server may face the internet. BZ_DEBUG=1 for tests and dev.
 if (process.env.BZ_DEBUG === '1') {
   app.post('/debug/refuse-vault/:on', (req: Request, res: Response) => { setRefuseVault(req.params.on === '1'); res.json({ refusing: req.params.on === '1' }); });
+  app.get('/debug/catalog/:hguid', (req: Request, res: Response) => res.json(debugCatalog(String(req.params.hguid))));
   app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot(), auth: authStore.snapshot() }));
 }
 
 // The live flow mints write tokens on the control plane and checks them at the pod, so it needs
 // both planes' state: it runs in the all-in-one tier (the split tiers serve the legacy surface).
-if (TIER === 'all') { app.use(live); app.use(glaze); }
+if (TIER === 'all') { app.use(catalog); app.use(live); app.use(glaze); }
 if (TIER === 'ca' || TIER === 'all') app.use(control);
 if (TIER === 'b2' || TIER === 'all') { app.use(storage); app.use(restore); }
 

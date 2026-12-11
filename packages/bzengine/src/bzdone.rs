@@ -17,9 +17,8 @@
 //! in a sidecar file next to the log, so a client restored from an older index snapshot still
 //! knows it.
 //!
-//! **Upload is gated.** [`upload_bz_comb`] returns [`Error::BzCombUnverified`]: the byte layout
-//! of `bz_comb` is not documented well enough to produce it (docs/approach/protocol-parity.md,
-//! "Capture still needed").
+//! **Upload.** [`crate::publish`] sends each changed day as a `bz_comb` after the refusal check
+//! above passes (docs/protocol/spec.md section 9).
 
 use crate::error::{Error, Result};
 use crate::index::Index;
@@ -572,7 +571,7 @@ pub fn check_not_shrunk(ix: &Index, dir: &Path) -> Result<()> {
 }
 
 /// Remember that `bytes` of `day`'s log were published, in the index and in the sidecar. Called
-/// after a verified upload; nothing calls it yet because the upload is gated.
+/// after a verified upload ([`crate::publish`]).
 ///
 /// # Errors
 /// On an I/O or index error.
@@ -597,34 +596,14 @@ pub fn days(ix: &Index) -> Result<Vec<String>> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The gated upload
+// The comb's name
 // ---------------------------------------------------------------------------------------------
 
 /// The name the official client gives the uploaded combined file: `bz_comb_YYYYMMDD_1.bzcf`
-/// (capture-log §6, `dstfilename` of `upload_bzcomb`).
+/// (CONFIRMED, `dstfilename` of `upload_bzcomb`). [`crate::publish`] builds and sends it.
 #[must_use]
 pub fn bz_comb_file_name(day: &str) -> String {
     format!("bz_comb_{day}_1.bzcf")
-}
-
-/// Upload `day`'s log the way the official client does (`upload_bzcomb`).
-///
-/// **Not implemented: the format is unverified.** What a capture shows is the container's
-/// start (`bzcf_vr1`, the 24-hex hguid, the date, `bzx<7 digits>`, `bzy<7 digits>`, `sbsbsbsb`,
-/// then a `bzff32` chunk) and the multipart fields (`bzdata`, `dstfilename`). What no source
-/// gives is what `bzx` and `bzy` count, what the stripped metadata section holds, or its
-/// encoding. Guessing would write something Backblaze's readers might misparse or reject for
-/// the whole backup, so this checks the never-shrink rule and stops.
-///
-/// The capture needed is in docs/approach/protocol-parity.md.
-///
-/// # Errors
-/// [`Error::BzDone`] when the never-shrink rule fails, otherwise always
-/// [`Error::BzCombUnverified`].
-pub fn upload_bz_comb(ix: &Index, dir: &Path, _day: &str) -> Result<()> {
-    sync_files(ix, dir, true)?;
-    check_not_shrunk(ix, dir)?;
-    Err(Error::BzCombUnverified)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1072,14 +1051,14 @@ impl Index {
         self.set_done_synced_seq(self.done_max_seq()?)
     }
 
-    fn done_meta(&self, key: &str) -> Result<Option<String>> {
+    pub(crate) fn done_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
             .query_row("SELECT v FROM done_meta WHERE k = ?1", [key], |r| r.get(0))
             .optional()?)
     }
 
-    fn set_done_meta(&self, key: &str, value: Option<&str>) -> Result<()> {
+    pub(crate) fn set_done_meta(&self, key: &str, value: Option<&str>) -> Result<()> {
         match value {
             Some(v) => self.conn.execute(
                 "INSERT INTO done_meta(k, v) VALUES (?1, ?2)

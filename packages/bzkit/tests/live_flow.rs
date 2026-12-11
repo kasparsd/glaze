@@ -299,6 +299,7 @@ async fn upload_reports_every_target_failure() {
         bz_cvt: CVT.into(),
         license_status: String::new(),
         attributes: Default::default(),
+        raw: String::new(),
     };
     let targets = vec![
         bzkit::live_client::UploadTarget {

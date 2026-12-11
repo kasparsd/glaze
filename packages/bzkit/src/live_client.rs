@@ -34,6 +34,12 @@ pub struct LiveEndpoints {
     pub cluster_hosts: bool,
 }
 
+/// Whether `e` is the server asking the client to slow down (HTTP 429).
+#[must_use]
+pub fn is_rate_limited(e: &BzError) -> bool {
+    matches!(e, BzError::Api(m) if m.ends_with("HTTP 429"))
+}
+
 /// Whether `e` is the server rejecting a submitted credential (wrong password or code).
 #[must_use]
 pub fn is_credential_problem(e: &BzError) -> bool {
@@ -151,6 +157,9 @@ pub struct HostSession {
     pub bz_cvt: String,
     pub license_status: String,
     pub attributes: HashMap<String, String>,
+    /// The reply as received. The official client saves it as `bzdc_synchostinfo.xml`, and the
+    /// backup-state extras carry that file.
+    pub raw: String,
 }
 
 impl std::fmt::Debug for HostSession {
@@ -212,6 +221,51 @@ pub struct LiveClient {
     pub identity: Option<LiveIdentity>,
     pub version: String,
     http: reqwest::Client,
+    progress: std::sync::Mutex<SyncProgress>,
+}
+
+/// The progress fields of `sync_host_info`. The official client reports real values (CONFIRMED,
+/// captures of two machines): after the first backup `backup_stage` is `steady_state` and
+/// `lastbackup` is the end of the last completed backup in epoch milliseconds, which is the
+/// date Backblaze shows for the computer (INFERRED from two machines: the server's
+/// `last_backup_date_gmt` equalled that value). A fresh install sends the defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncProgress {
+    pub totfiles: u64,
+    pub curbytes: u64,
+    pub totbytes: u64,
+    pub lastbackup_ms: u64,
+    /// `YYYYMMDDHHMMSS` or `never`.
+    pub last_file_uploaded_gmt: String,
+    pub backup_stage: String,
+}
+
+impl Default for SyncProgress {
+    fn default() -> Self {
+        SyncProgress {
+            totfiles: 1,
+            curbytes: 0,
+            totbytes: 1,
+            lastbackup_ms: 0,
+            last_file_uploaded_gmt: "never".into(),
+            backup_stage: "initial_backup".into(),
+        }
+    }
+}
+
+/// One file of `bz_comb_inventory`'s reply: what the server holds of a day's comb.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombInventoryEntry {
+    pub filename: String,
+    pub sha1: String,
+    pub size_in_bytes: u64,
+}
+
+/// `bzsanity` of the catalog uploads: characters 1, 3, 5, 7 of the SHA-1 (hex) of the hguid
+/// (CONFIRMED on two hosts).
+fn hguid_sanity(hguid: &str) -> String {
+    let h: Vec<char> = livewire::sha1_hex(hguid.as_bytes()).chars().collect();
+    [h[1], h[3], h[5], h[7]].iter().collect()
 }
 
 /// Base allowance per request: connection setup, server processing and a small body.
@@ -274,7 +328,15 @@ impl LiveClient {
             identity,
             version: livewire::CLIENT_VERSION.to_string(),
             http,
+            progress: std::sync::Mutex::new(SyncProgress::default()),
         })
+    }
+
+    /// What every later `sync_host_info` of this client reports as progress.
+    pub fn set_progress(&self, progress: SyncProgress) {
+        if let Ok(mut p) = self.progress.lock() {
+            *p = progress;
+        }
     }
 
     // ---- transport ----
@@ -633,7 +695,14 @@ impl LiveClient {
         };
         // Field order and values as the official 10.0.4.1081 client sends them on a first
         // backup (CONFIRMED, capture 2026-12-10). The progress fields (totfiles … backup_stage)
-        // are reported, not acted on, as far as we know; Glaze sends the fresh-install values.
+        // are the client's real progress (`set_progress`); a fresh client sends the install values.
+        let pr = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
+        let (totfiles, curbytes, totbytes, lastbackup) = (
+            pr.totfiles.to_string(),
+            pr.curbytes.to_string(),
+            pr.totbytes.to_string(),
+            pr.lastbackup_ms.to_string(),
+        );
         let fields: Vec<(&str, &str)> = vec![
             ("hguid", &id.hguid),
             ("version", &self.version),
@@ -648,15 +717,15 @@ impl LiveClient {
             ("try_to_use_prepaid_code", "none"),
             ("top_level_drive_name_hex", "none"),
             ("num_bzcvt_requested", "4"),
-            ("totfiles", "1"),
-            ("curbytes", "0"),
-            ("totbytes", "1"),
-            ("lastbackup", "0"),
-            ("last_file_uploaded_gmt", "never"),
+            ("totfiles", &totfiles),
+            ("curbytes", &curbytes),
+            ("totbytes", &totbytes),
+            ("lastbackup", &lastbackup),
+            ("last_file_uploaded_gmt", &pr.last_file_uploaded_gmt),
             ("plat", livewire::PLATFORM),
             ("speedthrottle", "50"),
             ("kbitspersec", "201"),
-            ("backup_stage", "initial_backup"),
+            ("backup_stage", &pr.backup_stage),
             ("previous_bzstorageid", "none"),
             ("bzauthenticatemethod", "actualkey"),
         ];
@@ -691,6 +760,7 @@ impl LiveClient {
                 bz_cvt: a.get("bz_cvt").cloned().unwrap_or_default(),
                 license_status: a.get("bzlicense_status").cloned().unwrap_or_default(),
                 attributes: a,
+                raw: text.clone(),
             }),
             _ => Err(BzError::Api(format!(
                 "sync_host_info failed ({status}): {}",
@@ -699,6 +769,201 @@ impl LiveClient {
                     .unwrap_or_else(|| text.chars().take(200).collect())
             ))),
         }
+    }
+
+    // ---- what the official client publishes after a pass (docs/protocol/spec.md section 9) ----
+
+    /// A multipart POST to the control host with no `Authorization` header: the token travels in
+    /// the form, as the official client sends the catalog requests (CONFIRMED).
+    async fn ca_form(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        file: livewire::MultipartFile,
+    ) -> Result<(u16, HashMap<String, String>, String)> {
+        let id = self.require_identity()?;
+        let mp = livewire::multipart(fields, &[file]);
+        let url = join(&id.endpoints.ca_base_url, path);
+        let (status, data) = self
+            .send(
+                &url,
+                mp.body,
+                &[
+                    ("User-Agent", livewire::user_agent_agent()),
+                    ("Content-Type", mp.content_type),
+                ],
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&data).into_owned();
+        Ok((status, livewire::response_attributes(&text), text))
+    }
+
+    fn ibs(&self) -> Result<String> {
+        Ok(self
+            .require_identity()?
+            .ibs_code
+            .clone()
+            .unwrap_or_else(|| "none".into()))
+    }
+
+    fn accepted(what: &str, status: u16, a: &HashMap<String, String>, text: &str) -> Result<()> {
+        if status == 200 && a.get("result").map(String::as_str) == Some("true") {
+            Ok(())
+        } else {
+            Err(BzError::Api(format!(
+                "{what} failed ({status}): {}",
+                a.get("reason")
+                    .cloned()
+                    .unwrap_or_else(|| text.chars().take(200).collect())
+            )))
+        }
+    }
+
+    /// `bz_comb_inventory`: which combs the server holds for this host, with their SHA-1 and
+    /// size. Sent to the storage host (`api<cluster>`) with the session token in
+    /// `Authorization` and a JSON body labelled form-encoded (CONFIRMED, user agent
+    /// `BzCombInventory/<version>`).
+    pub async fn bz_comb_inventory(&self, hs: &HostSession) -> Result<Vec<CombInventoryEntry>> {
+        let id = self.require_identity()?;
+        let body = serde_json::json!({"accountId": id.account_id, "hguid": id.hguid}).to_string();
+        let url = join(&id.endpoints.b2_api_url, "api/bz_comb_inventory");
+        let (status, data) = self
+            .send(
+                &url,
+                body.into_bytes(),
+                &[
+                    ("User-Agent", format!("BzCombInventory/{}", self.version)),
+                    ("Content-Type", "application/x-www-form-urlencoded".into()),
+                    ("Authorization", hs.bz_auth_token.clone()),
+                ],
+            )
+            .await?;
+        let j: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        let files = j["bzcombFiles"]
+            .as_array()
+            .filter(|_| status == 200)
+            .ok_or_else(|| {
+                BzError::Api(format!(
+                    "bz_comb_inventory HTTP {status}: {}",
+                    String::from_utf8_lossy(&data)
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                ))
+            })?;
+        Ok(files
+            .iter()
+            .filter_map(|f| {
+                Some(CombInventoryEntry {
+                    filename: f["filename"].as_str()?.to_string(),
+                    sha1: f["sha1"].as_str()?.to_string(),
+                    size_in_bytes: f["sizeInBytes"].as_u64()?,
+                })
+            })
+            .collect())
+    }
+
+    /// `upload_bzcomb`: one day's comb as `bz_comb_<day>_1.bzcf` (CONFIRMED field order).
+    pub async fn upload_bzcomb(
+        &self,
+        hs: &HostSession,
+        dstfilename: &str,
+        comb: Vec<u8>,
+    ) -> Result<()> {
+        let id = self.require_identity()?;
+        let (sanity, ibs) = (hguid_sanity(&id.hguid), self.ibs()?);
+        let fields = [
+            ("dstfilename", dstfilename),
+            ("hguid", id.hguid.as_str()),
+            ("version", self.version.as_str()),
+            ("cluster_num", id.cluster_num.as_str()),
+            ("bzsanity", sanity.as_str()),
+            ("bz_auth_token", hs.bz_auth_token.as_str()),
+            ("ibs_code", ibs.as_str()),
+        ];
+        let file = livewire::MultipartFile {
+            name: "bzdata".into(),
+            filename: "bzdataz.zip".into(),
+            data: comb,
+        };
+        let (status, a, text) = self.ca_form("api/upload_bzcomb", &fields, file).await?;
+        Self::accepted("upload_bzcomb", status, &a, &text)
+    }
+
+    /// `upload_backup_state_extras` (CONFIRMED field order; `bzchk` is the constant `123456789`).
+    pub async fn upload_backup_state_extras(
+        &self,
+        hs: &HostSession,
+        bzdata: Vec<u8>,
+    ) -> Result<()> {
+        let id = self.require_identity()?;
+        let fields = [
+            ("cluster_num", id.cluster_num.as_str()),
+            ("hguid", id.hguid.as_str()),
+            ("version", self.version.as_str()),
+            ("bzchk", "123456789"),
+            ("bz_auth_token", hs.bz_auth_token.as_str()),
+        ];
+        let file = livewire::MultipartFile {
+            name: "bzdata".into(),
+            filename: "bzdataz.zip".into(),
+            data: bzdata,
+        };
+        let (status, a, text) = self
+            .ca_form("api/upload_backup_state_extras", &fields, file)
+            .await?;
+        Self::accepted("upload_backup_state_extras", status, &a, &text)
+    }
+
+    /// `host_testimony` (CONFIRMED field order). `body` is [`crate::catalog::testimony_body`].
+    pub async fn host_testimony(&self, hs: &HostSession, body: &str) -> Result<()> {
+        let id = self.require_identity()?;
+        let (n, ibs) = (body.len().to_string(), self.ibs()?);
+        let fields = [
+            ("hguid", id.hguid.as_str()),
+            ("version", self.version.as_str()),
+            ("cluster_num", id.cluster_num.as_str()),
+            ("bzchk", crate::catalog::TESTIMONY_BZCHK),
+            ("bz_auth_token", hs.bz_auth_token.as_str()),
+            ("ibs_code", ibs.as_str()),
+            ("bzpost_data_numbytes", n.as_str()),
+        ];
+        let file = livewire::MultipartFile {
+            name: "bzpostinfo".into(),
+            filename: "bzdatat.zip".into(),
+            data: body.as_bytes().to_vec(),
+        };
+        let (status, a, text) = self.ca_form("api/host_testimony", &fields, file).await?;
+        Self::accepted("host_testimony", status, &a, &text)
+    }
+
+    /// `filecheck` (CONFIRMED field order; `bzchk` is `1234`; the XML travels as `bzdataz.zip`
+    /// uncompressed). Production answered HTTP 429 to bursts: that comes back as an error whose
+    /// text ends in `HTTP 429`, for the caller to wait and retry (see [`is_rate_limited`]).
+    pub async fn filecheck(
+        &self,
+        hs: &HostSession,
+        xml: &str,
+    ) -> Result<crate::catalog::FilecheckReply> {
+        let id = self.require_identity()?;
+        let ibs = self.ibs()?;
+        let fields = [
+            ("version", self.version.as_str()),
+            ("bzchk", "1234"),
+            ("hguid", id.hguid.as_str()),
+            ("bz_auth_token", hs.bz_auth_token.as_str()),
+            ("ibs_code", ibs.as_str()),
+        ];
+        let file = livewire::MultipartFile {
+            name: "bzdata".into(),
+            filename: "bzdataz.zip".into(),
+            data: xml.as_bytes().to_vec(),
+        };
+        let (status, _, text) = self.ca_form("api/filecheck", &fields, file).await?;
+        if status != 200 {
+            return Err(BzError::Api(format!("filecheck failed: HTTP {status}")));
+        }
+        Ok(crate::catalog::parse_filecheck_reply(&text))
     }
 
     /// get_b1_upload_urls {hguid, numberOfUrlsNeeded, authToken} → rotating pod targets.

@@ -15,12 +15,6 @@ pub enum Error {
     /// The `bz_done` log is wrong or must not be published as it is (see `bzdone`).
     #[error("bz_done: {0}")]
     BzDone(String),
-    /// `bz_comb` can't be uploaded: its byte layout is not documented well enough to produce.
-    #[error(
-        "bz_comb upload is gated: its byte layout is unverified. Capture the official client's \
-         upload_bzcomb first (docs/approach/protocol-parity.md, \"Capture still needed\")"
-    )]
-    BzCombUnverified,
     #[error("{0}")]
     Other(String),
 }

@@ -6,9 +6,9 @@
 //! each to its backup and drive, so a segment can't be replayed under another name.
 //!
 //! **Transitional.** The official catalog is the `bz_done` log, uploaded inside `bz_comb` and read
-//! back by "inherit backup state". Recovery can't move onto it yet: `bzdone::upload_bz_comb` is
-//! gated (the `bz_comb` layout is not captured) and no `inherit_backup_state_*` request or
-//! response is documented. This catalog stays, and covers data the official log can't (versions
+//! back by "inherit backup state". Recovery can't move onto it yet: `publish` now sends the
+//! `bz_comb`, but the official restore of a Glaze-written backup is not yet checked on
+//! production and the `inherit_backup_state_*` requests are not yet implemented by Glaze. This catalog stays, and covers data the official log can't (versions
 //! written with the older Glaze payload), until both captures land. See
 //! docs/approach/protocol-parity.md, "Glaze-only endpoints".
 

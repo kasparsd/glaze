@@ -1810,6 +1810,15 @@ fn pass(
             "  warning: the bz_done log files are behind the index ({e}); the next pass writes them"
         );
     }
+    if r.combs_published > 0 {
+        say!(ctx, "  log: {} bz_comb file(s) sent", r.combs_published);
+    }
+    if let Some(e) = &r.publish_error {
+        say!(
+            ctx,
+            "  warning: the log, state and check could not be sent ({e}); the next pass retries"
+        );
+    }
     if let Some(e) = &r.catalog_error {
         say!(
             ctx,

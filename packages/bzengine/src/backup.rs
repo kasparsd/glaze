@@ -65,6 +65,10 @@ pub struct PassReport {
     /// The `bz_done` files could not be brought up to date. The index holds every line, so the
     /// next pass writes them.
     pub done_log_error: Option<String>,
+    /// Combs sent to a Backblaze destination after the pass ([`crate::publish`]).
+    pub combs_published: usize,
+    /// The first thing the publication after the pass could not do. The next pass retries.
+    pub publish_error: Option<String>,
 }
 
 /// Where catalog blobs go. The live server in production, a fake in tests.
@@ -197,7 +201,34 @@ pub async fn flush_catalog(
 
 /// Upload pending files and publish any outstanding catalog changes.
 /// Callers serialize upload and catalog publication for the same backup.
+///
+/// On a Backblaze destination the pass ends by publishing what the official client publishes
+/// after one: the changed `bz_done` days as combs, the backup-state extras, the host testimony
+/// and the file check ([`crate::publish`]).
 pub async fn upload_pass(
+    ix: &Index,
+    id: LiveIdentity,
+    options: BackupOptions<'_>,
+    event: impl FnMut(BackupEvent),
+) -> Result<PassReport> {
+    let publish = options
+        .done_log
+        .filter(|_| id.endpoints.cluster_hosts)
+        .map(|dir| (id.clone(), options.public_key, dir));
+    let mut report = upload_pass_inner(ix, id, options, event).await?;
+    if let Some((id, key, dir)) = publish.filter(|_| !report.interrupted) {
+        match crate::publish::publish_pass(ix, id, key, dir, chrono::Utc::now()).await {
+            Ok(p) => {
+                report.combs_published = p.combs;
+                report.publish_error = p.error;
+            }
+            Err(e) => report.publish_error = Some(e.to_string()),
+        }
+    }
+    Ok(report)
+}
+
+async fn upload_pass_inner(
     ix: &Index,
     id: LiveIdentity,
     options: BackupOptions<'_>,

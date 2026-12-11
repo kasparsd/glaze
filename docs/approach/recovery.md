@@ -221,10 +221,10 @@ the token's host; a token never reaches another host's blobs.
 - Reading the highest fileId from the server: the server has `max-file-id` (§3), but no client
   calls it, so `recover` and `takeover` use the catalog maximum plus a safety gap. Using it would
   rely on another Glaze-only call; the official route is the state "inherit backup state" hands over.
-- Recovery from the official catalog. Blocked, confirmed: `upload_bz_comb` is gated
-  (`Error::BzCombUnverified`), so the `bz_done` never reaches the server, and no
-  `inherit_backup_state_*` request or response is captured to read it back. The encrypted catalog
-  stays until captures E1 and E5 land (protocol-parity.md, step 4).
+- Recovery from the official catalog. The `bz_done` now reaches the server as `bz_comb`
+  (`bzengine::publish`, spec section 9), but Glaze does not yet read it back: no
+  `inherit_backup_state_*` download is implemented, and the production check is pending. The
+  encrypted catalog stays until E5 lands and the check passes (protocol-parity.md, step 4).
 - Recording the backup's source paths for the recovered machine: after `recover`, run
   `backup <paths>` once.
 

@@ -279,10 +279,10 @@ record layout:
   reassembled byte size.
 - **`bz_comb` (`.bzcf`) catalog:** the web `View/Restore` tree is built by
   reading the uploaded `bz_done` logs. A `bz_comb` upload (`upload_bzcomb`,
-  `bzcf_vr1`) combines two representations: a stripped metadata derivative without filenames for
-  datacenter cleanup/GC, and the compressed + `bzff`-encrypted `bz_done` log
-  carrying the private file paths. Exact `bzx` and `bzy` boundaries and inner
-  record semantics remain unverified.
+  `bzcf_vr1`) holds the `bzff`-encrypted `bz_done` file (with the file paths) and a zip of an
+  index of it without the paths. Byte layout, index rule and sequence: [section 9](#9-what-the-client-publishes-after-a-pass)
+  (CONFIRMED; an earlier version of this paragraph called the layout unverified, and wrote
+  `bzx<7 digits>`: the fields are 9 hex digits).
 
 #### What Glaze writes locally (step 3)
 
@@ -426,10 +426,10 @@ the same bytes (SHA-1 compared). What was published is kept in the index and in
 `bz_published.json` next to the logs, so a client whose index was restored from an older snapshot
 still refuses. A failure is the `bzdone` health condition.
 
-**Upload.** Not done: see [protocol-parity.md](../approach/protocol-parity.md#gap-4-the-bz_done-catalog).
-`bzengine::bzdone::upload_bz_comb` checks the never-shrink rule and returns an "unverified
-format" error. The self-hosted server accepts `upload_bzcomb` and stores the bytes (a modelled
-route, not verified).
+**Upload.** After each pass `bzengine::publish` sends the changed days as `bz_comb` files, the
+state extras, the testimony and the file check, in the official order (section 9), on a Backblaze
+destination and on a self-hosted one run in `backblaze` mode. The never-shrink check above runs
+first and stops the publication when it fails. The emulator validates every one of these requests.
 
 ### Server-side consumers of the catalog (REPORTED)
 
@@ -546,11 +546,14 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
   has already sent. Dedup covers all drives of one backup, but never other backups
   or accounts (REPORTED,
   [source](https://www.reddit.com/r/backblaze/comments/tgmy51/_/i13f41t/)).
+- **The request is now known** (CONFIRMED, 24 captured): see [section 9](#9-what-the-client-publishes-after-a-pass).
+  It names every comb the client sent. A non-clean reply (`bzcomb_shrunk`,
+  `remove_from_all_bzdone`) was never seen: UNKNOWN beyond the paragraph above.
 - **What this means for Glaze.** A client must not skip uploads because `filecheck`
   said "clean", and must not apply `remove_from_all_bzdone` to state it doesn't
-  keep as `bz_done`. The emulator's `/api/filecheck` and the TypeScript reference
-  engine (`packages/protocol-ts/src/engine.ts`) still model it as content dedup.
-  The Rust engine doesn't call it.
+  keep as `bz_done`. The Rust engine sends the check after a comb and only reads the
+  reply (clean, or a safety freeze, which it reports). The TypeScript reference
+  engine (`packages/protocol-ts/src/engine.ts`) still models it as content dedup.
 
 **The API families are close relatives.** The client's author says the B2 API is
 the Personal Backup ("B1") API cleaned up, with JSON where B1 uses XML. He expected
@@ -675,6 +678,179 @@ re-uploaded the backup under new fileIds (found 2026-12-11).
 **What `inherit` does with it** is in
 [protocol-parity.md](../approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).
 macOS locations (`/Library/Backblaze.bzpkg`) of `userPub.pem` and `bzinstall.xml` are ASSUMED.
+
+## 9. What the client publishes after a pass
+
+Everything here is **CONFIRMED** unless marked otherwise: it was read from the official 10.0.4.1081
+Windows client's traffic (two machines, 2026-12-10/11: 12 `bz_comb` uploads, 3 extras pushes,
+55 testimonies, 24 file checks, 59 inventories) and its `bztransmit`/`bzserv` logs, and each
+`bz_comb` was decrypted and re-derived (the index, both SHA-1s, the trailer, the record) by
+Glaze's own code (`bzkit::catalog`). **ASSUMED** marks what only a Windows client showed and Glaze
+fills in. **UNKNOWN** marks what no capture shows. Hosts and paths: the control host
+(`ca<cluster>.backblaze.com`, user agent `backblaze_agent/10.0.4.1081`) for everything except
+the inventory, which goes to the storage host (`api<cluster>.backblazeb2.com`) with the user
+agent `BzCombInventory/10.0.4.1081`. All paths are `/api/<name>`.
+
+### When
+
+Per pass, `bzserv` runs three steps about 10 seconds apart:
+
+1. **prepare:** `bz_comb_inventory`, `sync_host_info`, `get_b1_upload_urls`, `host_testimony`,
+   the uploads, `host_testimony` again (with the new `latest_file_on_computer_uploaded_gmt`),
+   then a comb is built locally for each `bz_done` file that changed since its last comb.
+   Nothing is built when nothing changed.
+2. **transmit:** `upload_bzcomb` per changed comb, then the extras if the last push was 24 hours
+   ago or more (`bzstat_lastpush_bz_extras.dat`, ms epoch; set only by this step).
+3. **verify:** `bz_comb_inventory` (twice, about 1 s apart), `filecheck`, `sync_host_info`.
+
+Hourly, apart from passes: `host_testimony` with no upload, then `clientversion.xml` (an update
+check, **UNKNOWN encoding**; Glaze does not send it). At install: `sync_host_info`, the first
+extras push, `clientversion.xml`, all before the first backup. `filecheck` answered HTTP 429 to
+bursts, so a client retries it slowly. A pass with nothing to send was never seen.
+
+Glaze (`bzengine::publish`) follows this with one deliberate difference: its pass runs
+`sync_host_info`, `bz_comb_inventory`, one `host_testimony`, the combs, the extras when due, then
+the inventory, the check and a last sync, after its own uploads (which happen in the engine's
+own sequence). It sends nothing when no day changed and neither the extras (24 h) nor the
+testimony (1 h) is due.
+
+### `upload_bzcomb`
+
+Multipart, no `Authorization`. Fields in order: `dstfilename` (`bz_comb_YYYYMMDD_1.bzcf`; the
+date is the one of the `bz_done_YYYYMMDD_0.dat` file), `hguid`, `version`, `cluster_num`,
+`bzsanity` (characters 1, 3, 5, 7 of the SHA-1 hex of the hguid), `bz_auth_token` (the token from
+the pass's `sync_host_info`), `ibs_code` (`none`), then the file part `bzdata`
+(filename `bzdataz.zip`, `Content-Type: binary`). Reply: `<content><response result="true" reason=""/></content>`.
+
+The file (`bzcf_vr1` container):
+
+| Bytes | Content |
+|---|---|
+| 8 | `bzcf_vr1` |
+| 24 | hguid |
+| 8 | date `YYYYMMDD` |
+| 12 | `bzx` + 9 hex digits: length of the chunk |
+| 12 | `bzy` + 9 hex digits: length of the zip |
+| 8 | `bsbsbsbs` |
+| bzx | the chunk |
+| bzy | the zip |
+| 48 | `bzcf_end` + 40 hex: SHA-1 of every byte before those 40 characters (`bzcf_end` included) |
+
+The **chunk** is a `bzff32` chunk (section 3) of type digit `1` (zlib level 6) with a dashed
+header, `bzff321_<hguid>` + 43 dashes + `_n___`: no fileId, no timestamp, flags `-------------_n___`.
+Sealed key (RSA PKCS#1 v1.5, 256 bytes) and AES-128-CBC as for any chunk; `qbzend` and JAMCRC at
+the end. Its plaintext is `<8 hex: length of the line + 1>_<record line>`, a NUL, then **the whole
+`bz_done` file, byte for byte, `#` bloat lines included**. The record line has the 14 columns of
+a `bz_done` `+` line with every identity column dashed: `5 + --- <creation time 14 digits>
+r_h<hguid>_f----------------_d--------_m------_c<cluster>_v-------_t---- u-- ---------------- k-_n-----`
+then 40, 16 and 16 dashes, `-`, the size of the `bz_done` file, and its local path (on Windows
+with the `\\?\` prefix; Glaze writes its real local path: ASSUMED).
+
+The **zip** has one entry, `bz_index_<date>.dat`, raw deflate (level 6), local header version 20,
+flags 0, no data descriptor, no extra field; central directory made-by 0, internal attributes 1,
+external 0, no comment; the entry time is the comb's creation time (UTC; the zone is ASSUMED). The
+entry is `# bzindex_sha1_<SHA-1 of the body>__bz_done_sha1_<SHA-1 of the whole chunk>` and a
+newline, then the **body**: every line of the `bz_done` file, in order, cut from 14 columns to 12
+(drop the creation and modification times; replace the path with its extension, the text after
+the last `.` of the last path component, else `.`); `#` lines are left out; every line ends in a
+newline. Checked on 2,000 files with unicode names and `-`, `!`, `=` lines. A name that starts with
+a dot or has an upper-case extension is UNKNOWN (kept as written).
+
+**A comb is never smaller than the last one sent for its day** (the client's log: "the final
+bz_comb (N bytes) is same or larger than previous bz_comb (M bytes)"). If the new comb would be
+smaller, the client appends `#` bloat lines to the `bz_done` file and rebuilds ("NOW_BLOATING"):
+`# + b-- <time> r_h<hguid>_f----------------_d--------_m------_c<cluster>_v-------_t---- u-- 0123456789abcdef k-_n----- g<39 hex> <ms hex16> <same> - 1 C:\zzz_bloat_yyy\0000000000000000\<32 hex>`.
+The previous size is kept in `bz_sent/bz_done_<date>_1_stats.xml`. Glaze keeps the bloat in its
+index and adds it to the comb only (ASSUMED harmless; the official client also writes it into the
+local file). Why a smaller comb matters, and what the server does with one: UNKNOWN beyond the
+`bzcomb_shrunk` lines of the `filecheck` reply. When the day's `bz_done` file name is rolled to a
+new day: UNKNOWN (the first file of a client was named for the install date).
+
+### `bz_comb_inventory`
+
+`POST /api/bz_comb_inventory`, `Authorization` = the pass's `bz_auth_token`,
+`Content-Type: application/x-www-form-urlencoded` (sic), body `{"accountId":"<hexAccountId from the
+sync_host_info reply>","hguid":"<hguid>"}`. Reply JSON: `{"asOf":ms,"bzcombFiles":[{"filename":
+"bz_comb_<date>_<hguid>.bzcf","lastModified":ms,"sha1":"<SHA-1 of the whole file>","sizeInBytes":n}],"hguid":".."}`;
+the list is empty before the first comb. The sha1 and size equal what was uploaded. Glaze reads
+the server's size as a floor for the never-smaller rule and compares the SHA-1 after uploading.
+
+### `filecheck`
+
+Multipart, no `Authorization`. Fields: `version`, `bzchk` (`1234`), `hguid`, `bz_auth_token`,
+`ibs_code`, file `bzdata` (`bzdataz.zip`, plain XML, not zipped):
+
+```
+<?xml version="1.0" encoding="UTF-8" ?>
+<filecheck>
+<metainfo hguid=".." version="10.0.4.1081" bzlogin="<account email>" />
+<verify filename="bz_done_<date>_1.bzff" crcbzff="<chunk's JAMCRC, decimal>" sha1_bzff="<SHA-1 of the chunk>" numbytesbzcf="<comb size>" sha1_bzcf="<SHA-1 of the comb>" numbytes_bzindex="<zip size>" sha1_bzindex="<SHA-1 of the index body>" numbytesorig="<bz_done size>" />
+</filecheck>
+```
+
+One `verify` for every day that has a sent comb (earlier days too). `crcbzff` is the chunk's own
+trailer value (CONFIRMED against the capture: 4275245238 for a chunk whose last four bytes read
+back to the same number). The same numbers are in `bz_sent/*_stats.xml`. Reply: `<filecheckresponse><metainfo bypass="false" hguid=".."
+file_check_is_clean="true" safety_frozen="not_frozen" /></filecheckresponse>`. A reply that is not
+clean was never seen (UNKNOWN; see section 5 for what the client binary suggests).
+
+### `upload_backup_state_extras`
+
+Multipart, no `Authorization`. Fields: `cluster_num`, `hguid`, `version`, `bzchk` (`123456789`),
+`bz_auth_token`, file `bzdata` (`bzdataz.zip`). Reply `<content><response result="true" reason="none"/></content>`.
+`bzdata` = `bzx` + 9 hex (chunk length) + `bzy000000000` + `bsbsbsbs` + the chunk (same dashed header
+as the comb, **no** `bzcf_end` trailer). The chunk's record line is the comb's, with the size of
+the zip and the path `...\bzdata\bzbackup_state_extras.zip`; after the NUL comes a zip of ten
+files, in this order: `bzinfo.xml` (identity, preferences, file-set definitions, global excludes,
+mount points, drives to back up, `do_backup` and its folder filters), `bzexcluderules_editable.xml`
+(the client's platform-universal rule file, about 24 KB), `bzvolumes.xml`, `bzlastassignedfileid.dat`
+(the highest assigned fileId in lowercase hex, no padding), `bzdc_synchostinfo.xml` (the last
+`sync_host_info` reply, token included), `bzgeo_in_backupstate_extras.dat`
+(`t_backupstate_extras_sent_<time>_wifi_seen_none`), `bzstat_endfirstbackupmillis.txt`,
+`bzstat_totalbackup.xml`, `bzstat_lastbackupcompleted.xml`, `bzserv_heartbeat.txt`. The inheriting
+client takes `bzinfo.xml`, the exclude rules, the last fileId and the sync reply from it. Glaze
+fills the shapes with its own values (Windows-only capture: the Mac values are ASSUMED); the
+exclude rules and file-set definitions are the official ones.
+
+Production shows `support_inherit="false" reason_not_supported="no_bzbackup_state_extras.bzff"`
+for a computer that never pushed the extras (CONFIRMED, `inherit_backup_state_info_secure`).
+
+### `host_testimony`
+
+Multipart, no `Authorization`. Fields: `hguid`, `version`, `cluster_num`, `bzchk` (`0123456789`),
+`bz_auth_token`, `ibs_code`, `bzpost_data_numbytes` (the file's length), file `bzpostinfo`
+(filename `bzdatat.zip`, **plain XML**): `<?xml ...?><content_testify><host_testimony hguid version
+bzchk cluster_num ibs_code nqhost_hex nqhost_dirty top_level_drive_name_hex
+tot_sel_for_backup_numfiles tot_sel_for_backup_numbytes tot_remaining_files_numfiles
+tot_remaining_files_numbytes latest_file_on_computer_uploaded_gmt plat backup_stage/>
+<zbytes_history></zbytes_history><per_volume_testimony><bzvolume bzVolumeGuid mountPointNameHex
+vol_is_included_in_backup latest_file_on_this_vol_uploaded_gmt pervol_sel_for_backup_numfiles ...
+numBytesTotalOnVolume/>...</per_volume_testimony><mountpoints><mountpoint .../>...</mountpoints></content_testify>`
+followed by `_zxqj_end_sha1_<SHA-1 of the XML before this marker>_zxqk_end_testify_`
+(verified on all 55). Reply: `<content><response result="true" reason="none" ... bzserver_time="<ms>" .../></content>`.
+Glaze reports one volume, the root (guid and `gm` type code ASSUMED).
+
+### `sync_host_info`: the progress fields
+
+The official client sends real values: `totfiles`, `curbytes`, `totbytes`, `lastbackup` (ms of the
+last completed backup, equal to `gmt_millis` in `bzstat_lastbackupcompleted.xml`),
+`last_file_uploaded_gmt` (`YYYYMMDDHHMMSS`) and `backup_stage` (`steady_state` after the first
+backup, `initial_backup` before). Until now Glaze sent the install values (`totfiles=1`,
+`curbytes=0`, `totbytes=1`, `lastbackup=0`, `never`, `initial_backup`) on every pass, which is
+the likely reason production listed its computer with `last_backup_date_gmt="0"`. **INFERRED**:
+on production `last_backup_date_gmt` of both captured machines equalled the `lastbackup` of a
+sync (the one after the last pass that uploaded data). One later sync of a machine whose pass
+sent only `=` lines and a comb was not reflected: UNKNOWN which condition the server applies.
+
+### What "Inherit Backup State" is built from (structure CONFIRMED)
+
+`inherit_backup_state_info_secure` (`bzsanity`, `cluster_num`, `hexemailaddr`, `version`) lists the
+account's computers, `<computer hguid onlinename bzlicense has_private_encryption_key
+last_backup_date_gmt plat support_inherit reason_not_supported/>`; then `download_request`
+(twice) and `download_commit`. The download is `bzibs001..bzibs004<zip>bzibssh<sha1>bzibsend` and
+holds `userPub<hguid>.pem`, the latest `bzbackup_state_extras.zip` as uploaded and the
+`bz_done_YYYYMMDD_0.dat` files, each the plaintext of the latest comb for its day. The inheriting
+client rebuilds its `bzfileids` from those logs and takes the rest from the extras.
 
 ## 7. Conformance
 

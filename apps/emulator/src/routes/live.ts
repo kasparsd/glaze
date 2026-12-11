@@ -8,7 +8,7 @@
 //   POST /api2/get_b1_upload_urls             JSON   → uploadTargets [{cvt,url}]
 //   POST /api/upload_batch_of_files           raw bz_many_files_2, validated like the real pod
 //   POST /api/upload_to_vault                multipart: one part of a large file (bare bzff chunk)
-//   POST /api/upload_bzcomb                   multipart bzdata + dstfilename: stored opaque (MODELLED)
+//   POST /api/upload_bzcomb                   the official form is validated in catalog.ts; this older Glaze form (token in Authorization) is stored opaque (MODELLED)
 //   POST /glaze/v1/get_chunk                  glaze extension (not Backblaze): raw chunk bytes (TRANSITIONAL)
 //
 // Uploads are decoded with the canonical codec (packages/protocol-ts), never a stand-in.
@@ -27,6 +27,7 @@ import * as live from '../lib/livestore.ts';
 import authRouter from '../auth/router.ts';
 import { accountForInstall, accountForSync } from '../auth/sessions.ts';
 import { b2Error, publicUrl } from '../lib/http.ts';
+import { noteSync } from './catalog.ts';
 
 const r: Router = Router();
 
@@ -114,6 +115,7 @@ r.post('/api/sync_host_info', (req: Request, res: Response, next: NextFunction) 
   if (f.bzchk !== '1234') return xmlResponse(res, 400, { result: 'false', reason: 'bad_bzchk' });
 
   live.touchHost(h.hguid);
+  noteSync(h.hguid, f);
   const t = live.mintWriteToken(h);
   xmlResponse(res, 200, {
     result: 'true', reason: 'none', bz_auth_token: t.token, bz_upload_url: publicUrl(req), bz_cvt: t.cvt,
