@@ -199,7 +199,7 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
     let pem = crypto::export_private_key_pkcs1_pem(&kp.private_key).unwrap();
     let hguid = livewire::generate_hguid();
     let id = live
-        .register_host(&session, &pem, &hguid, "0123456789ab")
+        .register_host(&session, &pem, &hguid, "TEST-HOST")
         .await
         .unwrap();
     assert_eq!(id.license.as_deref(), Some("lic_ok"));

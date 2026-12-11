@@ -9,8 +9,8 @@ its expected request shapes come from (`source`), or says why none applies.
 
 | What | Command |
 |---|---|
-| Everything, nothing installed on the host (Docker) | `docker compose -f e2e/docker-compose.yml run --rm tools` |
-| One scenario in Docker | `docker compose -f e2e/docker-compose.yml run --rm tools node e2e/run.ts <name>` |
+| Everything, nothing installed on the host (Docker) | `e2e/run-docker` (or `docker compose -f e2e/docker-compose.yml run --rm tools`) |
+| One scenario in Docker | `e2e/run-docker <name>` |
 | Everything with a host `bzclient`, Toxiproxy in Docker | `e2e/run-native` |
 | One scenario with a host `bzclient` | `e2e/run-native <name>` |
 | The CI entry point (same as `all`) | `node e2e/bzclient-emulator.ts` |

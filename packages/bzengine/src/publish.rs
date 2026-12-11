@@ -36,6 +36,9 @@ use std::time::Duration;
 pub const EXTRAS_INTERVAL_SECS: i64 = 24 * 3600;
 /// The idle testimony is hourly (CONFIRMED: bzserv's `-testify`).
 pub const TESTIMONY_INTERVAL_SECS: i64 = 3600;
+/// The update check (`clientversion.xml`): once at start, then hourly (machine 3 capture: seven
+/// requests, gaps from 352 s at the start to 3629 s, median 3620 s; none per pass).
+pub const CLIENTVERSION_INTERVAL_SECS: i64 = 3600;
 
 /// What a publication did.
 #[derive(Debug, Default)]
@@ -65,8 +68,10 @@ pub struct Totals {
 }
 
 impl Index {
-    /// The files selected for backup, what is left of them, and when the last one went up. A
-    /// file recorded in a legacy format counts as left, as in [`Index::counts_backblaze`].
+    /// The files selected for backup, what is left of them, and when the last one went up. A file
+    /// the server refused (rejected, retried every pass) is left like a pending one: the official
+    /// client counts everything not yet uploaded as remaining (R4). A file recorded in a legacy
+    /// format counts as left, as in [`Index::counts_backblaze`].
     ///
     /// # Errors
     /// On a database error.
@@ -112,8 +117,8 @@ impl Index {
                 FROM files WHERE deleted_at IS NULL{filter}
              )
              SELECT COUNT(*), COALESCE(SUM(size), 0),
-                    COALESCE(SUM(st = 0), 0),
-                    COALESCE(SUM(CASE WHEN st = 0 THEN size ELSE 0 END), 0),
+                    COALESCE(SUM(st != 1), 0),
+                    COALESCE(SUM(CASE WHEN st != 1 THEN size ELSE 0 END), 0),
                     MAX(CASE WHEN st = 1 THEN updated_at END)
              FROM f"
         );
@@ -394,7 +399,9 @@ pub async fn publish_pass(
         meta_i64(ix, "extras_pushed_at")?.is_none_or(|t| stamp - t >= EXTRAS_INTERVAL_SECS);
     let testimony_due = !changed.is_empty()
         || meta_i64(ix, "testimony_at")?.is_none_or(|t| stamp - t >= TESTIMONY_INTERVAL_SECS);
-    if changed.is_empty() && !extras_due && !testimony_due {
+    let clientversion_due =
+        meta_i64(ix, "clientversion_at")?.is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
+    if changed.is_empty() && !extras_due && !testimony_due && !clientversion_due {
         return Ok(report);
     }
 
@@ -402,9 +409,12 @@ pub async fn publish_pass(
     let complete = ix.last_complete_pass_at()?;
     let steady = complete.is_some();
     let progress = SyncProgress {
-        totfiles: totals.sel_files,
-        curbytes: totals.remaining_bytes,
-        totbytes: totals.sel_bytes,
+        // What the official client sends (machine 3 capture, 89 of 90 steady-state syncs; the one
+        // left had no testimony beside it): the files and bytes already backed up, selected minus
+        // remaining, and 0 for `curbytes`. (Machine 2 shows `curbytes` non-zero twice: UNKNOWN.)
+        totfiles: totals.sel_files.saturating_sub(totals.remaining_files),
+        curbytes: 0,
+        totbytes: totals.sel_bytes.saturating_sub(totals.remaining_bytes),
         lastbackup_ms: complete.map_or(0, |s| u64::try_from(s).unwrap_or(0) * 1000),
         last_file_uploaded_gmt: gmt14(totals.last_uploaded),
         backup_stage: if steady {
@@ -425,17 +435,20 @@ pub async fn publish_pass(
 
     let result = async {
         let hs = live.sync_host_info("1234", "none", false).await?;
+        let testimony_xml =
+            catalog::testimony_body(&testimony(&id, &live.version, &totals, steady, &vols));
+        if clientversion_due {
+            // As the official client, right after the sync. A failed check is not a failed pass.
+            let _ = live.clientversion(&testimony_xml).await;
+            ix.set_done_meta("clientversion_at", Some(&stamp.to_string()))?;
+        }
         let known: Vec<CombInventoryEntry> = if changed.is_empty() {
             Vec::new()
         } else {
             live.bz_comb_inventory(&hs).await.unwrap_or_default()
         };
 
-        live.host_testimony(
-            &hs,
-            &catalog::testimony_body(&testimony(&id, &live.version, &totals, steady, &vols)),
-        )
-        .await?;
+        live.host_testimony(&hs, &testimony_xml).await?;
         ix.set_done_meta("testimony_at", Some(&stamp.to_string()))?;
         report.testimony = true;
 

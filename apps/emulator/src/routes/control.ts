@@ -26,7 +26,9 @@ function badRequest(res: Response, message: string): Response {
 // 2025), so the official client's first unauthenticated handshake step works
 // verbatim against the mock. %DEST_HOST%/%B2_HOST% are the client's own
 // placeholders; we leave them for the client to substitute as it does in prod.
-r.get('/api/clientversion.xml', (_req: Request, res: Response) => {
+// The official client also POSTs it (multipart: hguid, version, bzchk, ibs_code, bzpostinfo) on
+// start and then hourly (machine 3 capture); the answer is the same document.
+const clientVersion = (_req: Request, res: Response): void => {
   res.type('text/xml').send(
     `<?xml version="1.0" encoding="UTF-8"?>
 
@@ -38,7 +40,9 @@ r.get('/api/clientversion.xml', (_req: Request, res: Response) => {
   <endoflife version="1.0.0.1"/>
 </clientversion>`
   );
-});
+};
+r.get('/api/clientversion.xml', clientVersion);
+r.post('/api/clientversion.xml', clientVersion);
 
 // POST /api/create_account_in_group_and_add_backup_client
 r.post('/api/create_account_in_group_and_add_backup_client', (req: Request, res: Response) => {

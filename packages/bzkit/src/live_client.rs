@@ -579,7 +579,7 @@ impl LiveClient {
         s: &B2Session,
         private_key_pkcs1_pem: &str,
         hguid: &str,
-        machine_id12: &str,
+        host_name: &str,
     ) -> Result<LiveIdentity> {
         let profile = s
             .account_profile
@@ -595,7 +595,7 @@ impl LiveClient {
         } else {
             self.endpoints.clone()
         };
-        let nq = livewire::nqhost(machine_id12, chrono::Utc::now());
+        let nq = livewire::nqhost(host_name, chrono::Utc::now());
         let body = json!({
             "accountId": profile.account_id,
             "hguid": hguid,
@@ -920,6 +920,41 @@ impl LiveClient {
             .ca_form("api/upload_backup_state_extras", &fields, file)
             .await?;
         Self::accepted("upload_backup_state_extras", status, &a, &text)
+    }
+
+    /// `clientversion.xml`, the official client's hourly update check (CONFIRMED on machine 3: 7
+    /// requests; field order, `bzpostinfo` as `bzdatap.zip`, answer = the version document).
+    /// UNKNOWN: what the real `bzpostinfo` holds. The captured one is a 3 kB binary blob with a
+    /// fixed 24-byte start that is not a zip, not the testimony XML and not readable without the
+    /// official client's key; ASSUMED: the server ignores it. Glaze sends the host testimony text
+    /// (`body`) there, so the part exists with the right name, file name and kind.
+    ///
+    /// # Errors
+    /// On a transport failure or a non-200 answer. The caller ignores both: this is only a
+    /// check for a newer client.
+    pub async fn clientversion(&self, body: &str) -> Result<()> {
+        let id = self.require_identity()?;
+        let ibs = self.ibs()?;
+        let fields = [
+            ("hguid", id.hguid.as_str()),
+            ("version", self.version.as_str()),
+            ("bzchk", "1234"),
+            ("ibs_code", ibs.as_str()),
+        ];
+        let file = livewire::MultipartFile {
+            name: "bzpostinfo".into(),
+            filename: "bzdatap.zip".into(),
+            data: body.as_bytes().to_vec(),
+        };
+        let (status, _, text) = self.ca_form("api/clientversion.xml", &fields, file).await?;
+        if status == 200 {
+            Ok(())
+        } else {
+            Err(BzError::Api(format!(
+                "clientversion.xml failed ({status}): {}",
+                text.chars().take(200).collect::<String>()
+            )))
+        }
     }
 
     /// `host_testimony` (CONFIRMED field order). `body` is [`crate::catalog::testimony_body`].

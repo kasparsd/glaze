@@ -34,6 +34,8 @@ services:
       - cargo_target:/cache/target
     environment:
       E2E_JOBS: ${E2E_JOBS:-4}
+      E2E_UID: ${E2E_UID:-}
+      E2E_GID: ${E2E_GID:-}
       E2E_SHAPES_OUT: /repo/target/e2e-shapes
 
   # An emulator with the debug routes on, for poking at by hand (http://localhost:8081); the

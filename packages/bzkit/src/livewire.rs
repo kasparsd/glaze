@@ -126,11 +126,14 @@ pub fn hguid_millis(hguid: &str) -> Option<u64> {
     Some(u64::from_le_bytes(le))
 }
 
-/// nqhost = `"<12hex machine-id>_<YYYY>_<MM>_<DD>"` (UTC). Sent hex-encoded as nqhostHex.
-pub fn nqhost(machine_id12: &str, date: DateTime<Utc>) -> String {
+/// nqhost = `"<computer name>_<YYYY>_<MM>_<DD>"` (UTC date of registration). Sent hex-encoded as
+/// nqhostHex. CONFIRMED form in the machine 2/3 and restore captures (a name with letters, digits
+/// and a dash); ASSUMED: the name is the OS computer name, unchanged (the capture machines are Wine
+/// hosts, so a Mac or Linux name form is not shown).
+pub fn nqhost(host_name: &str, date: DateTime<Utc>) -> String {
     format!(
         "{}_{:04}_{:02}_{:02}",
-        machine_id12,
+        host_name,
         date.year(),
         date.month(),
         date.day()

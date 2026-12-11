@@ -12,6 +12,25 @@ POST /api/bz_comb_inventory:
       - content-type
       - authorization
     query: []
+POST /api/clientversion.xml:
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdatap.zip
+          name: bzpostinfo
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
 POST /api/filecheck:
   - body:
       multipart:

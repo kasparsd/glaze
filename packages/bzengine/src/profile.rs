@@ -113,9 +113,23 @@ fn canonical_raw(path: &Path) -> std::io::Result<PathBuf> {
 /// This machine's name, as registered with the server by default.
 #[must_use]
 pub fn default_host_name() -> String {
+    let named = |s: String| {
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
     std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "bzclient".into())
+        .ok()
+        .and_then(named)
+        // `HOSTNAME` is a shell variable that is usually not exported (never on macOS).
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| named(String::from_utf8_lossy(&o.stdout).into_owned()))
+        })
+        .or_else(|| std::env::var("HOSTNAME").ok().and_then(named))
+        .unwrap_or_else(|| "bzclient".into())
 }
 
 // ============================================================================
@@ -908,9 +922,9 @@ pub async fn register_retrying(
         Vec::new()
     };
     let endpoints = LiveEndpoints::from_destination(server)?;
-    // Client-generated identity: 24-hex hguid and 12-hex machine id.
+    // Client-generated identity: the 24-hex hguid. The computer's name (`--host`) is registered
+    // as the official client does, `<name>_YYYY_MM_DD` (R5).
     let hguid = livewire::generate_hguid();
-    let machine_id12 = hex::encode(crypto::random_bytes(6));
     let production = is_production(server);
     let escrow = crypto::generate_rsa_keypair(2048)?.private_key;
     let pem = crypto::export_private_key_pkcs1_pem(&escrow)?;
@@ -926,9 +940,7 @@ pub async fn register_retrying(
             on_rejected(c, e.to_string().trim_start_matches("api error: "));
         })
         .await?;
-    let identity = live
-        .register_host(&session, &pem, &hguid, &machine_id12)
-        .await?;
+    let identity = live.register_host(&session, &pem, &hguid, host).await?;
 
     let mut data_keys = vec![data_key];
     data_keys.extend(previous);

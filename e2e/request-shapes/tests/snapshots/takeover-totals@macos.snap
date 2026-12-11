@@ -1,0 +1,326 @@
+---
+source: e2e/request-shapes/tests/request_shapes.rs
+expression: v
+---
+POST /api/bz_comb_inventory:
+  - body:
+      json:
+        accountId: hex
+        hguid: hex24
+    content_type: application/x-www-form-urlencoded
+    headers:
+      - content-type
+      - authorization
+    query: []
+POST /api/clientversion.xml:
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdatap.zip
+          name: bzpostinfo
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api/filecheck:
+  - body:
+      multipart:
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: hguid
+          value: hex24
+        - name: bz_auth_token
+          value: b64
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdataz.zip
+          name: bzdata
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api/host_testimony:
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: cluster_num
+          value: cluster
+        - name: bzchk
+          value: "enum:0123456789"
+        - name: bz_auth_token
+          value: b64
+        - name: ibs_code
+          value: text
+        - name: bzpost_data_numbytes
+          value: digits
+        - content_type: binary
+          filename: bzdatat.zip
+          name: bzpostinfo
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api/sync_host_info:
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: cluster_num
+          value: cluster
+        - name: is_speed_test
+          value: "enum:false"
+        - name: recommend_server_skip_write
+          value: text
+        - name: ibs_code
+          value: text
+        - name: nqhost_hex
+          value: hex
+        - name: nqhost_dirty
+          value: text
+        - name: try_to_use_license
+          value: text
+        - name: try_to_use_prepaid_code
+          value: text
+        - name: top_level_drive_name_hex
+          value: host
+        - name: num_bzcvt_requested
+          value: digits
+        - name: totfiles
+          value: digits
+        - name: curbytes
+          value: digits
+        - name: totbytes
+          value: digits
+        - name: lastbackup
+          value: digits
+        - name: last_file_uploaded_gmt
+          value: digits14
+        - name: plat
+          value: host
+        - name: speedthrottle
+          value: digits
+        - name: kbitspersec
+          value: digits
+        - name: backup_stage
+          value: "enum:initial_backup"
+        - name: previous_bzstorageid
+          value: text
+        - name: bzauthenticatemethod
+          value: "enum:actualkey"
+        - content_type: binary
+          filename: bzdatap.zip
+          name: bzpostp
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: cluster_num
+          value: cluster
+        - name: is_speed_test
+          value: "enum:false"
+        - name: recommend_server_skip_write
+          value: text
+        - name: ibs_code
+          value: text
+        - name: nqhost_hex
+          value: hex
+        - name: nqhost_dirty
+          value: text
+        - name: try_to_use_license
+          value: text
+        - name: try_to_use_prepaid_code
+          value: text
+        - name: top_level_drive_name_hex
+          value: host
+        - name: num_bzcvt_requested
+          value: digits
+        - name: totfiles
+          value: digits
+        - name: curbytes
+          value: digits
+        - name: totbytes
+          value: digits
+        - name: lastbackup
+          value: digits
+        - name: last_file_uploaded_gmt
+          value: text
+        - name: plat
+          value: host
+        - name: speedthrottle
+          value: digits
+        - name: kbitspersec
+          value: digits
+        - name: backup_stage
+          value: "enum:initial_backup"
+        - name: previous_bzstorageid
+          value: text
+        - name: bzauthenticatemethod
+          value: "enum:actualkey"
+        - content_type: binary
+          filename: bzdatap.zip
+          name: bzpostp
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api/upload_backup_state_extras:
+  - body:
+      multipart:
+        - name: cluster_num
+          value: cluster
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:123456789"
+        - name: bz_auth_token
+          value: b64
+        - content_type: binary
+          filename: bzdataz.zip
+          name: bzdata
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api/upload_bzcomb:
+  - body:
+      multipart:
+        - name: dstfilename
+          value: text
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: cluster_num
+          value: cluster
+        - name: bzsanity
+          value: text
+        - name: bz_auth_token
+          value: b64
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdataz.zip
+          name: bzdata
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
+    query: []
+POST /api2/at_install_time_add_host:
+  - body:
+      json:
+        accountId: hex
+        hguid: hex24
+        privateKey: pem
+        version: "enum:10.0.4.1081"
+    content_type: application/x-www-form-urlencoded
+    headers:
+      - authorization
+      - content-type
+      - accept-language
+      - sec-fetch-mode
+    query: []
+  - body:
+      json:
+        accountId: hex
+        hguid: hex24
+        nqhostHex: hex
+        privateKey: pem
+        version: "enum:10.0.4.1081"
+    content_type: application/x-www-form-urlencoded
+    headers:
+      - authorization
+      - content-type
+    query: []
+POST /api2/get_b1_upload_urls:
+  - body:
+      json:
+        authToken: b64
+        hguid: hex24
+        numberOfUrlsNeeded: int
+    content_type: application/x-www-form-urlencoded
+    headers:
+      - content-type
+    query: []
+POST /b2api/v1/b2_create_session:
+  - body:
+      json:
+        clientInfo:
+          clientType: "enum:com/backblaze/backup/win"
+          deviceName: host
+        identity:
+          email: email
+          identityType: "enum:accountEmail"
+    content_type: application/json
+    headers:
+      - content-type
+    query: []
+POST /b2api/v1/b2_present_credentials:
+  - body:
+      json:
+        authToken: b64
+        credentials:
+          code: digits
+          credentialsType: "enum:totp"
+        infoRequested:
+          - array
+          - "enum:accountProfile"
+    content_type: application/json
+    headers:
+      - content-type
+    query: []
+  - body:
+      json:
+        authToken: b64
+        credentials:
+          credentialsType: "enum:password"
+          password: text
+        infoRequested:
+          - array
+          - "enum:accountProfile"
+    content_type: application/json
+    headers:
+      - content-type
+    query: []
+PUT /glaze/v1/blobs/envelope:
+  - body:
+      binary: binary
+    content_type: application/octet-stream
+    headers:
+      - authorization
+      - content-type
+    query: []

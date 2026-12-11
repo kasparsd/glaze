@@ -11,12 +11,31 @@ GET /file/b2-restoreCandidateList-003/<hex24>/v1_c003_h<hex24>_scr_d<d8>_m<d6>_t
 POST /api/bz_comb_inventory:
   - body:
       json:
-        accountId: empty
+        accountId: hex
         hguid: hex24
     content_type: application/x-www-form-urlencoded
     headers:
       - content-type
       - authorization
+    query: []
+POST /api/clientversion.xml:
+  - body:
+      multipart:
+        - name: hguid
+          value: hex24
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdatap.zip
+          name: bzpostinfo
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
     query: []
 POST /api/download_b1_files_from_vault:
   - body:
@@ -34,6 +53,27 @@ POST /api/download_b1_files_from_vault:
       - content-type
       - authorization
       - account-id
+    query: []
+POST /api/filecheck:
+  - body:
+      multipart:
+        - name: version
+          value: "enum:10.0.4.1081"
+        - name: bzchk
+          value: "enum:1234"
+        - name: hguid
+          value: hex24
+        - name: bz_auth_token
+          value: b64
+        - name: ibs_code
+          value: text
+        - content_type: binary
+          filename: bzdataz.zip
+          name: bzdata
+          value: binary
+    content_type: multipart/form-data
+    headers:
+      - content-type
     query: []
 POST /api/host_testimony:
   - body:

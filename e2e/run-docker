@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs the scenarios in the tools container (Linux bzclient, Toxiproxy, nothing installed on the host).
+# Usage: e2e/run-docker [all | <scenario> | <any command>]     (default: all)
+# Files the container writes into the repo are handed back to the calling user.
+set -e
+cd "$(dirname "$0")/.."
+export E2E_UID="$(id -u)" E2E_GID="$(id -g)"
+if [ "$#" -eq 0 ] || [ "$1" = all ]; then set -- node e2e/run.ts all
+elif [ "$#" -eq 1 ] && [ -f "e2e/scenarios/$1.ts" ]; then set -- node e2e/run.ts "$1"; fi
+exec docker compose -f e2e/docker-compose.yml run --rm tools "$@"
