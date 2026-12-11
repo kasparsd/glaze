@@ -31,6 +31,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod restore_account;
+
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const BACKBLAZE_UPLOAD_SCOPE: &str =
     "Backblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.";
@@ -150,6 +152,35 @@ enum Cmd {
         /// latest, 1 the one before). Default: the latest.
         #[arg(long)]
         version: Option<String>,
+    },
+    /// Restore files from a Backblaze account's backups the way the official Restore App does:
+    /// sign in (password and second factor), choose a computer, pick files or folders, download
+    /// each from the vault and verify its SHA-1. Needs no local backup. With no PATH and no
+    /// --computer it only lists the account's computers; `--browse` lists a folder.
+    RestoreAccount {
+        /// Destination: `production` (Backblaze) or the URL of a server speaking the official
+        /// protocol (a local emulator in tests).
+        #[arg(long, env = "BZCLIENT_SERVER", default_value = "production")]
+        server: String,
+        #[arg(long, env = "BZ_EMAIL")]
+        email: String,
+        #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
+        password: Option<String>,
+        /// Second-factor code (else prompted).
+        #[arg(long, env = "BZ_CODE", hide_env_values = true)]
+        code: Option<String>,
+        /// The computer to restore from: its hguid or part of its name.
+        #[arg(long)]
+        computer: Option<String>,
+        /// List this folder of the computer's tree (`""` is the root) and stop.
+        #[arg(long, value_name = "PATH")]
+        browse: Option<String>,
+        /// Where to write: a directory (the full paths are recreated under it), or, for one
+        /// file, the new file's path. Nothing is overwritten.
+        #[arg(long)]
+        to: Option<PathBuf>,
+        /// Files or folders to restore, as the server shows them (e.g. C:\users\me\a.txt).
+        paths: Vec<String>,
     },
     /// List the files a backup can restore, including ones deleted locally, with their versions.
     Ls {
@@ -595,6 +626,28 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         };
         return verify(&data_root, &profile, paths, *check_sha1);
     }
+    if let Cmd::RestoreAccount {
+        server,
+        email,
+        password,
+        code,
+        computer,
+        browse,
+        to,
+        paths,
+    } = cli.cmd
+    {
+        return restore_account::run(restore_account::Args {
+            server,
+            email,
+            password,
+            code,
+            computer,
+            browse,
+            paths,
+            to,
+        });
+    }
     if let Cmd::Inherit {
         dry_run,
         from,
@@ -835,6 +888,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             )
         }
         Cmd::Verify { .. }
+        | Cmd::RestoreAccount { .. }
         | Cmd::Inherit { .. }
         | Cmd::Daemon { .. }
         | Cmd::Pause

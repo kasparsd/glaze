@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub mod restore;
+
 // ============================================================================
 // endpoints + persisted identity + session shapes
 // ============================================================================
@@ -222,6 +224,8 @@ pub struct LiveClient {
     pub version: String,
     http: reqwest::Client,
     progress: std::sync::Mutex<SyncProgress>,
+    /// The tree host's `JSESSIONID`: the restore selection lives in that server session.
+    restore_cookie: std::sync::Mutex<Option<String>>,
 }
 
 /// The progress fields of `sync_host_info`. The official client reports real values (CONFIRMED,
@@ -329,6 +333,7 @@ impl LiveClient {
             version: livewire::CLIENT_VERSION.to_string(),
             http,
             progress: std::sync::Mutex::new(SyncProgress::default()),
+            restore_cookie: std::sync::Mutex::new(None),
         })
     }
 

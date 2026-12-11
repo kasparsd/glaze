@@ -421,6 +421,23 @@ async function checkInherit(): Promise<void> {
     const n = parseInt(inner.subarray(0, 8).toString('latin1'), 16);
     check(inner.subarray(8 + n + 1).toString() === fs.readFileSync(added, 'utf8'), "the official private key opens Glaze's upload");
   }
+  // The Restore App's flow (spec section 6): sign in as `restoreclient`, pick the computer, tick the
+  // folder in the server-side tree, build the candidate list, download each file from the vault,
+  // check its SHA-1, write it. The emulator opens the stored chunks with the host's key, so what
+  // comes back must be the bytes Glaze uploaded.
+  const restored = path.join(tmp, 'restored-from-account');
+  const stored = fs.realpathSync(files); // the paths the index (and so the server) holds are canonical
+  r = bz(['restore-account', '--server', URL_, '--email', 'e2e@example.test', '--computer', hguid, '--to', restored, stored],
+    { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  check(r.ok && /SHA-1 verified/.test(r.out), 'restore-account restores the folder from the account', r.out);
+  const restoredAt = (name: string): string => path.join(restored, ...stored.split(path.sep).filter(Boolean), name);
+  check(fs.existsSync(restoredAt('new.txt')) && fs.readFileSync(restoredAt('new.txt'), 'utf8') === fs.readFileSync(added, 'utf8'), 'the restored new.txt has the uploaded bytes');
+  check(fs.existsSync(restoredAt('edit.txt')) && fs.readFileSync(restoredAt('edit.txt'), 'utf8') === fs.readFileSync(edit, 'utf8'), 'the restored edit.txt has the uploaded bytes');
+  const stats = (await (await fetch(`${URL_}/debug/restore-stats`)).json()) as Array<{ filesSuccessfullyRestored: number; filesFailedToRestore: number; hguid: string }>;
+  check(stats.length === 1 && stats[0]!.hguid === hguid && stats[0]!.filesSuccessfullyRestored === 2 && stats[0]!.filesFailedToRestore === 0, 'the restore reported its statistics', JSON.stringify(stats));
+  r = bz(['restore-account', '--server', URL_, '--email', 'e2e@example.test', '--computer', hguid, '--to', restored, stored],
+    { BZ_PASSWORD: OWNER_PASSWORD, BZ_CODE: await nextTotp() });
+  check(!r.ok && r.out.includes('already exists'), 'restore-account never overwrites a file', r.out);
   // The log continues the official one: its lines first, byte for byte, then Glaze's.
   check(fs.readFileSync(path.join(logDir, 'bz_done_20260101_0.dat'), 'utf8') === log, 'the official day file is never rewritten');
   const newer = fs.readdirSync(logDir).filter((f) => /^bz_done_\d{8}_0\.dat$/.test(f) && f !== 'bz_done_20260101_0.dat').sort()

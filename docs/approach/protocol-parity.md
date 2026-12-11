@@ -66,7 +66,7 @@ restorable from Backblaze's own web restore (P9, P10), and Glaze back to the off
 
 | # | Check | State |
 |---|---|---|
-| R2 | Restore through Glaze from Backblaze, the way the Restore App does (P16) | Captured 2026-12-11 (machine 3); to build |
+| R2 | Restore through Glaze from Backblaze, the way the Restore App does (P16) | Built: `bzclient restore-account`, decoded in spec section 6 and tested against the emulator. Not yet run on production. Unknown: computers with a private encryption key, several files per vault request, large files, a Mac host's tree |
 | R4 | Progress Glaze reports in `sync_host_info` right after a takeover ("1,219 files / 188 MB remaining" while Glaze ran the computer) | Recheck on the next Glaze takeover; the official client's count after the round trip is right (P15) |
 | R5 | `onlinename` is a random 12-hex id, not `<hostname>_YYYY_MM_DD` | Open |
 | R6 | `clientversion.xml` not sent | Body encoding unknown |

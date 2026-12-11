@@ -23,6 +23,7 @@ pub mod error;
 pub mod livewire;
 pub mod native;
 pub mod pack;
+pub mod restore;
 pub mod volumes;
 
 #[cfg(feature = "net")]

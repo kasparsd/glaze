@@ -39,7 +39,7 @@ function pending(s: Session, apiUrl: string, extra: Record<string, unknown> = {}
   return { status: 200, body: { authToken: s.token, apiUrl, challenge: s.stage, isAuthenticated: false, sessionExpires: s.expires, ...extra } };
 }
 
-function signedIn(s: Session, p: Principal, apiUrl: string): Reply {
+function signedIn(s: Session, p: Principal, apiUrl: string, legacyTree = false): Reply {
   return {
     status: 200,
     body: {
@@ -50,6 +50,8 @@ function signedIn(s: Session, p: Principal, apiUrl: string): Reply {
           accountId: p.accountId, clusterNum: p.clusterNum, enabledServices: ['backup'],
           memberOfGroupId: null, authSetting: p.authSetting,
         },
+        // What the Restore App asks for (CONFIRMED): where to browse and restore. One host here.
+        ...(legacyTree ? { legacyTreeRestore: { restoreInfoUrl: `${apiUrl}/api/restoreInfo`, restoreUrl: `${apiUrl}/api/restore_proxy`, treeBrowsingUrl: apiUrl } } : {}),
       },
     },
   };
@@ -77,7 +79,8 @@ r.post('/b2api/v1/b2_create_session', (req: Request, res: Response) => {
 });
 
 r.post('/b2api/v1/b2_present_credentials', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { authToken?: unknown; credentials?: Record<string, unknown> };
+  const b = (req.body ?? {}) as { authToken?: unknown; credentials?: Record<string, unknown>; infoRequested?: unknown };
+  const wantsTree = Array.isArray(b.infoRequested) && b.infoRequested.includes('legacyTreeRestore');
   const token = typeof b.authToken === 'string' ? b.authToken : '';
   const c = b.credentials ?? {};
   const apiUrl = publicUrl(req);
@@ -106,7 +109,7 @@ r.post('/b2api/v1/b2_present_credentials', (req: Request, res: Response) => {
     const done = (pr: Principal): Reply => {
       s.stage = 'done'; s.accountId = pr.accountId; s.clientToken = 'ct_1_' + store.rand(24);
       s.expires = now + store.SESSION_TTL_MS; s.wrong = 0; s.smsCodeHash = null;
-      return signedIn(s, pr, apiUrl);
+      return signedIn(s, pr, apiUrl, wantsTree);
     };
     const advance = (pr: Principal): Reply => {
       if (pr.factor === 'none') return done(pr);

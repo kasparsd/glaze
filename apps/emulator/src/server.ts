@@ -13,6 +13,7 @@ import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
 import live, { setRefuseVault } from './routes/live.ts';
 import glaze from './routes/glaze.ts';
+import restoreApp, { debugRestoreStats } from './routes/restoreapp.ts';
 import catalog, { debugView as debugCatalog } from './routes/catalog.ts';
 import * as authStore from './auth/store.ts';
 import { config as authConfig } from './auth/router.ts';
@@ -49,6 +50,9 @@ app.use('/api/bz_comb_inventory', express.text({ type: 'application/x-www-form-u
 app.use('/api2/at_install_time_add_host', express.text({ type: '*/*', limit: '1mb' }));
 // get_b1_upload_urls does the same: JSON labelled x-www-form-urlencoded (CONFIRMED, official client).
 app.use('/api2/get_b1_upload_urls', express.text({ type: 'application/x-www-form-urlencoded', limit: '1mb' }));
+// The Restore App's calls also send JSON labelled x-www-form-urlencoded (sic, CONFIRMED).
+app.use(['/api2/user_b1_build_file_tree', '/api/download_b1_files_from_vault', '/api2/upload_restore_stats', '/api2/list_b1_computers'],
+  express.text({ type: 'application/x-www-form-urlencoded', limit: '1mb' }));
 // The live control plane posts multipart/form-data; keep the raw bytes for live.ts to parse.
 app.use(express.raw({ type: 'multipart/form-data', limit: '32mb' }));
 app.use(express.json({ limit: '32mb' }));
@@ -64,12 +68,13 @@ app.get('/', (_req: Request, res: Response) => res.json({
 if (process.env.BZ_DEBUG === '1') {
   app.post('/debug/refuse-vault/:on', (req: Request, res: Response) => { setRefuseVault(req.params.on === '1'); res.json({ refusing: req.params.on === '1' }); });
   app.get('/debug/catalog/:hguid', (req: Request, res: Response) => res.json(debugCatalog(String(req.params.hguid))));
+  app.get('/debug/restore-stats', (_req: Request, res: Response) => res.json(debugRestoreStats()));
   app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot(), auth: authStore.snapshot() }));
 }
 
 // The live flow mints write tokens on the control plane and checks them at the pod, so it needs
 // both planes' state: it runs in the all-in-one tier (the split tiers serve the legacy surface).
-if (TIER === 'all') { app.use(catalog); app.use(live); app.use(glaze); }
+if (TIER === 'all') { app.use(catalog); app.use(live); app.use(restoreApp); app.use(glaze); }
 if (TIER === 'ca' || TIER === 'all') app.use(control);
 if (TIER === 'b2' || TIER === 'all') { app.use(storage); app.use(restore); }
 

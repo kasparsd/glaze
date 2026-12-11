@@ -575,9 +575,9 @@ the route the author himself favoured for an open client.
 
 ## 6. Restore (read direction)
 
-Backblaze decrypted the official-client fixture server-side and returned a
-cleartext ZIP. Native vault downloads and restoration of a Glaze upload remain
-unverified.
+Backblaze decrypts server-side and returns cleartext: a ZIP for web restores, and a zip of
+plain files for the native Restore App's vault download (CONFIRMED for a Glaze upload, see the
+last bullet).
 
 **Server-side decryption is deliberate.** The client's author says each file
 gets its own AES-128 key and IV, wrapped by the backup's RSA-2048 key pair.
@@ -592,8 +592,8 @@ change this model.
 [source](https://www.reddit.com/r/backblaze/comments/t86kun/_/hzp27m7/),
 [source](https://www.reddit.com/r/backblaze/comments/1ajjvmd/_/kp7tb1b/))
 
-So a client that wants restores without exposing the key must download the
-encrypted chunks and decrypt them locally.
+(REPORTED, and consistent with the capture: a host with no private encryption key is
+decrypted by the server and needs no key on the client.)
 
 - **Auth gate + poll/list:** `restoreinfo` on `ca{cluster}.backblaze.com` with the
   legacy form (`hexemailaddr`, `bzsanity = sha1(hexemailaddr)[1,3,5,7]`,
@@ -625,19 +625,96 @@ encrypted chunks and decrypt them locally.
   `{hguid, rid, request_firstbyteindex, request_numbytes}`, framed with a 24-byte
   prelude `bzftp001t_aaaaaabzftp002` and a 56-byte postlude
   `bzftpsha<40-hex-sha1>bzftpend`. Decoder: `packages/protocol-ts/src/bzftp.ts`.
-- **Native Restore app (direct vault chunks):** the standalone macOS Restore app
-  (`10.0.4.1082`) creates the restore over `api2` — `list_b1_computers` →
-  `user_b1_build_file_tree`(AssignRestoreId+CreateCandidateList) → `candidate_list_status`
-  → `download_b1_files_from_vault` — streaming file **chunks** reassembled locally from a
-  `FileChunks(FileID, ChunkID, SeqNum, FileOffset, state)` table. B2 sign-in was
-  verified. The app binary points to a separate web session for the tree
-  operations. The exact session handoff and vault response remain unverified.
-  See [capture-log.md](capture-log.md) §8h.
+- **Native Restore App (CONFIRMED, Windows `bzrestore.exe` 10.0.4.1081, restore of a Glaze
+  upload, 2026-12-11; flows 90-119 of the machine 3 capture).** The vault returns a **zip of
+  files the server already decrypted**, not chunks. Hosts without a private encryption key
+  (`has_private_encryption: 0`) need no key on the client. Everything below was decoded from the
+  capture and is implemented by `bzclient restore-account` (`packages/bzkit/src/live_client/
+  restore.rs`, `packages/bzkit/src/restore.rs`) and modelled by the emulator
+  (`apps/emulator/src/routes/restoreapp.ts`). All requests send `User-Agent:
+  backblaze_agent/10.0.4.1081`. Request bodies are JSON text labelled
+  `Content-Type: application/x-www-form-urlencoded` (sic); replies are JSON.
+
+  1. **Sign in** (hosts: `api.backblazeb2.com` for the first call, then the `apiUrl` it returns).
+     - `POST /b2api/v1/b2_create_session` `{"clientInfo":{"clientType":"com/backblaze/backup/win",
+       "deviceName":"restoreclient"},"identity":{"email":..,"identityType":"accountEmail"}}` gives
+       `authToken`, `apiUrl`, `challenge:{challengeType:"password"}`.
+     - `POST /b2api/v1/b2_present_credentials` `{"authToken","credentials":{"credentialsType":
+       "password","password"},"infoRequested":["accountProfile","legacyTreeRestore","b2Profile",
+       "marketing"]}` gives a new `authToken` and `challenge:{challengeType:"totp",
+       smsFallbackAllowed:false}`.
+     - The same call with `credentials:{"credentialsType":"totp","code":"<6 digits>",
+       "enableTrustedClient":false}` gives the final `authToken`, a `clientToken` (`ct_1_...`),
+       `isAuthenticated:true`, `scope:[{scopeType:"signedIn"}]` and `info.accountProfile`
+       (`accountId`, `clusterNum`, `authSetting`) and `info.legacyTreeRestore`:
+       `treeBrowsingUrl` (the tree host, `tree-ams5-0002.secure.backblaze.com`), `restoreInfoUrl`
+       (`https://ca003.secure.backblaze.com/api/restoreInfo`) and `restoreUrl`
+       (`.../api/restore_proxy`).
+     - Every later call sends the final session `authToken` bare in `Authorization` and
+       `Account-Id: <accountId>` (not on `upload_restore_stats`). The `clientToken` is not used.
+  2. **`POST https://ca003.secure.backblaze.com/api2/list_b1_computers?cluster_num=003&
+     bz_device_id=restoreclient&bz_user_id=<accountId>`**, empty body. Reply: an array, one object
+     per computer: `display_name` (`<host>_YYYY_MM_DD`), `hguid`, `host_os`, `license_state`,
+     `has_private_encryption`, `num_files_backed_up`, `num_bytes_backed_up`,
+     `num_files_selected_for_backup`, `num_bytes_selected_for_backup`, `num_files_remaining`,
+     `num_bytes_remaining`, `last_backup_date_milllis` (sic), `oldest_deleted_file_date`,
+     `mime_type`, `volume_id`, `fully_qualified_file_name`, `volatile_file_id`, `dot`, `dot_dot`,
+     `size_in_bytes`.
+  3. **`POST <treeBrowsingUrl>/api2/user_b1_build_file_tree`** (23 calls in the capture), the
+     first of which makes the server set `JSESSIONID`; **the app sends that cookie back on every
+     later call and the selection lives in that server session**. Common body fields: `action`,
+     `beginBackupTime:"begin"`, `lastBackupTime:"now"`, `clusterNum`, `hguid`, `dataType:"json"`,
+     `hexTopLevelDriveName:""`.
+     - `load_tree` (+ `folderId`, `loadingNumOfFiles:"0"`, `reload`; the first call is `folderId:
+       "0"`, `reload:true`): `{clusterNum, displayLimit, folderList:[{folderId:"fd6", folderName,
+       isHidden}], hguid, nextFolderId, overLimit}`. The root of a Windows host is the drive
+       (`C:`), then `users`, and so on. Folder ids are `fd<N>`.
+     - `folders_and_files` (same fields): `{b1FileInfoForDisplayTable:{displayLimit,
+       displayLimitMsg ("more..." on a long list), fileList (null or an array), lastFileInfo, msg,
+       overLimit}, userB1FolderResponse:{as above}}`. A `fileList` item: `fid` (16 hex fileId),
+       `filename`, `rawFilename`, `path`, `displayPath` (`C:\users\...`), `parentId`, `sizeLong`,
+       `sizeMBStr`, `modTimeMs`, `userModTimeStr`, `userTimeZoneOffsetMs`, `contentType`,
+       `status`, `canDownload`, `canPreview`, `canShare`, `isHidden`, `readyToStream`, `msg`.
+     - `update_folder` (`folderId`, `checked`) and `update_file` (`fileId`, `checked`): `{
+       checkBoxInfoList:[{id,status}], msg, selectedBytes, selectedBytesStr, selectedFiles,
+       selectedFilesStr}`. (What the `status` numbers mean is not settled: a ticked file showed 2.)
+     - `assign_restore_id_and_create_candidate_list` (no `hexTopLevelDriveName`): `{clusterNum,
+       hguid, hunkInfo:{hunks:{},size:0}, lastModifiedDateTime, reason:"initializingCandidateList",
+       restoreId, status:false}`. `restoreId` is `v1_c003_h<hguid>_scr_d<date>_m<time>_t<16 hex>`.
+     - `user_b1_candidate_list_status` (`restoreId`; no `dataType`, no `hexTopLevelDriveName`),
+       polled; `reason:"uploadingHunk"`, `status:false` until `reason:"uploadedHunk"`,
+       `status:true`, `hunkInfo:{hunks:{"001":{id,sizeBytes,url}},size:1}`.
+  4. **Candidate list: `GET <hunk url>`** (`https://f003.backblazeb2.com/file/
+     b2-restoreCandidateList-003/<hguid>/<restoreId>/bzhnk000.dat?Authorization=3_..._dnld`;
+     only Host, User-Agent and Accept are sent; the query token authorises it). Framing:
+     `bzhnk001t_aaaaaa`, `bzhnkZZA` + 16-digit decimal total length, `bzhnk001` + 16-digit decimal
+     zip length, `bzhnkZZB`, the zip, `bzhnksha` + 40 hex SHA-1 **of the zip alone**, `bzhnkend`.
+     The zip holds `candidate_list.txt`: one line per file, 11 tab-separated columns: `1`, `5`,
+     `s--`, fileId (16 hex), `k0_n<5 hex>`, fguid (83 chars), SHA-1 (40 hex), create (16 hex),
+     modification (16 hex), size, path. (Time units of the two hex columns are not decoded.)
+  5. **`POST https://api003.backblazeb2.com/api/download_b1_files_from_vault`**: `{"accountId",
+     "clusterNum","hguid","listOfFileIdsToRestore":[{"fguid","sha1"}],"version":"10.0.4.1081"}`.
+     Reply `application/zip`: `<fguid>.dat` holding **the plain file bytes** (SHA-1 equal to the
+     candidate line's) and `response.json` `{"listOfFileIdsToRestore":[{"aesIv":null,"aesKey":
+     null,"code":"ok","fguid","reason":"ok","result":true}]}`. The `aesKey`/`aesIv` members
+     are null for a host without a private encryption key.
+  6. **`POST https://api003.backblazeb2.com/api2/upload_restore_stats`** `{accountId, restoreId,
+     hguid, os, method:"app", startTimeMillis, finishTimeMillis, restoreSuccess,
+     filesSelectedForRestore, filesSuccessfullyRestored, filesFailedToRestore,
+     bytesSelectedForRestore, bytesSuccessfullyRestored, bytesFailedToRestore, corruptedFiles,
+     corruptedBytes, missingChunks, systemInfo:{exe.arch, exe.version, hw.cpu.brand_string,
+     hw.memsize, hw.model, os.type, os.version, storage:[...]}}` gives `{"successful":true}`.
+  - **Not known (UNKNOWN or ASSUMED).** What the vault returns for a host with a private
+    encryption key (the request then carries it; `aesKey`/`aesIv` are probably set) is not
+    captured: `restore-account` refuses such a computer. How many files the app puts in one
+    `listOfFileIdsToRestore` (one seen; Glaze sends one per request, ASSUMED to be accepted),
+    large files (parts), a macOS host's tree root and path spelling, the `os` value for macOS,
+    the Mac Restore App's `clientType`, and whether the candidate list ever has several hunks.
+    The `has_private_encryption` field and the stats `systemInfo` keys beyond `exe.*` and
+    `os.type` are filled only as far as `restore-account` knows them.
   - The transport has shipped since 9.0.1.778; earlier restore apps used `bzftp`.
-  - Since 10.0.1 the app has no bzff decoder. It checks chunks by `fguid` + SHA-1 and stores hunks
-    as `.zip` files, so the vault response is probably server-packaged (unverified).
   - The tree request carries the PEK when the account has one, and `beginDate` / `endDate`
-    must be sent in a fixed, locale-independent format.
+    must be sent in a fixed, locale-independent format (REPORTED).
   - History in [client-revisions.md](client-revisions.md) §4.10.
 
 Full detail in [capture-log.md](capture-log.md) §8.
