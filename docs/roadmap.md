@@ -35,7 +35,7 @@ outside work (captures, accounts, Apple enrolment).
 | B8 | Local decryption on restore for Backblaze (vault download) | P2 | L | Blocked on F1/F3 | The privacy gain Backblaze turned down |
 | B9 | Rolled-back state detection (Safety Freeze equivalent) | P1 | M | Open | Refuse to publish an index older than the published catalog |
 | B10 | Round trip back to the official client: a fresh official install inherits a computer Glaze backs up | P0 | M | Done 2026-12-11 | P13 in [protocol-parity.md](approach/protocol-parity.md#production-results-2026-12-11): the official client continued without uploading anything again |
-| B11 | Dashboard details from Glaze: drive name (`Drive_Unknown`), progress after a takeover, `onlinename` format, `clientversion.xml` | P1 | M | Open | R3 to R6 in the parity results |
+| B11 | Dashboard details from Glaze: drive name, progress after a takeover, `onlinename` format, `clientversion.xml` | P1 | M | In progress | Drive name done (P14: `Macintosh HD`); R4 to R6 open in the parity results |
 
 ### Engine (Rust)
 
