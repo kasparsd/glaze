@@ -791,3 +791,45 @@ Glaze still needs to demonstrate that a new file uploaded with the recovered
 chunk envelope appears in the Backblaze restore tree and can be retrieved on a
 clean machine. The test must also establish the inner records and catalog steps
 needed for a single-file and a multi-chunk restore.
+
+## 9. Catalog, volume and restore unknowns (2026-12-11)
+
+Analysis of the machine 1, 2 and 3 flow files and `bzdata` snapshots, plus static analysis of the
+Windows client 10.0.4.1081 (`bztransmit.exe`, `bzrestore.exe`). Only shapes, lengths and synthetic
+values are recorded here. No tokens, emails or keys.
+
+**Seen in the captures.**
+- `filecheck` replies that were not clean: machine 3 six times (11:26 to 15:14 UTC), machine 2 once
+  (08:33 UTC), and in the restore-side flows of machine 3. Shape: one
+  `<verify_failed filename="bz_done_<date>_1.bzff" reason="wrong_size_bz_comb_<n>"/>` with `<n>` the
+  server's stored comb size. All of them followed an inherit that appended two fake bloat lines to an
+  old day's `bz_done`. The client did nothing about it. No `bzcomb_shrunk`,
+  `remove_from_all_bzdone` or `*_out_in_all_bzdone` line appears in any flow (grep over all flow files:
+  0 hits for `shrunk_on_client`).
+- Four rebuilds of an unchanged day that came out 1 to 3 bytes smaller, each fixed by one bloat line
+  (+82 to +161 bytes).
+- Day names `20261209` and `20261211` only (first 15 days after install).
+- `lastbackup` moving on passes that uploaded no file.
+- No file name with an upper-case extension, a leading dot or several dots in any `bz_done`.
+
+**Settled by the binary, not on the wire** (details and evidence labels in
+[spec.md section 9](spec.md)): the extension rule, the day-rounding rule after day 15, the
+smaller-comb path, the heal pass and its instruction kinds, the PEK restore path, the `Drive_<n>`
+volume name.
+
+### Experiments for what is still open
+
+All run against a test account on the Docker Wine machines through mitmproxy (never against a real
+account, and do not touch `glaze-bzwine2`, `glaze-bzwine3` or `glaze-emu` while the benchmark runs;
+use a fresh container).
+
+| # | Unknown | Experiment | What to look at |
+|---|---|---|---|
+| E1 | `remove_from_all_bzdone`: when the server sends it | Needs a server-side action, so first ask whether Backblaze support can mark a test host frozen. Without it, replace the `filecheck` reply with a rewritten one in a mitmproxy addon (`<remove_from_all_bzdone bzfileid_short="<16 hex of a real fileId>" backupdatetime="<14 digits>"/>`, and a `safety_frozen` value other than `not_frozen` in `sync_host_info`) | `bztransmit` log lines "datacenter told me", `bzreports/bzlist_bzdone_remove_fileids.txt`, whether the `bz_done` loses the line, a `upload_healing_report` request |
+| E2 | The server's reply to a smaller comb (`bzcf_shrunk_on_client`); whether a stale comb freezes the host | On a test host, edit the local `bz_done` to drop its last line and force `-prepare_bzcombs` with the bloat step disabled (or rewrite the comb in a mitmproxy addon to be 10 bytes shorter) and let it send | the `upload_bzcomb` reply body, the next `sync_host_info` reply's `safety_frozen`, the next `filecheck` |
+| E3 | Day name after 15 days | Take a test install, set the container clock (`faketime`, or shift the VM clock) to day 16 or later, run one pass on each of days 16 to 31 and one day later in the month | `bz_done_*` file names and the "rounded_down" / "TARGET" log lines; expected buckets 13, 17, 21, 25, 29 |
+| E4 | Vault reply for a PEK host | Set a private encryption key on a test account, back up one file, restore it with the Restore App under mitmproxy; repeat with a wrong passphrase | Request has `passphrase`; reply `aesKey` / `aesIv` null; the zip holds plain text; wrong-passphrase `code` and `reason` strings |
+| E5 | Server effect of a detached volume | Add a second Wine drive (a second `Z:` mapping), include it, run a pass, then unmap it and run passes for 1, 3 and 10 days of container clock | testimony replies; the dashboard's computer page wording; any mail; `bzdefcon.xml` `vol_defcon_level` |
+| E6 | How the macOS client names a volume in its log | Run the macOS client on a test account with an external disk | `bzlogs` lines with the mount name; `bzfilelists` file names; testimony `mountPointNameHex` decoded |
+| E7 | When the server reflects `lastbackup` | Send `sync_host_info` repeatedly with controlled `lastbackup` values (a test host, mitmproxy replay with edits): older than the stored one, equal, newer, a pass with no upload | `inherit_backup_state_info_secure` `last_backup_date_gmt` after each |
+| E8 | Extension rule samples | On the Windows client back up `FILE.TXT`, `.bashrc`, `a.b.`, `x.tar.gz` and a name with a 120-byte extension | the 5th column of the new `bz_done` lines |

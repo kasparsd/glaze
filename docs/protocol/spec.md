@@ -547,8 +547,36 @@ re-running 2FA) → `get_b1_upload_urls` (rotating pod targets, primary + fallba
   or accounts (REPORTED,
   [source](https://www.reddit.com/r/backblaze/comments/tgmy51/_/i13f41t/)).
 - **The request is now known** (CONFIRMED, 24 captured): see [section 9](#9-what-the-client-publishes-after-a-pass).
-  It names every comb the client sent. A non-clean reply (`bzcomb_shrunk`,
-  `remove_from_all_bzdone`) was never seen: UNKNOWN beyond the paragraph above.
+  It names every comb the client sent. A non-clean reply **was** captured (2026-12-11, three
+  machines): `file_check_is_clean="false"` with `<verify_failed ... reason="wrong_size_bz_comb_<n>"/>`
+  lines; see [section 9, `filecheck`](#filecheck). The two instruction kinds above
+  (`bzcomb_shrunk`, `remove_from_all_bzdone`) were never seen on the wire. What the client does
+  with each is read from the Windows 10.0.4.1081 binary in section 9; in short, the client acts on
+  any non-clean reply **only in a safety-freeze healing pass**, never in an ordinary pass.
+- **`remove_from_all_bzdone`** (static analysis of `bztransmit.exe` 10.0.4.1081,
+  `_RunFileCheckThenSelfHealIfNeeded`; never seen on the wire).
+  - *Shape* (CONFIRMED in code). One line per fileId, with two attributes: `bzfileid_short`
+    (16 hex characters, the fileId as in `bz_done` column 7) and `backupdatetime` (14 digits,
+    `YYYYMMDDHHMMSS`). Anything else is logged as `bad remove_from_all_ idlen` /
+    `datetimelen` and skipped.
+  - *When the client sends it:* it never does. It is a **server to client** instruction inside
+    the `filecheck` reply. When the server sends it is UNKNOWN; REPORTED: when its bz_done
+    entry names a file the datacenter cannot find (the "Self Healing Purge" above).
+  - *What the client does* (CONFIRMED in code; the exact effect on each file is INFERRED from
+    the log strings): it logs `WARNING: during self healing datacenter told me (hguid=...) to purge out
+    this bzfileid_short=... from all my bz_done files, including large files that reference it`,
+    writes the ids to `bzreports/bzlist_bzdone_remove_fileids.txt`, and removes those fileIds from
+    every local `bz_done_*.dat` file (`BzTransmitToFix.cpp`: "found %d bz_done_ files, will remove
+    %d bzFileIds from them"). Files that still exist on disk are queued to be uploaded again
+    (`bz_tofix`), the others go to a to-be-deleted list (`Count of Self Healing Files :
+    countRequested countToFix countToBeDeleted`). It then reports what it could not fix with
+    `POST api2/upload_healing_report` (`ReportSelfHealingFailedFileIdList`).
+  - *Gate* (CONFIRMED in code): the handler is reached only from `DoSafetyFreezeHealingPass`,
+    which `bztransmit -fixsafetyfreeze` runs when `sync_host_info` returns a `safety_frozen` value
+    other than `not_frozen`, or when the client's own bz_comb sanity check fails. In every capture
+    `safety_frozen` was `not_frozen`, so no instruction was ever acted on.
+  - *Glaze:* never apply it. See R22 in [protocol-parity.md](../approach/protocol-parity.md).
+  - *To settle:* experiment E1 in [capture-log.md section 9](capture-log.md#9-catalog-volume-and-restore-unknowns-2026-12-11).
 - **What this means for Glaze.** A client must not skip uploads because `filecheck`
   said "clean", and must not apply `remove_from_all_bzdone` to state it doesn't
   keep as `bz_done`. The Rust engine sends the check after a comb and only reads the
@@ -704,9 +732,25 @@ decrypted by the server and needs no key on the client.)
      bytesSelectedForRestore, bytesSuccessfullyRestored, bytesFailedToRestore, corruptedFiles,
      corruptedBytes, missingChunks, systemInfo:{exe.arch, exe.version, hw.cpu.brand_string,
      hw.memsize, hw.model, os.type, os.version, storage:[...]}}` gives `{"successful":true}`.
-  - **Not known (UNKNOWN or ASSUMED).** What the vault returns for a host with a private
-    encryption key (the request then carries it; `aesKey`/`aesIv` are probably set) is not
-    captured: `restore-account` refuses such a computer. How many files the app puts in one
+  - **A host with a private encryption key (PEK), CONFIRMED in code, not on the wire.** The
+    Windows Restore App (`bzrestore.exe` 10.0.4.1081, `HandleResponseChunk` and the hunk request
+    builder) behaves as follows:
+    - The request gets one more member, `"passphrase":"<the PEK>"`, added only when the user has
+      entered a key (the app shows `CEnterPrivateEncryptionKeyDlg`, "Private Encryption Key is
+      required" and "Invalid Private Encryption Key").
+    - In the reply, each file's `code` is `ok`, `retry` or `unavailable`; anything else is
+      logged as `Unrecognized chunk code`. For `ok` the app reads `aesKey` and `aesIv`; if **either
+      is non-empty it stops with `Can't decrypt the chunk.`** The app contains no code that uses them.
+    - So the app **does not decrypt locally.** For a PEK host the datacenter decrypts with the
+      passphrase it was sent and returns plaintext, as it does for a host without a key
+      (`aesKey`/`aesIv` null). INFERRED from this, not seen on the wire: that the reply is a zip
+      with the plain file exactly as for a no-key host. The members `aesKey`/`aesIv` look like a
+      leftover of an older design in which the client decrypted.
+    - Consistent with this: the file tree request also carries the PEK (REPORTED, section 6 below).
+    - UNKNOWN: the reply to a **wrong** passphrase (`code`/`reason` strings), and whether the
+      macOS Restore App differs (same transport since 9.0.1.778, ASSUMED same).
+    - To settle: experiment E4 in [capture-log.md section 9](capture-log.md#9-catalog-volume-and-restore-unknowns-2026-12-11).
+  - **Still not known (UNKNOWN or ASSUMED).** How many files the app puts in one
     `listOfFileIdsToRestore` (one seen; Glaze sends one per request, ASSUMED to be accepted),
     large files (parts), a macOS host's tree root and path spelling, the `os` value for macOS,
     the Mac Restore App's `clientType`, and whether the candidate list ever has several hunks.
@@ -830,18 +874,83 @@ entry is `# bzindex_sha1_<SHA-1 of the body>__bz_done_sha1_<SHA-1 of the whole c
 newline, then the **body**: every line of the `bz_done` file, in order, cut from 14 columns to 12
 (drop the creation and modification times; replace the path with its extension, the text after
 the last `.` of the last path component, else `.`); `#` lines are left out; every line ends in a
-newline. Checked on 2,000 files with unicode names and `-`, `!`, `=` lines. A name that starts with
-a dot or has an upper-case extension is UNKNOWN (kept as written).
+newline. Checked on 2,000 files with unicode names and `-`, `!`, `=` lines.
+
+**The extension column (static analysis of `bztransmit.exe` 10.0.4.1081, function at RVA `0x168570`
+that builds the index; no wire sample has an upper-case or dot-first name, so every rule below is
+CONFIRMED in code, ASSUMED on the wire):**
+- The client scans the path **backwards from its end** for a `.`, and stops at a tab, `/` or
+  `\`. A name with no `.` in its last component gets the extension `.` (this one is also
+  CONFIRMED on the wire: `codesigningrootr45[0]` gives `.`).
+- The text after the `.` is the extension, **lower-cased by a 256-entry table that maps only ASCII
+  `A`-`Z`** to `a`-`z` (bytes of 128 and above are untouched). `FILE.TXT` gives `txt`.
+- A name that starts with a dot (`.bashrc`) gives `bashrc`: the scan finds the leading dot and
+  takes what follows. `archive.tar.gz` gives `gz`.
+- A name that ends in a `.` (empty extension) gives `.`, as a missing one does.
+- The scan has a bound (a `0x64` = 100 constant is compared against the scan position); its exact
+  meaning is UNRESOLVED. In practice: an extension further than about 100 bytes from the end of
+  the path was not examined, and probably gives `.`.
+- Glaze differs (lower-case and empty extension): R20 in
+  [protocol-parity.md](../approach/protocol-parity.md).
 
 **A comb is never smaller than the last one sent for its day** (the client's log: "the final
-bz_comb (N bytes) is same or larger than previous bz_comb (M bytes)"). If the new comb would be
-smaller, the client appends `#` bloat lines to the `bz_done` file and rebuilds ("NOW_BLOATING"):
+bz_comb (N bytes) is same or larger than previous bz_comb (M bytes)"). If the new comb would not be
+larger, the client appends **one** `#` bloat line to the `bz_done` file and rebuilds ("NOW_BLOATING"):
 `# + b-- <time> r_h<hguid>_f----------------_d--------_m------_c<cluster>_v-------_t---- u-- 0123456789abcdef k-_n----- g<39 hex> <ms hex16> <same> - 1 C:\zzz_bloat_yyy\0000000000000000\<32 hex>`.
-The previous size is kept in `bz_sent/bz_done_<date>_1_stats.xml`. Glaze keeps the bloat in its
-index and adds it to the comb only (ASSUMED harmless; the official client also writes it into the
-local file). Why a smaller comb matters, and what the server does with one: UNKNOWN beyond the
-`bzcomb_shrunk` lines of the `filecheck` reply. When the day's `bz_done` file name is rolled to a
-new day: UNKNOWN (the first file of a client was named for the install date).
+The previous size is kept in `bz_sent/bz_done_<date>_1_stats.xml` (`numbytesbzcf`). Glaze keeps the
+bloat in its index and adds it to the comb only (ASSUMED harmless; the official client also writes
+it into the local file and lists it in `bzreports/bzlist_bzdone_bloat.txt`, one line per event:
+`<YYYYMMDDHHMMSS> bz_done_<date>_0.dat_bloated_<n>_lines`).
+
+**Why a smaller comb happens (CONFIRMED on the wire and in logs; machines 1 and 3, 2026-12-10/11).**
+All four captured cases (`NOW_BLOATING` in `bztransmit` logs) were **a rebuild that came out 1 to 3
+bytes smaller**: 1322 to 1321, 185306 to 185305, 188069 to 188066, 1737 to 1736. In the first
+case `bz_done` was 934 bytes before and after. The comb holds a zlib-compressed copy of the whole
+file plus a record line stamped with the build time, so rebuilding the same content can give a
+slightly smaller output. The client's fix was one bloat line each time: +95, +161, +82 and +96
+bytes (one iteration, "WARNING_MODERATE_iterations"). The bloat loop stops with an error after 50
+iterations (CONFIRMED in code, `cmp iteration, 0x32`). A genuinely shorter `bz_done` (lines
+removed by a self-heal, an inherit from an older state, a restored snapshot) takes the same path.
+
+**What the server does with a smaller comb (INFERRED from the client binary, never seen on the
+wire):** it refuses it. `TransmitBzCombInstanceToDataCenter` compares the `reason` of the
+`upload_bzcomb` reply with `bzcf_shrunk_on_client`; on a match it logs "Safety freeze pending: the
+bzcomb on the client is smaller than in the data center" and reports the transmission as failed
+because the bz_done shrank. The client's own check (`SanityCheckBzCombInventories`, run against
+`bz_comb_inventory`) uses the same words: "Server bzcombs larger than client
+(bzcf_shrunk_on_client)", "Server bzcombs smaller than client", "bz_combs on server but not client
+(bzcf_missing_on_client)", "Client bz_dones without stats files". Whether the refused comb
+is dropped or stored, the exact reply text, and whether the host is then reported
+`safety_frozen` by `sync_host_info` are UNKNOWN. Experiment E2 in
+[capture-log.md section 9](capture-log.md#9-catalog-volume-and-restore-unknowns-2026-12-11).
+
+**When a new catalog day starts (CONFIRMED on the wire for the first 15 days; the rule after day 15
+is CONFIRMED in code only).** The day in `bz_done_YYYYMMDD_0.dat` and `bz_comb_YYYYMMDD_1.bzcf` is
+**not** the date of the lines. The client names the file for today's UTC date, then runs
+`RoundDownBzDoneFileNameToReasonableOddDayInPlace` on the name:
+- **Up to 15 days after installation** (`days since install <= 15`): an even day-of-month is
+  rounded down to the odd day before it (`RoundDownBzDoneFileNameToNearestOddDayInPlace`). Observed:
+  2026-12-10 gave `bz_done_20261209_0.dat` ("rounded_down_a ... from 20261210 to 20261209", on every
+  pass that day; the first pass, 23:06 UTC on the installation day, already created `20261209`
+  for lines stamped `20261210`) and 2026-12-11 stayed `20261211` ("did_not_round_down_a"). So a
+  catalog "day" lasts **two days** in the first fortnight.
+- **After 15 days:** a 31-entry table maps the day of the month to a bucket start: days 1-4 give
+  1, 5-8 give 5, 9-12 give 9, 13-16 give 13, 17-20 give 17, 21-24 give 21, 25-28 give 25 and
+  29-31 give 29 (table read from the binary at RVA `0x756370`; the formula is
+  `4*floor((day-1)/4)+1`). So a day lasts **four days**, about eight files a month, always named
+  with an odd day. Then (CONFIRMED in code, UNVERIFIED on the wire): if the file for today's own
+  name already exists, it is used unchanged ("WOULD have rounded down ... not modifying because
+  origBzDoneFileNameAlreadyExists"); otherwise the client walks from today's day down to the
+  bucket start, and if a `bz_done` file of one of those days exists it uses it, unless it is
+  300 MiB (`0x12c00000`) or more, in which case it keeps today's name ("TOO_BIG"); with no
+  existing file it creates the bucket-start name. The same rounding runs when `x` lines
+  (rollback) and `-` lines (deleted files) are appended. The hard stop remains the 2 GB
+  `bz_done_too_big` pause.
+- Every captured file name agrees with this (machine 1: `20261209`, `20261211`; machines 2 and 3
+  after inheriting machine 1: the same two names, and a pass on the inheriting machine keeps
+  appending to `20261211`).
+- Glaze names the file by the date of each line, so its combs differ in name and number: R21.
+- To settle the after-day-15 rule: experiment E3.
 
 ### `bz_comb_inventory`
 
@@ -868,8 +977,57 @@ Multipart, no `Authorization`. Fields: `version`, `bzchk` (`1234`), `hguid`, `bz
 One `verify` for every day that has a sent comb (earlier days too). `crcbzff` is the chunk's own
 trailer value (CONFIRMED against the capture: 4275245238 for a chunk whose last four bytes read
 back to the same number). The same numbers are in `bz_sent/*_stats.xml`. Reply: `<filecheckresponse><metainfo bypass="false" hguid=".."
-file_check_is_clean="true" safety_frozen="not_frozen" /></filecheckresponse>`. A reply that is not
-clean was never seen (UNKNOWN; see section 5 for what the client binary suggests).
+file_check_is_clean="true" safety_frozen="not_frozen" /></filecheckresponse>`.
+
+**A reply that is not clean (CONFIRMED on the wire: machine 2 once, machine 3 on 6 passes between 11:26 and 15:14
+UTC, 2026-12-11; 429 replies to bursts are a different thing).**
+```
+<filecheckresponse>
+<metainfo bypass="false" hguid=".." file_check_is_clean="false" safety_frozen="not_frozen" />
+<verify_failed filename="bz_done_<date>_1.bzff" reason="wrong_size_bz_comb_<n>" />
+</filecheckresponse>
+```
+- `<n>` is the **size the server holds** for that day's comb (its `bz_comb_inventory`
+  `sizeInBytes`; the captures show 3424 and 4752). The client's `numbytesbzcf` for that day was different (4733 and 5982): so
+  **the server compares the `verify` numbers with its stored comb, at least the size**, and names
+  the first day that does not match, with one `verify_failed` per failing day (only one day
+  failed in every capture). Whether it also compares `sha1_bzcf`, `numbytes_bzindex`,
+  `sha1_bzindex` and `crcbzff`, and which other `reason` strings exist, is UNKNOWN. There is no
+  `failure_reason` attribute; the client code looks for one but takes `none` when it is missing.
+- **How it happened.** Both machines had just inherited a backup (the official Inherit Backup
+  State). The inherit step appends two fake bloat lines to each inherited `bz_done`
+  (`BzHttp_AddFakeBloatLinesToBzDoneFile`, "added 2 bloat lines"), so the local `bz_done` of the old
+  day grew (7772 to 10230 bytes on machine 2) and its stats file now claims a larger comb than
+  the server holds. The next passes "reviewed 1 bzdone files" (today's only) and never rebuilt or
+  re-sent the old day, so the mismatch stayed. The `numbytes_bzindex` value in the request was an
+  implausible 46372610 (the same number is in machine 1's stats file for another day; INFERRED a client
+  artefact of the inherit); the server named only the size.
+- **What the client does: nothing.** No retransmission, no `safety_frozen`, no log line beyond the
+  XML; machine 3 sent the same non-clean check on every pass from 11:26 to 15:14 UTC and kept
+  re-sending the other day's comb and the extras on schedule. The reason is CONFIRMED in code:
+  the `verify_failed` and `bzcomb_shrunk` handlers exist only inside
+  `_RunFileCheckThenSelfHealIfNeeded`, which is reached only from `DoSafetyFreezeHealingPass`
+  (a safety freeze). In the ordinary `-verify_bzcombs` step the reply is only logged. What the
+  handlers do when they run (INFERRED from the strings; never executed in a capture):
+  - `verify_failed` lines: for each `filename` the client logs "because we modified a bz_done_",
+    writes `bzreports/bzlist_bzdone_retransmit.txt`, then runs
+    `IfWeHaveLocallyModifiedBzDoneThatHaveNotBeenSent_SendThem` and, when that reports "fully
+    synced", clears its `CurrentBzCombs` and `UploadedBzCombs` tables so every comb is rebuilt.
+  - `bzcomb_shrunk` lines (`filename` is `bz_done_..._1.bzff` or `bz_comb_..._.bzcf`): the client
+    downloads the server's copy of that day's `bz_done`
+    (`AttemptToDownloadFromServerOneBzDoneFile_AndUseItToRepairLocalBackupState`) and uses it as
+    its own, then reports "unfrozen" or "in safety freeze". A host with a private encryption key is
+    skipped ("cannot yet auto fix Safety Frozen hguids with PrivateEncryptionKeysSet").
+  - `age_bzstorageid_out_in_all_bzdone` and `age_bzcvt_out_in_all_bzdone` lines (`instruction_datetime`,
+    `bzstorageid` or `bz_cvt`): purge every `bz_done` line that points at a retired storage id
+    or vault (`HealingDoOnlyOnce_Age_bzstorageid_OutFromBzDoneFiles`).
+  - `remove_from_all_bzdone` lines: see section 5.
+- **The "compaction" or "clean" pass** that section 5 expected is, as far as the binary and the
+  captures show, **not a separate request**: the clean-up of a client's state is exactly the
+  instruction kinds above, delivered in the `filecheck` reply and acted on in the healing pass.
+  The client has no endpoint for "compact the catalog". No such instruction was ever delivered:
+  every captured reply was clean, an HTTP 429, or the single `verify_failed` shape above.
+- **For Glaze:** treat a non-clean reply as information, not as an order (R22).
 
 ### `upload_backup_state_extras`
 
@@ -914,13 +1072,13 @@ CONFIRMED *in code* but ASSUMED on the wire unless marked):
 |---|---|---|
 | `bzVolumeGuid` | `v` + 3-hex short id + a 24-character id made like an hguid (the id is made once per volume and kept) | format CONFIRMED (Windows sample `v0006207041630016326a4230111`); that the id is not derived from the disk CONFIRMED |
 | short id | the boot volume is `000`; the next volume `001`, then up; `999` is skipped and the counter wraps to `001` above `ff9` | CONFIRMED in code |
-| `mountPointNameHex` | hex of the mount path with a trailing separator: `2f` for `/`, hex of `/Volumes/Photos SSD/` for a drive | CONFIRMED in code. The official client sends hex(`Drive_<n>`) instead when the user has a private encryption key; Glaze does not (UNKNOWN whether the server treats `/` specially) |
+| `mountPointNameHex` | hex of the mount path with a trailing separator: `2f` for `/`, hex of `/Volumes/Photos SSD/` for a drive | CONFIRMED in code. **When the user has a private encryption key (PEK) the official client sends hex(`Drive_<n>`) instead, for every volume, included or not, with `<n>` a decimal counter from 1 in list order** (CONFIRMED in code: `DoHttpPostHostTestimony` in `bztransmit.exe`, the same predicate as "user has a passphrase set"; never seen on the wire, no PEK host was captured). Reason, INFERRED: the datacenter must not see the folder or drive names of a host whose file names it cannot read. Glaze has no PEK support and does not do this (R23). Without a PEK the hex of the mount path is sent (`C:\\` on Windows, CONFIRMED on the wire) |
 | `typeOfVolumeTwoCharCode` | `gm` for every volume Glaze reports (`em` empty, `tm` Time Machine, `bc` Boot Camp are not sent) | CONFIRMED for `gm`; others not built |
 | `top_level_drive_name_hex` | testimony: hex of the boot volume's name. `sync_host_info`: the same hex, or `none` when the name is empty or `none`. macOS: `Macintosh HD` unless exactly one entry of `/Volumes` holds a `System` folder, which names it. Windows: `none` | CONFIRMED in code; Windows `none` CONFIRMED on the wire. Glaze sent `none` on every platform before |
 | `<mountpoint>` on macOS | `type` `Internal` for the boot volume, `Network` when `statfs` says not local, else `External`; `filesystem` the real name from `statfs` (`apfs`, `exfat`); `user_readable_name` the volume's own name; `boot_drive`; real total and free bytes | shape INFERRED from the writer. Calling every local non-boot volume `External` is ASSUMED (the client asks the OS whether it is internal) |
 | `<mountpoint>` on Windows | `type="Fixed"`, `user_readable_name="C:"`, `filesystem` empty | `Fixed` and `C:` CONFIRMED (capture); the empty filesystem is ASSUMED |
 | unselected volume | listed with `vol_is_included_in_backup="false"`, zero counts and `latest="never"` | CONFIRMED |
-| detached volume | stays listed; its last-seen time and sizes stay as last seen | CONFIRMED client side; the server's effect is UNKNOWN |
+| detached volume | stays listed in `bzvolumes.xml` and in the testimony; its last-seen time and sizes stay as last seen (`lastTimeVolumeWasSeenAttachedGmtMillis`, `numBytesFreeOnVolume`, `numBytesUsedOnVolume`, `numBytesTotalOnVolume`). The client also tracks it in `bzreports/bzdefcon.xml`: per volume `vol_defcon_level` (5 = healthy), `vol_last_seen_in_days`, `vol_last_filelisted_in_days`, `vol_last_file_pushed_in_days`, `mountPointPathHex` | CONFIRMED client side (code and the files on machine 3). What the server does with it (dashboard wording, any warning mail after N days, whether it keeps the volume's files) is UNKNOWN; experiment E5 |
 
 Where the ids live: the official client writes `bzdata/bzvolumes.xml`,
 `bzdata/bzvol_system_volume/bzvol_id.xml` (boot) and `<mount>/.bzvol/bzvol_id.xml` on every other
@@ -931,7 +1089,7 @@ so a reformatted drive, or the drive read on another computer, gets a new id. Th
 that goes into the extras zip is the same file. Which volume a file belongs to is its path: a file
 under a drive's mount point is that drive's, every other file is the boot volume's. The
 official client writes `bz_done` paths for other drives as absolute `/Volumes/<name>/...` paths
-(INFERRED; how the log names the volume is UNKNOWN). Glaze's guids changed on 2026-12-11: before
+(INFERRED). **How the client log names a volume.** Windows, CONFIRMED in logs (machine 3, 2026-12-11): by its mount path, `mountPointPath=C:\`, `mountName=C:\`, `defcon_volume_index=0`, the per-volume list file `bzfilelists/<bzVolumeGuid>_c____filelist.dat`, and "Connected and selected hard drive state: YesBackedUp_con,gm,t3u2,C:\__NotBackedUp_..." (the type code `gm` is in it). The `bz_done` paths use the same `C:\...` spelling. macOS: UNKNOWN (no macOS capture); experiment E6. Glaze's guids changed on 2026-12-11: before
 that it sent `v` + 27 hex derived from the hguid, which the dashboard listed as `Drive_Unknown`.
 Whether the new values change that label is the production check; the findings rank the
 `<mountpoint>` name and filesystem and `top_level_drive_name_hex` as the likely causes.
@@ -947,6 +1105,18 @@ the likely reason production listed its computer with `last_backup_date_gmt="0"`
 on production `last_backup_date_gmt` of both captured machines equalled the `lastbackup` of a
 sync (the one after the last pass that uploaded data). One later sync of a machine whose pass
 sent only `=` lines and a comb was not reflected: UNKNOWN which condition the server applies.
+
+**What the official client does (CONFIRMED on the wire, machines 2 and 3, 2026-12-11).** `lastbackup`
+is the end time of the last **completed pass**, not of the last upload. It advances on every
+hourly pass, including passes that uploaded nothing and only re-sent the comb (machine 3, 12:27 UTC
+sync: `lastbackup` about 12:27:09 UTC with no `upload_batch_of_files` in the window, only
+`get_b1_upload_urls`, `host_testimony` and `upload_bzcomb`). The value the server returns as
+`last_backup_date_gmt` in `inherit_backup_state_info_secure` equalled the most recent sync's
+`lastbackup` in all five comparisons (three hosts, two machines). So the server reflects the last
+sync it accepted; the "not reflected" case above is therefore more likely a Glaze-side difference
+(the sync was sent with an older `lastbackup`, because Glaze only moves it after a pass that
+uploaded data: R24) than a server rule. That reading is INFERRED; the server's own condition, if
+any, stays UNKNOWN until experiment E7 is done.
 
 ### What "Inherit Backup State" is built from (structure CONFIRMED)
 
