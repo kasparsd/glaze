@@ -82,31 +82,31 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
    extensions other than `.txt` always compress (Glaze: no), and the compressibility test (Glaze:
    zlib on the first 64 KiB under 90%). Capture: random and text files of 9, 10, 11, 850, 900, 950
    bytes with extensions `.bin`, `.log`, `.csv`, `.json`, `.jpg`, `.zip`.
-3. **`=` details.** Built (spec §4). Unknown: which time column is dashed on `=` lines (the capture
+4. **`=` details.** Built (spec §4). Unknown: which time column is dashed on `=` lines (the capture
    excerpts show one), two identical files in one batch (Glaze uploads both), a source path that
    was deleted, whether large files qualify, and why one pass wrote a second `= dp-` line for 76
    files seconds after their `+`.
-4. **Deletion check details.** Built to the capture. Unknown: the skip conditions beyond the 24 h
+5. **Deletion check details.** Built to the capture. Unknown: the skip conditions beyond the 24 h
    stamp (one young `bz_done` file, no volume file list), what a rule change that excludes backed
    up files writes, and `x` (expiry) lines. The deletion stamp starts at the first pass, as in the
    capture.
-5. **Long paths (CONFIRMED under Wine, UNKNOWN on Windows).** A file whose full path is 272
+6. **Long paths (CONFIRMED under Wine, UNKNOWN on Windows).** A file whose full path is 272
    characters (over MAX_PATH 260) was skipped at every pass with "could not read file,
    skipping", no line, retried each pass. Glaze reads and uploads it. Whether real Windows
    reads `\\?\` paths is unknown.
-6. **Day roll.** The first log was named `bz_done_20261209_0.dat` though its lines are dated
+7. **Day roll.** The first log was named `bz_done_20261209_0.dat` though its lines are dated
    20261210, and a new file `bz_done_20261211_0.dat` started at 00:44 UTC on 2026-12-11 after the
    older file's `bz_comb` was sent. The client has `RoundDownBzDoneFileNameToReasonableOddDayInPlace`
    with an unknown rule. Glaze names files by each line's UTC date and the `!`/part lines follow
    the first part's day. Not matched: the naming and when a new file starts.
-7. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze writes
+8. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze writes
    the pass's chunk-header time on all lines of a pass. Not changed.
-8. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
+9. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
    per path, parts take the following ids). Glaze: a counter seeded at `unix_ms * 1000`. Both
    are accepted by production; nothing shows that the size matters. Left as is. Evidence that
    would settle it: a Glaze backup that fails or is pruned oddly because of the ids, or the
    server-side consumer's documentation.
-9. **Backblaze cannot inherit a Glaze backup (REPORTED by the coordinator, from production
+10. **Backblaze cannot inherit a Glaze backup (REPORTED by the coordinator, from production
    `inherit_backup_state_info_secure`).** The reply lists each computer with `hguid`,
    `onlinename`, `bzlicense`, `has_private_encryption_key`, `last_backup_date_gmt`, `plat`,
    `support_inherit`, `reason_not_supported`. The official hosts say `support_inherit="true"`;
@@ -118,7 +118,7 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
    `host_testimony`, `clientversion.xml` or `bz_comb`) is what sets it; (c) `onlinename` is the
    plain `nqhost`, official `<hostname>_YYYY_MM_DD`, Glaze a random 12-hex id. Not built: each
    needs its body captured (`bzbackup_state_extras.zip` is in the snapshots, unread).
-10. **Requests Glaze does not send at all** (endpoint map): `upload_backup_state_extras`,
+11. **Requests Glaze does not send at all** (endpoint map): `upload_backup_state_extras`,
    `clientversion.xml`, `host_testimony`, `bz_comb_inventory`, `filecheck`, `upload_bzcomb`
    (gated).
 
@@ -359,6 +359,17 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      uploaded: lines it can't parse (version 4 and others), deleted, expired and incomplete paths,
      and files that changed or are missing. Anything still on disk is uploaded again under its
      old id. Nothing is dropped from the log.
+   - **Found on the first production run (2026-12-11).** (1) Paths: Glaze keyed its index and wrote
+     its log with `\\?\C:\...`, the official client with `C:\...`, so no inherited row matched and
+     3,341 files were uploaded again under new ids; fixed (spec §8, "Paths"; existing Windows
+     indexes keep the old spelling and must be inherited again). (2) `ibs_code`: an inherited host
+     sends the code from `bzhost_testimony_x.xml` in every `sync_host_info`; Glaze sent `none` and
+     got `ibs_err=incorrect_ibs_code` and `bz_cvt=no_cvt`. It is now read at inherit and sent. The
+     HTTP 500 `interrupted` refusals of that run (batches of 194 to 369 files, all four targets)
+     came after that reply; whether the code is their cause is NOT established. The batches were
+     well formed (index and chunk SHA-1s, ids unique, sorted, none zero); `f0000000000000000` in
+     their fguid is the official batch form (spec §2), not a bad id. (3) An mtime-only change of
+     an inherited file now logs `= dp-` with the old fguid, found in the log, and uploads nothing.
    - **Still blocked: publishing `bz_comb`** ([capture-plan E1](../protocol/capture-plan.md);
      `Error::BzCombUnverified`). Glaze uploads chunks under the official ids and keeps the
      continued log locally, but Backblaze's catalog (web restore, version pruning, mobile apps)

@@ -587,6 +587,7 @@ struct Plan {
     cluster: String,
     nqhost: String,
     account_id: String,
+    ibs_code: Option<String>,
     key_pem: String,
     ids: IdMap,
     last_assigned: Option<u64>,
@@ -879,6 +880,7 @@ fn make_plan(req: &ApplyRequest<'_>, store: &Store) -> Result<Plan, ApplyError> 
         cluster,
         nqhost,
         account_id: idf.account_id.unwrap_or_default(),
+        ibs_code: idf.ibs_code.clone(),
         key_pem,
         ids,
         last_assigned,
@@ -1042,6 +1044,8 @@ fn write_all(
         license: None,
         endpoints,
         host_public_key_pem: Some(plan.key_pem.clone()),
+        // Sent as `ibs_code` in every sync_host_info; `none` for a host that has none.
+        ibs_code: plan.ibs_code.clone(),
     };
     let record = serde_json::json!({
         "v": 1,

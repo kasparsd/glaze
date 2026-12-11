@@ -186,7 +186,11 @@ function innerProblem(hguid: string, c: { typeDigit: number; fileId: bigint | nu
   return null;
 }
 
-const BATCH_LIMIT_TEST_AID = 20_000_000;
+/** Test aid (BZ_DEBUG routes): refuse every `upload_to_vault`, as production refuses an oversized body, until disarmed. */
+let refuseVault = false;
+export function setRefuseVault(on: boolean): void { refuseVault = on; }
+
+const BATCH_LIMIT_TEST_AID = 16_000_000;
 
 /** Returns why a batch would be refused, or null if the pod would accept it. */
 function validateBatch(body: Buffer, t: live.WriteToken): { reason: string } | { fguid: string; chunks: live.IncomingChunk[] } {
@@ -238,7 +242,7 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
   const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   // Production refused a 26,219,065-byte batch with `content_length_greater_than_maximum` and
   // accepted 15,000,825 bytes (capture, 2026-12-11); its limit lies between. 20,000,000 here is
-  // a test aid inside that gap, so a client that sends a file too big for a batch fails locally.
+  // a test aid inside that gap (a full batch is about 15.0 MB plus records), so a client that sends a file too big for a batch fails locally.
   if (body.length > BATCH_LIMIT_TEST_AID) {
     return xmlResponse(res, 400, { result: 'false', reason: 'content_length_greater_than_maximum' });
   }
@@ -277,6 +281,9 @@ r.post('/api/upload_to_vault', (req: Request, res: Response, next: NextFunction)
   const fguid = text('fguid') ?? '';
   const chunk = parts?.find((p) => p.name === 'bzdata')?.data;
   const fail = (why: string): void => xmlResponse(res, 400, { result: 'false', reason: 'interrupted', glaze_detail: why });
+  if (refuseVault) {
+    return xmlResponse(res, 400, { result: 'false', reason: 'content_length_greater_than_maximum' });
+  }
   if (!chunk || chunk.length < 80 + 9) return fail('missing or short bzdata');
   if (!/^4_h[0-9a-f]{24}_f[0-9a-f]{16}_d[0-9]{8}_m[0-9]{6}_c[0-9]{3}_v[0-9]{7}_t[0-9]{4}$/.test(fguid)) return fail('bad fguid');
   if (!fguid.endsWith('_' + t.cvt)) return fail('fguid does not carry the issued cvt');

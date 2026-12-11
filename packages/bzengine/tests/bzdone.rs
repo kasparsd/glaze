@@ -592,3 +592,22 @@ fn a_large_file_finished_after_midnight_logs_its_parts_and_record_in_the_day_it_
     assert_eq!(last.action, Action::Reassembled);
     assert_eq!(&last.timestamp[..8], "20261208");
 }
+
+#[test]
+fn a_medium_file_refused_once_still_goes_alone_by_vault_when_retried() {
+    let e = env();
+    let m = e.data.join("m.bin");
+    std::fs::write(&m, vec![9u8; 500]).unwrap(); // medium for these options
+    upload(&e, &[&m], WHEN, |_| true);
+    assert_eq!(e.ix.counts().unwrap().rejected, 1);
+    // The next pass: whatever the index does with the refused file, it must plan as vault.
+    scan_paths(&e.ix, std::slice::from_ref(&m), &excludes()).unwrap();
+    let c = e.ix.counts().unwrap();
+    eprintln!("pending {} rejected {}", c.pending, c.rejected);
+    let mut job = UploadJob::plan_at(&e.ix, HGUID, &keys().public_key, &opts(), WHEN + 60)
+        .unwrap()
+        .expect("the refused file is retried");
+    assert!(job.plan_of(0).vault);
+    let sealed = job.seal(0, &HashSet::new()).unwrap();
+    assert!(sealed.vault && sealed.entries.len() == 1);
+}

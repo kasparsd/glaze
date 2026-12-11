@@ -116,6 +116,13 @@ pub struct LiveIdentity {
     /// older Glaze form, which a Glaze server still accepts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_public_key_pem: Option<String>,
+    /// The "inherit backup state" code the official client sends as `ibs_code` in every
+    /// `sync_host_info` (`ibs_` and 24 hex), taken from `bzhost_testimony_x.xml` by
+    /// `bzclient inherit`. `None` is the official client's `none` (a host that never inherited).
+    /// Sending `none` for a host that has one makes production answer `ibs_err=incorrect_ibs_code`
+    /// and `bz_cvt=no_cvt` (CONFIRMED, 2026-12-11 capture of an inherited host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ibs_code: Option<String>,
 }
 
 impl std::fmt::Debug for LiveIdentity {
@@ -570,6 +577,7 @@ impl LiveClient {
                         crate::crypto::export_public_key_spki_pem(&rsa::RsaPublicKey::from(&k)).ok()
                     })
             },
+            ibs_code: None,
         };
         self.endpoints = eps;
         self.identity = Some(id.clone());
@@ -618,6 +626,11 @@ impl LiveClient {
         let id = self.require_identity()?;
         let nqhost_hex = livewire::hex_ascii(&id.nqhost);
         let try_lic = if try_to_use_license { "true" } else { "false" };
+        // A caller that has no code of its own (`"none"`) sends the identity's.
+        let ibs_code = match (ibs_code, id.ibs_code.as_deref()) {
+            ("none", Some(own)) => own,
+            (given, _) => given,
+        };
         // Field order and values as the official 10.0.4.1081 client sends them on a first
         // backup (CONFIRMED, capture 2026-12-10). The progress fields (totfiles … backup_stage)
         // are reported, not acted on, as far as we know; Glaze sends the fresh-install values.

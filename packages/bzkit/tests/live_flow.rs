@@ -282,6 +282,7 @@ async fn upload_reports_every_target_failure() {
     let uri = server.uri();
     let id = bzkit::live_client::LiveIdentity {
         host_public_key_pem: None,
+        ibs_code: None,
         account_id: "a".into(),
         cluster_num: "000".into(),
         hguid: "0123456789abcdef01234567".into(),

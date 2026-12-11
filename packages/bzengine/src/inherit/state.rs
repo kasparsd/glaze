@@ -148,6 +148,10 @@ pub(crate) struct IdentityFiles {
     pub cluster: Candidates,
     pub nqhost: Option<String>,
     pub account_id: Option<String>,
+    /// `ibs_code` in `bzhost_testimony_x.xml`: `ibs_` and 24 hex on a host that used "Inherit
+    /// Backup State", `none` otherwise (CONFIRMED, official sync_host_info sends it). `None` here
+    /// for `none` or anything that doesn't have that shape.
+    pub ibs_code: Option<String>,
     /// The cluster authority URL in `bzinstall.xml`, to compare with the one Glaze derives.
     pub ca_url: Option<String>,
     pub install_dir: Option<PathBuf>,
@@ -187,6 +191,12 @@ pub(crate) fn find_in(candidates: &[PathBuf], name: &str) -> Option<PathBuf> {
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
 }
 
+/// `ibs_` followed by 24 lowercase hex.
+pub(crate) fn valid_ibs_code(c: &str) -> bool {
+    c.strip_prefix("ibs_")
+        .is_some_and(|h| h.len() == 24 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 pub(crate) fn read_identity_files(bzdata: &Path, candidates: &[PathBuf]) -> IdentityFiles {
     let mut out = IdentityFiles::default();
     if let Some(t) = read_small(&bzdata.join("bzreports").join("bzhost_testimony_x.xml")) {
@@ -199,6 +209,7 @@ pub(crate) fn read_identity_files(bzdata: &Path, candidates: &[PathBuf]) -> Iden
                 .and_then(|h| hex::decode(h).ok())
                 .and_then(|b| String::from_utf8(b).ok())
                 .filter(|s| !s.is_empty());
+            out.ibs_code = attr(e, "ibs_code").filter(|c| valid_ibs_code(c));
         }
     }
     if let Some(path) = find_in(candidates, "bzinstall.xml") {

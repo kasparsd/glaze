@@ -32,6 +32,7 @@ NQIDAQAB
 const HGUID: &str = "a1b2c3d4e5f60718293a4b5c";
 const CLUSTER: &str = "003";
 const HOST: &str = "test-machine_2026_01_01";
+const IBS: &str = "ibs_0123456789abcdef01234567";
 
 fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
@@ -729,4 +730,91 @@ fn it_never_signs_in_or_opens_a_connection() {
     let o = official();
     let r = apply(&o, "inh").unwrap();
     assert_eq!(r.server, "http://127.0.0.1:9");
+}
+
+/// The official client sends `ibs_code` in every sync_host_info. A host that inherited has one in
+/// its testimony file; sending `none` instead made production answer `incorrect_ibs_code`
+/// (CONFIRMED, 2026-12-11), so the identity keeps it.
+#[test]
+fn the_ibs_code_of_an_inherited_host_is_kept_in_the_identity() {
+    let o = official();
+    let f = o.bzdata.join("bzreports").join("bzhost_testimony_x.xml");
+    let t = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(
+        &f,
+        t.replace("plat=", &format!("ibs_code=\"{IBS}\"\n plat=")),
+    )
+    .unwrap();
+    apply(&o, "inh").unwrap();
+    let id = Store::at(&o.data)
+        .existing_profile("inh")
+        .unwrap()
+        .identity()
+        .unwrap();
+    assert_eq!(id.ibs_code.as_deref(), Some(IBS));
+
+    // A host that never inherited says `none`, or nothing usable: no code.
+    let o = official();
+    let f = o.bzdata.join("bzreports").join("bzhost_testimony_x.xml");
+    let t = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, t.replace("plat=", "ibs_code=\"none\"\n plat=")).unwrap();
+    apply(&o, "inh").unwrap();
+    let id = Store::at(&o.data)
+        .existing_profile("inh")
+        .unwrap()
+        .identity()
+        .unwrap();
+    assert_eq!(id.ibs_code, None);
+}
+
+/// A file taken over whose modification time moved but whose bytes did not is not uploaded; the
+/// official client logs `=` with flags `dp-`, the path's own fileId and the old line's fguid.
+#[test]
+fn an_mtime_only_change_logs_an_equals_line_with_the_old_fguid_and_uploads_nothing() {
+    let o = official();
+    apply(&o, "inh").unwrap();
+    let p = Store::at(&o.data).existing_profile("inh").unwrap();
+    let ix = p.index().unwrap();
+    let ex = Excludes::with_defaults(&[], &[]).unwrap();
+    let s = scan::scan(&ix, std::slice::from_ref(&o.tree), &ex).unwrap();
+    assert_eq!(s.touched, 1);
+    assert!(
+        !ix.pending()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p.ends_with("touched.txt")),
+        "nothing to upload for touched.txt"
+    );
+    let dir = bzdone::log_dir(&p.root);
+    bzdone::sync_files(&ix, &dir, true).unwrap();
+    let mut eq = Vec::new();
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        if e.file_name().to_string_lossy().ends_with(".dat") {
+            for l in std::fs::read_to_string(e.path()).unwrap().lines() {
+                let c: Vec<&str> = l.split('\t').collect();
+                if c.len() == 14 && c[1] == "=" && c[13].ends_with("touched.txt") {
+                    eq.push(c.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+    assert_eq!(eq.len(), 1, "{eq:?}");
+    let c = &eq[0];
+    assert_eq!(c[2], "dp-");
+    assert_eq!(c[4], fguid(2), "the fguid of the line that uploaded it");
+    assert_eq!(c[6], format!("{:016x}", 2), "the same fileId");
+    assert_eq!(c[8], hex::encode(sha1(b"touched!!")));
+}
+
+#[test]
+fn a_verbatim_windows_path_is_written_the_way_the_official_client_writes_it() {
+    use bzengine::profile::simplify_verbatim as s;
+    assert_eq!(
+        s(r"\\?\C:\users\x\f.txt").as_deref(),
+        Some(r"C:\users\x\f.txt")
+    );
+    assert_eq!(s(r"\\?\UNC\srv\share\f").as_deref(), Some(r"\\srv\share\f"));
+    assert_eq!(s(r"C:\users\x"), None);
+    assert_eq!(s(r"\\?\Volume{1234}\x"), None);
+    assert_eq!(s("/Users/x"), None);
 }

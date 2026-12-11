@@ -298,7 +298,7 @@ async function checkInherit(): Promise<void> {
     [[1, keep], [2, edit], [3, touched], [4, path.join(files, 'never-uploaded.txt')]].map(([i, p]) => `${hex16(i as number)}\t${p}\n`).join(''));
   fs.writeFileSync(path.join(bzdata, 'bzbackup', 'bzlastassignedfileid.dat'), 'f'); // last assigned id 15, no newline
   fs.writeFileSync(path.join(bzdata, 'bzreports', 'bzhost_testimony_x.xml'),
-    `<?xml version="1.0" encoding="UTF-8" ?>\n<content_testify>\n<host_testimony\n hguid="${hguid}"\n cluster_num="${cluster}"\n nqhost_hex="${Buffer.from('e2e-official-host').toString('hex')}"\n plat="win32" />\n</content_testify>\n`);
+    `<?xml version="1.0" encoding="UTF-8" ?>\n<content_testify>\n<host_testimony\n hguid="${hguid}"\n cluster_num="${cluster}"\n nqhost_hex="${Buffer.from('e2e-official-host').toString('hex')}"\n ibs_code="ibs_0123456789abcdef01234567"\n plat="win32" />\n</content_testify>\n`);
   fs.writeFileSync(path.join(install, 'bzinstall.xml'),
     `<bzinstall>\n<bzuniqueid hguid="${hguid}"/>\n<bzcluster bzcaurl="https://ca${cluster}.backblaze.com" cluster_num="${cluster}"/>\n</bzinstall>\n`);
   fs.writeFileSync(path.join(install, 'userPub.pem'), publicPem);
@@ -315,7 +315,8 @@ async function checkInherit(): Promise<void> {
   const inhPrefix = path.join(inhData, 'prefixes', 'inh');
   const logDir = path.join(inhPrefix, 'bzdata', 'bzbackup', 'bzdatacenter');
   check(fs.readFileSync(path.join(logDir, 'bz_done_20260101_0.dat'), 'utf8') === log, 'the official log is copied byte for byte');
-  const inhId = JSON.parse(fs.readFileSync(path.join(inhPrefix, 'live-identity.json'), 'utf8')) as TestIdentity & { host_public_key_pem?: string; nqhost?: string };
+  const inhId = JSON.parse(fs.readFileSync(path.join(inhPrefix, 'live-identity.json'), 'utf8')) as TestIdentity & { host_public_key_pem?: string; nqhost?: string; ibs_code?: string };
+  check(inhId.ibs_code === 'ibs_0123456789abcdef01234567', "the host's ibs_code is kept (the official client sends it in every sync_host_info)");
   check(inhId.hguid === hguid && inhId.host_public_key_pem === publicPem && inhId.endpoints.cluster_hosts && inhId.nqhost === 'e2e-official-host', 'the identity is the official one (hguid, host public key, host name)');
   check(!fs.existsSync(path.join(inhPrefix, 'keys', 'pek_private.der')), 'no private key is invented or copied');
   r = bz(['--prefix', 'inh', 'inherit', ...common], {}, inhData);
@@ -359,7 +360,19 @@ async function checkInherit(): Promise<void> {
   const newer = fs.readdirSync(logDir).filter((f) => /^bz_done_\d{8}_0\.dat$/.test(f) && f !== 'bz_done_20260101_0.dat').sort()
     .map((d) => fs.readFileSync(path.join(logDir, d), 'utf8')).join('');
   const nl = newer.split('\n').filter(Boolean).map((l) => l.split('\t'));
-  check(nl.length === 2 && nl.every((c) => c[1] === '+' && c[4].startsWith(`4_h${hguid}_`)) && new Set(nl.map((c) => parseInt(c[6], 16))).size === 2, "Glaze's own log lines follow, under the official hguid", newer);
+  const plus = nl.filter((c) => c[1] === '+');
+  const equals = nl.filter((c) => c[1] === '=');
+  check(plus.length === 2 && plus.every((c) => c[4].startsWith(`4_h${hguid}_`)) && new Set(plus.map((c) => parseInt(c[6], 16))).size === 2, "Glaze's own '+' lines follow, under the official hguid", newer);
+  // The mtime-only change is a `=` line (`dp-`) against the old line: same fileId, old fguid, nothing uploaded.
+  const oldFguid = `4_h${hguid}_f${hex16(3)}_d20260101_m000000_c${cluster}_v0312050_t0050`;
+  check(equals.length === 1 && equals[0][2] === 'dp-' && equals[0][4] === oldFguid && parseInt(equals[0][6], 16) === 3 && equals[0][13] === touched, "an mtime-only change logs `= dp-` with the old fguid and fileId", newer);
+  // Every path is in the index once: a second spelling of a path would re-upload the whole backup under new ids.
+  const inhDb = new DatabaseSync(path.join(inhPrefix, 'index.sqlite'), { readOnly: true });
+  const paths = (inhDb.prepare('SELECT path FROM files ORDER BY path').all() as Array<{ path: string }>).map((r) => r.path);
+  const idRows = inhDb.prepare('SELECT path, file_id FROM file_ids WHERE part = 0 ORDER BY file_id').all() as Array<{ path: string; file_id: number }>;
+  inhDb.close();
+  check(paths.length === 4 && new Set(paths).size === 4 && paths.every((p) => p === path.join(files, path.basename(p))), `the index holds each path once, as the official log spells it (${paths.length} rows)`);
+  check(idRows.length === 5 && idRows.every((r) => paths.includes(r.path) || r.file_id === 4), 'every fileId belongs to an indexed path (or is the one never uploaded)');
 }
 
 type SigninEvent = { event: string; [k: string]: unknown };
@@ -643,7 +656,7 @@ async function checkSizes(): Promise<void> {
   fs.writeFileSync(small, 'a small file, batched\n');
   // Above 15,000,000 bytes and up to 100 MiB: whole, alone, by upload_to_vault (a file up to
   // 15,000,000 bytes would be batched with the small file instead).
-  fs.writeFileSync(medium, crypto.randomBytes(16 * 1024 * 1024));
+  fs.writeFileSync(medium, crypto.randomBytes(25 * 1024 * 1024)); // the size production refused as a batch
   // Just over 100 MiB, so it is large: eleven parts of 10 MiB (the last is 1 MiB + 1 byte).
   // A repeating block keeps it quick to compress.
   fs.writeFileSync(large, Buffer.alloc(100 * 1024 * 1024 + 1).fill(crypto.randomBytes(4096)));
@@ -676,7 +689,7 @@ async function checkSizes(): Promise<void> {
 
   // A second version of the medium file reuses its fileId under a new timestamp.
   const v1 = fs.readFileSync(medium);
-  fs.writeFileSync(medium, crypto.randomBytes(16 * 1024 * 1024));
+  fs.writeFileSync(medium, crypto.randomBytes(25 * 1024 * 1024)); // the size production refused as a batch
   r = bz(['--prefix', 'sizes', 'backup', dir]);
   check(r.ok && /1 batch\(es\) accepted/.test(r.out), 'sizes: only the changed file uploads again', r.out);
   rows = chunkRows(hguid);
@@ -702,13 +715,27 @@ async function checkSizes(): Promise<void> {
     check(r.ok && fs.readFileSync(outOld).equals(v1), 'sizes: the old version still restores, from the same fileId', r.out);
   }
 
+  // A medium file the pod refused once is retried by vault on the next pass, not as a batch
+  // (production: a retried 25 MiB file went out as upload_batch_of_files and was refused again).
+  const retried = path.join(dir, 'retried.bin');
+  fs.writeFileSync(retried, crypto.randomBytes(25 * 1024 * 1024));
+  await fetch(`${URL_}/debug/refuse-vault/1`, { method: 'POST' });
+  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  check(!r.ok || /[1-9]\d* refused/.test(r.out), 'sizes: the pod refuses the medium file once', r.out);
+  await fetch(`${URL_}/debug/refuse-vault/0`, { method: 'POST' });
+  r = bz(['--prefix', 'sizes', 'backup', dir]);
+  check(r.ok && /1 batch\(es\) accepted .* 0 refused/.test(r.out), 'sizes: the refused medium file is retried and goes by vault', r.out);
+  const outRetried = path.join(tmp, 'sizes-restored-retried');
+  r = bz(['--prefix', 'sizes', 'restore', retried, '--to', outRetried]);
+  check(r.ok && sameBytes(outRetried, retried), 'sizes: the retried medium file restores byte-exact', r.out);
+
   // A copy at a new path uploads nothing: one `=` line (flags d--, its own fileId, the original's
   // fguid), and it restores byte-exact from the original's chunk.
   const copy = path.join(dir, 'small-copy.txt');
   fs.copyFileSync(small, copy);
   r = bz(['--prefix', 'sizes', 'backup', dir]);
   check(r.ok && !/[1-9]\d* refused/.test(r.out), 'sizes: the copy is backed up without a refusal', r.out);
-  check(chunkRows(hguid).length === 14, 'sizes: the copy uploads no chunk');
+  check(chunkRows(hguid).length === 15, 'sizes: the copy uploads no chunk');
   done = doneLines();
   const original = done.find((c) => c[1] === '+' && c[13]!.endsWith('/small.txt'))!;
   const eq = done.filter((c) => c[1] === '=');

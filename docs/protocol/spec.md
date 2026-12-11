@@ -651,6 +651,7 @@ one machine; ASSUMED means inferred. No value is recorded here, only the shape.
 | cluster | testimony `cluster_num`; `bzinstall.xml` `<bzcluster cluster_num bzcaurl>`; `bzdc_synchostinfo.xml`; fguid `_c003` | 3 digits | CONFIRMED |
 | host name (nqhost) | testimony `nqhost_hex` = hex of `bzinfo.xml` `myidentity online_hostname` | hex | CONFIRMED |
 | host public key | `<install>/userPub.pem` (not in `bzdata`) | SPKI PEM, 451 bytes, ends with a newline; byte-identical to the `bzpostp` part sent in `sync_host_info` | CONFIRMED |
+| `ibs_code` | `bzreports/bzhost_testimony_x.xml` `ibs_code=`; `ibs_` + 24 hex on a host that used Inherit Backup State, `none` otherwise (the install dir name `bzinherit/unpack_<ts>_ibs_<code>` carries it too) | sent as the `ibs_code` field of every `sync_host_info`. `none` from a host that has a code: `ibs_err=incorrect_ibs_code`, `bz_cvt=no_cvt`, `bz_upload_url=no_url` in the reply (CONFIRMED, Glaze run 2026-12-11, flows). The reply's `ibs_hint` names the nqhost it expected | CONFIRMED |
 | host private key | not on disk | the only PEM in the install is `userPub.pem`; binaries mention `set_pek`, `has_pek`, `lock_PEK`, `/api/hostkey` | absent CONFIRMED; Backblaze-side escrow ASSUMED |
 | sign-in or client token | not on disk | none found | ASSUMED (absence) |
 | cached write token | `bzdata/bzdc_synchostinfo.xml` | last `sync_host_info` reply: `bz_auth_token` (82 chars), `bz_cvt`, `bz_upload_url`, `hexAccountId`, `bzuserid`, `emailaddr`, `bzlogin`, `safety_frozen` | CONFIRMED; short-lived, not imported |
@@ -664,6 +665,12 @@ one machine; ASSUMED means inferred. No value is recorded here, only the shape.
 **Authentication needs only the public key.** `sync_host_info` with `bzauthenticatemethod=actualkey`,
 the key as `bzpostp`, and no Authorization header returns a fresh write token (CONFIRMED in the
 capture). So taking over a host needs no password, sign-in or stored token.
+
+**Paths.** The official client records and logs plain paths (`C:\users\...`). Rust's `canonicalize`
+returns `\\?\C:\...` on Windows; Glaze strips that prefix (`profile::simplify_verbatim`) so its
+index keys and its `bz_done` lines spell a path the way the official log does. An inherited index
+is keyed by the log's spelling, so a different spelling made every inherited row an orphan and
+re-uploaded the backup under new fileIds (found 2026-12-11).
 
 **What `inherit` does with it** is in
 [protocol-parity.md](../approach/protocol-parity.md#inheriting-a-backup-from-the-official-client).

@@ -58,6 +58,40 @@ pub fn valid_name(name: &str) -> bool {
 /// # Errors
 /// If the current directory can't be read (for a relative path).
 pub fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    canonical_raw(path).map(|p| simplified(&p))
+}
+
+/// On Windows, `canonicalize` returns the `\\?\C:\...` form; the official client records and
+/// logs `C:\...`, so an inherited index (and the `bz_done` lines Glaze writes) must use that.
+/// Elsewhere the path is returned as is.
+fn simplified(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(s) = p.to_str().and_then(simplify_verbatim) {
+            return PathBuf::from(s);
+        }
+    }
+    p.to_path_buf()
+}
+
+/// `\\?\C:\dir\f` becomes `C:\dir\f` and `\\?\UNC\server\share\f` becomes
+/// `\\server\share\f`; anything else is `None`, to stay as it is. A plain path past 260
+/// characters still opens: Rust's `std::fs` adds the prefix itself for long paths.
+#[must_use]
+pub fn simplify_verbatim(p: &str) -> Option<String> {
+    let out = if let Some(unc) = p.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        let rest = p.strip_prefix(r"\\?\")?;
+        let b = rest.as_bytes();
+        if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return None;
+        }
+        rest.to_string()
+    };
+    (!out.contains('/')).then_some(out)
+}
+
+fn canonical_raw(path: &Path) -> std::io::Result<PathBuf> {
     if let Ok(c) = std::fs::canonicalize(path) {
         return Ok(c);
     }
@@ -1112,6 +1146,7 @@ pub async fn recover(
         endpoints,
         // The host key the server holds for this backup (its escrow key's public half).
         host_public_key_pem: host_rec["hostPublicKey"].as_str().map(str::to_string),
+        ibs_code: None,
     };
     live.identity = Some(id.clone());
     let hguid = id.hguid.clone();

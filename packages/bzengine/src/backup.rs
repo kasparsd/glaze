@@ -305,8 +305,10 @@ pub async fn upload_pass(
                 // official client sends it (CONFIRMED, 10.0.4.1081 capture): its fguid carries
                 // the chunk's own fileId and the chunk header's date and time. Everything else
                 // is a bz_many_files_2 batch (fileId 0).
-                let vault =
-                    sealed.entries.len() == 1 && sealed.parts.first().is_some_and(|p| p.large);
+                // The plan decides: a large-file part or a whole file above the batch limit
+                // goes alone by vault (`sealed.vault`); a 25 MiB file sent as a batch is
+                // refused by production (HTTP 400 content_length_greater_than_maximum).
+                let vault = sealed.vault && sealed.entries.len() == 1;
                 let result = if vault {
                     let entry = &sealed.entries[0];
                     live.upload_to_vault(&hs, &order, |t| {

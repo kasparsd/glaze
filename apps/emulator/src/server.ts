@@ -11,7 +11,7 @@ import control from './routes/control.ts';
 import storage from './routes/storage.ts';
 import restore from './routes/restore.ts';
 import * as livestore from './lib/livestore.ts';
-import live from './routes/live.ts';
+import live, { setRefuseVault } from './routes/live.ts';
 import glaze from './routes/glaze.ts';
 import * as authStore from './auth/store.ts';
 import { config as authConfig } from './auth/router.ts';
@@ -59,6 +59,7 @@ app.get('/', (_req: Request, res: Response) => res.json({
 // Debug state lists accounts, hosts and chunks (and the legacy store's tokens): never on by
 // default, since a self-hosted server may face the internet. BZ_DEBUG=1 for tests and dev.
 if (process.env.BZ_DEBUG === '1') {
+  app.post('/debug/refuse-vault/:on', (req: Request, res: Response) => { setRefuseVault(req.params.on === '1'); res.json({ refusing: req.params.on === '1' }); });
   app.get('/debug/state', (_req: Request, res: Response) => res.json({ ...store.snapshot(), live: livestore.snapshot(), auth: authStore.snapshot() }));
 }
 

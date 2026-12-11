@@ -752,7 +752,7 @@ impl Index {
         timestamp: &str,
     ) -> Result<bool> {
         let chunks = self.latest_version(path)?;
-        let (Some(chunk), Some(row)) = (chunks.first(), self.get(path)?) else {
+        let Some(row) = self.get(path)? else {
             return Ok(false);
         };
         let file_id: Option<i64> = self
@@ -769,12 +769,23 @@ impl Index {
         let Ok(sha1) = <[u8; 20]>::try_from(sha1) else {
             return Ok(false);
         };
-        if chunks.len() != 1
-            || chunk.sealed_key.len() != crate::index::NATIVE_VERSION_TAG_SIZE
-            || chunk.batch_fguid.is_empty()
-        {
-            return Ok(false);
-        }
+        // The fguid of the earlier upload: from the chunk Glaze wrote, or, for a path taken over
+        // from the official client (`inherit` keeps no chunk rows), from the log line that
+        // uploaded it (the official client does the same: it names the old line's fguid).
+        let target = match chunks.first() {
+            Some(chunk)
+                if chunks.len() == 1
+                    && chunk.sealed_key.len() == crate::index::NATIVE_VERSION_TAG_SIZE
+                    && !chunk.batch_fguid.is_empty() =>
+            {
+                file_fguid(&chunk.batch_fguid, chunk.file_id, &chunk.stamp)
+            }
+            Some(_) => return Ok(false),
+            None => match self.logged_whole_fguid(path, file_id, &sha1)? {
+                Some(t) => t,
+                None => return Ok(false),
+            },
+        };
         let facts = FileFacts {
             path,
             #[allow(clippy::cast_sign_loss)]
@@ -784,10 +795,39 @@ impl Index {
             #[allow(clippy::cast_sign_loss)]
             mod_ms: (stat.mtime_ns / 1_000_000).max(0) as u64,
         };
-        let target = file_fguid(&chunk.batch_fguid, chunk.file_id, &chunk.stamp);
         let line = deduplicated(&facts, sha1, &target, timestamp, true);
         self.log_done(&timestamp[..8], std::slice::from_ref(&line))?;
         Ok(true)
+    }
+
+    /// The fguid of the log line that last stored `path` whole (`+` or `=`, `k0_n00000`, the
+    /// same fileId and plaintext SHA-1), if there is one. Used for a path whose chunk rows Glaze
+    /// does not have.
+    fn logged_whole_fguid(
+        &self,
+        path: &str,
+        file_id: i64,
+        sha1: &[u8; 20],
+    ) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT line FROM done_log WHERE substr(line, -length(?1) - 1) = char(9) || ?1 \
+             ORDER BY rowid DESC",
+        )?;
+        let mut rows = stmt.query([path])?;
+        let want_sha = hex::encode(sha1);
+        while let Some(r) = rows.next()? {
+            let line: String = r.get(0)?;
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() == 14
+                && matches!(f[1], "+" | "=")
+                && f[7] == "k0_n00000"
+                && f[8] == want_sha
+                && i64::from_str_radix(f[6], 16).ok() == Some(file_id)
+            {
+                return Ok(Some(f[4].to_string()));
+            }
+        }
+        Ok(None)
     }
 
     /// The official client's "check for deleted files": at most once per 24 hours
