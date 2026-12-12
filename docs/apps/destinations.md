@@ -177,7 +177,7 @@ setup.
 
 ## Status and issues that depend on the destination
 
-Implemented: only the Backblaze rule in the last row and the engine's `unverified` condition. The rest are Future.
+Implemented: only the Backblaze rule in the last row. The rest are Future.
 
 | Issue | When | Copy and action |
 |---|---|---|
@@ -185,7 +185,7 @@ Implemented: only the Backblaze rule in the last row and the engine's `unverifie
 | Certificate changed | fingerprint differs from the trusted one | error, stops uploads: "Home server's identity changed." Review, Trust, or Sign out. |
 | Sign-in locked | 10 wrong passwords in 15 min | only shown during sign-in; backups continue |
 | Server storage full | the server refuses uploads for space | open: needs a defined refusal code from the server |
-| Restore unavailable | Backblaze, until the engine fix | **Implemented as a state:** the app never says "backed up" for a Backblaze-only destination ("Uploaded to Backblaze"). The Restore page explanation is Future |
+| Restore unavailable | Backblaze, until the engine fix | **Implemented as a state:** the app never says "backed up" for a Backblaze-only destination ("Uploaded to Backblaze"). The Restore page explanation is Future. The engine no longer reports an `unverified` health condition (restore is verified on production) |
 
 ## iOS
 

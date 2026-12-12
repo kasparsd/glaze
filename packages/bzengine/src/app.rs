@@ -18,7 +18,6 @@ pub const HEALTH_CONDITIONS: &[&str] = &[
     "moved",
     "recovery",
     "catalog",
-    "unverified",
     "stale",
     "pending",
     "rejected",
@@ -54,7 +53,7 @@ impl ConditionKind {
 
 /// The kind of a condition name. Unknown names are problems.
 ///
-/// * problem: `unregistered`, `moved`, `recovery`, `catalog` (overdue), `unverified`, `stale`,
+/// * problem: `unregistered`, `moved`, `recovery`, `catalog` (overdue), `stale`,
 ///   `rejected`, `unreadable`, `bzdone` (the backup log disagrees with its files, would shrink, or
 ///   skipped a path), `full_disk_access`, `drives` (absent past the grace period)
 /// * progress: `pending`
@@ -218,9 +217,6 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
             "recovery",
             "recovery key not set up (data key escrowed with server)".into(),
         ));
-    }
-    if inputs.backblaze {
-        conditions.push(("unverified", "Backblaze destination: pod acknowledgement confirms transport only; restore is unverified".into()));
     }
     let watching_catalog = inputs.registered && !inputs.backblaze && !inputs.missing_recovery;
     let catalog_pending = watching_catalog && index.catalog_pending()?;
