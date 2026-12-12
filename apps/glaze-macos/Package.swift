@@ -20,6 +20,6 @@ let package = Package(
         .target(name: "GlazeUpdater", dependencies: ["GlazeCore", .product(name: "Sparkle", package: "Sparkle")]),
         .executableTarget(name: "Glaze", dependencies: ["GlazeCore", "GlazeUI", "GlazeUpdater"]),
         .executableTarget(name: "GlazeSnapshot", dependencies: ["GlazeCore", "GlazeUI"]),
-        .testTarget(name: "GlazeCoreTests", dependencies: ["GlazeCore"]),
+        .testTarget(name: "GlazeCoreTests", dependencies: ["GlazeCore", "GlazeUI"]),
     ]
 )

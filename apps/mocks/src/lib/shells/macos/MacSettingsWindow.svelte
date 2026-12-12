@@ -63,7 +63,7 @@
     {/if}
   </aside>
   <main>
-    <header><strong>{title}</strong>{#if backups.length}<button class="add" aria-label="Add Backup" title="Add Backup…" onclick={add}>+</button>{/if}</header>
+    <header><strong>{title}</strong>{#if backups.length && current === 'backups'}<button class="add" aria-label="Add Backup" title="Add Backup…" onclick={add}>+</button>{/if}</header>
     <div class="content">{@render children()}</div>
   </main>
 </div>

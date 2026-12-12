@@ -1,0 +1,115 @@
+// Licenses in D1, and the tokens issued for them.
+import type { AppEnv } from './env.ts';
+import { planById } from './plans.ts';
+import type { NormalizedEvent, ProviderName } from './provider.ts';
+import { importSigningKey, type Plan, type Product, type PublicKeys, signToken } from './token.ts';
+import { ulid } from './ulid.ts';
+
+export interface LicenseRow {
+  lid: string;
+  plan: Plan;
+  /** JSON array of product ids; read it with productsOf(). */
+  products: string;
+  seats: number;
+  display_name: string;
+  email: string;
+  provider: ProviderName;
+  customer_ref: string;
+  subscription_ref: string;
+  paid_through: string;
+  status: 'active' | 'ended';
+  created_at: string;
+  updated_at: string;
+}
+
+export type PaidChange = 'created' | 'renewed' | 'unchanged';
+
+const nowIso = (): string => new Date().toISOString();
+
+export function productsOf(license: Pick<LicenseRow, 'products'>): Product[] {
+  return JSON.parse(license.products) as Product[];
+}
+
+/**
+ * Records a payment. Safe to call twice for the same payment and from two places at once
+ * (the webhook and /thanks): only the first creates the license, and paid_through only moves
+ * forward, so exactly one caller sees "created" or "renewed" and sends the email.
+ */
+export async function applyPaid(env: AppEnv, provider: ProviderName, event: Extract<NormalizedEvent, { kind: 'paid' }>): Promise<{ license: LicenseRow; change: PaidChange }> {
+  const now = nowIso();
+  const email = event.email.trim().toLowerCase();
+  const plan = planById(env, event.plan);
+  if (!plan) throw new Error(`unknown plan ${event.plan}`);
+  const products = JSON.stringify(plan.products);
+  const inserted = await env.DB.prepare(
+    `INSERT INTO licenses (lid, plan, products, seats, display_name, email, provider, customer_ref, subscription_ref, paid_through, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+     ON CONFLICT (provider, subscription_ref) DO NOTHING`,
+  )
+    .bind(ulid(), plan.id, products, plan.seats, event.displayName, email, provider, event.customerRef, event.subscriptionRef, event.paidThrough, now, now)
+    .run();
+  let change: PaidChange = inserted.meta.changes === 1 ? 'created' : 'unchanged';
+  if (change === 'unchanged') {
+    const renewed = await env.DB.prepare(
+      `UPDATE licenses SET paid_through = ?, plan = ?, products = ?, seats = ?, email = ?, status = 'active', updated_at = ?
+       WHERE provider = ? AND subscription_ref = ? AND paid_through < ?`,
+    )
+      .bind(event.paidThrough, plan.id, products, plan.seats, email, now, provider, event.subscriptionRef, event.paidThrough)
+      .run();
+    if (renewed.meta.changes === 1) change = 'renewed';
+  }
+  const license = await env.DB.prepare('SELECT * FROM licenses WHERE provider = ? AND subscription_ref = ?')
+    .bind(provider, event.subscriptionRef)
+    .first<LicenseRow>();
+  if (!license) throw new Error('license vanished after upsert');
+  return { license, change };
+}
+
+export async function applyEnded(env: AppEnv, provider: ProviderName, subscriptionRef: string): Promise<void> {
+  await env.DB.prepare(`UPDATE licenses SET status = 'ended', updated_at = ? WHERE provider = ? AND subscription_ref = ?`)
+    .bind(nowIso(), provider, subscriptionRef)
+    .run();
+}
+
+export async function eventSeen(env: AppEnv, provider: ProviderName, eventId: string): Promise<boolean> {
+  const row = await env.DB.prepare('SELECT 1 AS seen FROM events WHERE provider = ? AND event_id = ?').bind(provider, eventId).first();
+  return row !== null;
+}
+
+export async function recordEvent(env: AppEnv, provider: ProviderName, eventId: string): Promise<void> {
+  await env.DB.prepare('INSERT OR IGNORE INTO events (provider, event_id, received_at) VALUES (?, ?, ?)').bind(provider, eventId, nowIso()).run();
+}
+
+export async function licenseById(env: AppEnv, lid: string): Promise<LicenseRow | null> {
+  return env.DB.prepare('SELECT * FROM licenses WHERE lid = ?').bind(lid).first<LicenseRow>();
+}
+
+export async function licensesByEmail(env: AppEnv, email: string): Promise<LicenseRow[]> {
+  const { results } = await env.DB.prepare('SELECT * FROM licenses WHERE email = ? ORDER BY paid_through DESC')
+    .bind(email.trim().toLowerCase())
+    .all<LicenseRow>();
+  return results;
+}
+
+let signer: Promise<{ kid: string; key: CryptoKey }> | undefined;
+let signerSource: string | undefined;
+
+/** The signing key, imported once per isolate. */
+export function currentSigner(env: AppEnv): Promise<{ kid: string; key: CryptoKey }> {
+  if (!signer || signerSource !== env.LICENSE_SIGNING_KEY) {
+    signerSource = env.LICENSE_SIGNING_KEY;
+    signer = importSigningKey(env.LICENSE_SIGNING_KEY);
+  }
+  return signer;
+}
+
+export function publicKeys(env: AppEnv): PublicKeys {
+  return JSON.parse(env.LICENSE_PUBLIC_KEYS) as PublicKeys;
+}
+
+export async function issueToken(env: AppEnv, license: LicenseRow): Promise<string> {
+  return signToken(
+    { lid: license.lid, plan: license.plan, products: productsOf(license), seats: license.seats, to: license.display_name, iat: Math.floor(Date.now() / 1000), pt: license.paid_through },
+    await currentSigner(env),
+  );
+}

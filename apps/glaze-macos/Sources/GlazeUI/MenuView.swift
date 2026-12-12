@@ -7,12 +7,14 @@ import GlazeCore
 public struct MenuView: View {
     @ObservedObject var store: StatusStore
     @ObservedObject var updates: UpdateController
+    @ObservedObject var license: LicenseController
     let actions: MenuActions
 
-    public init(store: StatusStore, actions: MenuActions, updates: UpdateController? = nil) {
+    public init(store: StatusStore, actions: MenuActions, updates: UpdateController? = nil, license: LicenseController? = nil) {
         self.store = store
         self.actions = actions
         self.updates = updates ?? .none
+        self.license = license ?? .none
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
@@ -20,39 +22,22 @@ public struct MenuView: View {
     private var several: Bool { backups.count > 1 }
     private var now: Date { store.now() }
     private var working: Bool { store.report?.daemon?.isWorking == true }
-    /// Folders and recovery key can be changed once a backup is fully set up.
-    private var canEditBackup: Bool {
-        guard !store.glazeBackups.isEmpty else { return false }
-        if case .needsSetupFinish = store.overall { return false }
-        if case .movedToAnotherMac = store.overall { return false } // not ours to change until taken over
-        return true
+    private var status: MenuStatus {
+        MenuStatus(overall: store.overall, backups: backups, daemonWorking: working, now: now)
     }
 
     public var body: some View {
+        let status = status
+        // At most two lines before the backups: what is going on, and a detail only when it adds something.
         StatusItem(store.overall.headline, symbol: store.overall.symbolName)
-        StatusItem(store.overall.detail(now: now))
-
-        if !backups.isEmpty {
-            ForEach(backups) { backup in
-                Divider()
-                rows(backup)
-            }
+        if let detail = status.detail { StatusItem(detail) }
+        ForEach(status.rows) { row in
+            backupRow(row)
         }
-
-        if store.overall == .needsFullDiskAccess {
-            Divider()
-            StatusItem(Strings.fullDiskAccessHint)
-        }
-        if store.pendingRecoveryKey != nil || store.updateNeeded || store.message != nil || updates.menuNote != nil {
-            Divider()
-            if let note = updates.menuNote {
-                StatusItem(note, symbol: updates.phase.offer == nil ? "sparkles" : "arrow.down.circle")
-            }
-            if store.pendingRecoveryKey != nil { StatusItem(Strings.recoveryKeyNotSavedTitle, symbol: "key.fill") }
-            if store.updateNeeded { StatusItem(Strings.updateGlazeNote, symbol: "arrow.down.circle") }
-            // A bzclient error can be several lines; show what it says rather than a generic failure.
-            if let m = store.message { StatusItem(m.text, symbol: m.isError ? "xmark.octagon.fill" : "checkmark.circle") }
-        }
+        // Results and notes of the moment, one line each.
+        if store.updateNeeded { StatusItem(Strings.updateGlazeMenuNote, symbol: "arrow.down.circle") }
+        // A bzclient error can be several lines; show what it says rather than a generic failure.
+        if let m = store.message { StatusItem(m.text, symbol: m.isError ? "xmark.octagon.fill" : "checkmark.circle") }
 
         Divider()
         primaryItem
@@ -63,34 +48,21 @@ public struct MenuView: View {
             Toggle("Pause Backups", isOn: Binding(get: { store.isPaused }, set: { _ in actions.togglePause() }))
                 .disabled(!store.canAct)
         }
-        Button("Restore Files…", action: actions.restoreFile).disabled(store.glazeBackups.isEmpty)
-        Button("Open Logs…", action: actions.openLogs)
-
-        if store.pendingRecoveryKey != nil || several || canEditBackup {
-            Divider()
-            if store.pendingRecoveryKey != nil {
-                Button("Show Recovery Key…") { open(.showRecoveryKey) }
-            }
-            if several {
-                Button("Add Backup…") { open(.addBackup(copyingFoldersFrom: nil)) }
-                Button("Manage Backups…") { showSettings(nil) }
-            } else if canEditBackup {
-                Button("Choose Folders…") { chooseFolders() }
-                Button("New Recovery Key…") { newRecoveryKey() }
-            }
+        if store.pendingRecoveryKey != nil {
+            Button("Show Recovery Key…") { open(.showRecoveryKey) }
         }
+        Button("Restore Files…", action: actions.restoreFile).disabled(store.glazeBackups.isEmpty)
 
         Divider()
         // Always here: an app with no Dock icon has no other obvious way in (HIG: Settings).
+        // While unregistered: one quiet line that opens Settings › License. Nothing is locked.
+        if license.isAvailable, license.state.showsMarking {
+            Button(Strings.licenseMenuItem) { license.requestFocus() }
+        }
         Button("Settings…") { showSettings(nil) }.keyboardShortcut(",", modifiers: .command)
-        // Both open Settings › Updates, where updates are decided (and a check shows its result).
-        // Builds without an update feed have no update item.
-        if updates.isAvailable {
-            Button(updates.menuItemTitle) {
-                if updates.phase.offer == nil { updates.checkForUpdates() }
-                updates.requestFocus()
-            }
-            .disabled(updates.phase.offer == nil && !updates.canCheckForUpdates)
+        // Only while an update is waiting: Settings › Updates has the check itself.
+        if updates.isAvailable, updates.phase.offer != nil {
+            Button(updates.menuItemTitle) { updates.requestFocus() }
         }
         if updates.updatedFrom != nil, !updates.whatsNew.isEmpty {
             Button("What’s New in Glaze \(updates.currentVersion)…") { updates.requestFocus() }
@@ -98,30 +70,21 @@ public struct MenuView: View {
         Button("Quit Glaze", action: actions.quit).keyboardShortcut("q", modifiers: .command)
     }
 
-    /// One backup: its name (which opens it in Settings when there are several), then what it is doing.
-    @ViewBuilder private func rows(_ backup: BackupStatus) -> some View {
+    /// One backup, one line: its name and what it is doing. With several, the line opens that backup
+    /// in Settings. Problems that aren't the headline's own come under it, one line each.
+    @ViewBuilder private func backupRow(_ row: MenuStatus.Row) -> some View {
         if several {
-            Button("\(backup.displayName) — \(backup.destinationName)") { showSettings(backup.name) }
+            Button(row.title) { showSettings(row.id) }
         } else {
-            StatusItem(backup.isBackblaze ? "\(backup.displayName) — Backblaze" : backup.displayName)
+            StatusItem(row.title, width: 72)
         }
-        StatusItem(detailLine(backup))
-        if working, backup.pending > 0, backup.files > 0 {
-            StatusItem("\(max(0, backup.files - backup.pending) * 100 / backup.files)% done")
-        }
-        ForEach(backup.problemTexts(daemonWorking: working), id: \.self) { p in
+        ForEach(row.problems, id: \.self) { p in
             StatusItem(p, symbol: "exclamationmark.triangle.fill")
         }
         // An unplugged drive is expected: no warning symbol.
-        ForEach(backup.absentDriveTexts, id: \.self) { t in
+        ForEach(row.absentDrives, id: \.self) { t in
             StatusItem(t, symbol: "externaldrive")
         }
-    }
-
-    private func detailLine(_ backup: BackupStatus) -> String {
-        let last = backup.lastBackupText(now: now)
-        return [backup.isBackblaze ? last.replacingOccurrences(of: "Backed up", with: "Uploaded") : last, backup.pendingText]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Pause is a checkmark item while backups run or are paused; the states that can't back up have no use for it.
@@ -142,18 +105,6 @@ public struct MenuView: View {
     private func showSettings(_ backup: String?) {
         if let backup { store.selectedBackup = backup }
         actions.openSettings()
-    }
-
-    private func chooseFolders() {
-        guard let name = BackupChooser.choose(backups: store.glazeBackups, title: "Which backup?",
-                                              message: "Choose the backup whose folders you want to change.") else { return }
-        open(.editFolders(backup: name))
-    }
-
-    private func newRecoveryKey() {
-        guard let name = BackupChooser.choose(backups: store.glazeBackups, title: "Which backup?",
-                                              message: "Choose the backup to create a new recovery key for.") else { return }
-        open(.newRecoveryKey(backup: name))
     }
 
     /// Never start a daemon for a backup with no folders: finish setting it up instead.
@@ -189,11 +140,12 @@ public struct MenuView: View {
 struct StatusItem: View {
     let text: String
     let symbol: String?
+    let width: Int
 
-    init(_ text: String, symbol: String? = nil) { self.text = text; self.symbol = symbol }
+    init(_ text: String, symbol: String? = nil, width: Int = 56) { self.text = text; self.symbol = symbol; self.width = width }
 
     var body: some View {
-        ForEach(Array(Strings.menuLines(text).enumerated()), id: \.offset) { index, line in
+        ForEach(Array(Strings.menuLines(text, width: width).enumerated()), id: \.offset) { index, line in
             Button {} label: {
                 if index == 0, let symbol { Label(line, systemImage: symbol) } else { Text(line) }
             }

@@ -63,25 +63,3 @@ public struct MenuActions {
         Task { await store.takeOver(backup: backup) }
     }
 }
-
-// MARK: - Backups
-
-/// "Which backup?" for the rare Mac with more than one.
-public enum BackupChooser {
-    /// The chosen backup's id.
-    @MainActor
-    public static func choose(backups: [BackupStatus], title: String, message: String) -> String? {
-        if backups.count == 1 { return backups[0].name }
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = title
-        a.informativeText = message
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26), pullsDown: false)
-        popup.addItems(withTitles: backups.map(\.displayName))
-        a.accessoryView = popup
-        a.addButton(withTitle: "Choose")
-        a.addButton(withTitle: "Cancel")
-        guard a.runModal() == .alertFirstButtonReturn, backups.indices.contains(popup.indexOfSelectedItem) else { return nil }
-        return backups[popup.indexOfSelectedItem].name
-    }
-}

@@ -146,8 +146,6 @@ typealias SetupFixture = (String, SetupCoordinator)
         ("setup-recovery-key-after-signin", .fixture(step: .recoveryKey, recoveryKey: key)),
         ("setup-recovery-key", .fixture(step: .recoveryKey, recoveryKey: key, recoveryConfirmed: true)),
         ("setup-finish-folders", .fixture(step: .folders, purpose: .finishSetup(backup: "Macbook"))),
-        ("setup-edit-folders", .fixture(step: .folders, purpose: .editFolders(backup: "Macbook"),
-                                        folders: ["/Users/me/Documents", "/Users/me/Pictures"])),
         ("setup-new-key-intro", .fixture(step: .newKeyIntro, purpose: .recoveryKey(backup: "Macbook"))),
         ("setup-new-key", .fixture(step: .recoveryKey, purpose: .recoveryKey(backup: "Macbook"), recoveryKey: key)),
         ("setup-finishing", .fixture(step: .finishing)),
@@ -321,8 +319,44 @@ Restores are faster, and your own server can now keep more versions.
                      currentVersion: version, changelog: fixtureChangelog, updatedFrom: updatedFrom)
 }
 
+let familyPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000000", plan: "family", products: ["backups"],
+                                   seats: 6, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
+let otherAppPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000001", plan: "passwords", products: ["passwords"],
+                                     seats: 1, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
+let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
+
+/// Every menu bar icon badge, as the system tints a template image: dark on a light bar, light on
+/// a dark one. 18 pt glyphs on a 3x canvas, so the detail can be checked.
+@MainActor func writeMenuBarIcons() {
+    let badges = MenuBarIcon.Badge.allCases
+    let cell: CGFloat = 30, scale: CGFloat = 3
+    let size = NSSize(width: cell * CGFloat(badges.count), height: cell * 2)
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+    rep.size = size
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    for (row, (bar, ink)) in [(NSColor(white: 0.93, alpha: 1), NSColor.black), (NSColor(white: 0.12, alpha: 1), NSColor.white)].enumerated() {
+        bar.setFill(); NSRect(x: 0, y: CGFloat(row) * cell, width: size.width, height: cell).fill()
+        for (i, badge) in badges.enumerated() {
+            let glyph = MenuBarIcon.image(badge: badge)
+            let tinted = NSImage(size: glyph.size, flipped: false) { r in
+                glyph.draw(in: r); ink.set(); r.fill(using: .sourceIn); return true
+            }
+            tinted.draw(in: NSRect(x: CGFloat(i) * cell + 6, y: CGFloat(row) * cell + 6, width: 18, height: 18))
+        }
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    if let data = rep.representation(using: .png, properties: [:]) {
+        let url = outDir.appendingPathComponent("menubar-icons.png")
+        try? data.write(to: url); print("wrote \(url.path)")
+    }
+}
+
 @MainActor func renderAll() {
     try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    writeMenuBarIcons()
     for (name, rep, err) in fixtures {
         let store = StatusStore(report: rep, fetchError: err,
                                 pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
@@ -349,6 +383,13 @@ Restores are faster, and your own server can now keep more versions.
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
+    // The whole Backups page, folders list and its + / − bar included (the window scrolls it at 500 pt).
+    for (name, selected) in [("settings-backups-folders", "Photos-offsite"), ("settings-backups-folders-backblaze", "Work-documents")] {
+        let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
+        store.selectedBackup = selected
+        captureWindow(SettingsView(store: store, height: 900), title: "Glaze Settings",
+                      size: NSSize(width: 720, height: 900), name: name, dark: false, resizable: false)
+    }
     let updateStates: [(String, UpdateController, String, Bool)] = [
         ("settings-updates", updater(), "0.1.0 (412)", false),
         ("settings-updates-dark", updater(.available(offer)), "0.1.0 (412)", true),
@@ -372,6 +413,30 @@ Restores are faster, and your own server can now keep more versions.
         let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
         captureWindow(SettingsView(store: store, updates: updates, version: version, showsUpdates: true),
                       title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
+    }
+    let licenseStates: [(String, LicenseController, Bool, LicenseDraft?)] = [
+        ("settings-license-unregistered", .fixture(.unregistered), false, nil),
+        ("settings-license-supporter", .fixture(.supporter(familyPayload), token: fixtureToken), false, nil),
+        ("settings-license-ended", .fixture(.ended(familyPayload), token: fixtureToken), false, nil),
+        ("settings-license-other-app", .fixture(.otherApp(otherAppPayload), token: fixtureToken), false, nil),
+        ("settings-license-not-valid", .fixture(.notValid(.badSignature), token: fixtureToken), false, nil),
+        ("settings-license-entry-error", .fixture(.unregistered), false,
+         LicenseDraft(text: "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz", error: Strings.licenseEntryError(.invalid(.badSignature)))),
+        ("settings-license-from-link", .fixture(.unregistered), false,
+         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkFilledNote)),
+        ("settings-license-from-link-dark", .fixture(.unregistered), true,
+         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkFilledNote)),
+        ("settings-license-unregistered-dark", .fixture(.unregistered), true, nil),
+        ("settings-license-supporter-dark", .fixture(.supporter(familyPayload), token: fixtureToken), true, nil),
+    ]
+    for (name, license, dark, draft) in licenseStates {
+        let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
+        captureWindow(SettingsView(store: store, license: license, showsLicense: true, licenseDraft: draft),
+                      title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
+    }
+    if let backedUp = fixtures.first(where: { $0.0 == "backed-up" }) {
+        writeMenu(MenuView(store: StatusStore(report: backedUp.1, now: { now }), actions: .none, updates: updater(),
+                           license: .fixture(.unregistered)), name: "menu-unregistered")
     }
     for (name, model) in restoreFixtures() {
         captureWindow(RestoreBrowserView(model: model, backups: restoreBackups), title: model.title,

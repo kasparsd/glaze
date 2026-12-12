@@ -72,8 +72,6 @@ public enum SetupRequest: Equatable {
     case start
     /// A registered backup with no folders: resume at the folders step and start the service.
     case finishSetup(backup: String)
-    /// Change the folders of an existing backup.
-    case editFolders(backup: String)
     /// `bzclient --profile N recovery setup`, after a warning.
     case newRecoveryKey(backup: String)
     /// Show the key that was never confirmed.

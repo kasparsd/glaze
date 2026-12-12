@@ -1,4 +1,5 @@
 import * as fx from './fixtures';
+import { license, licenseScenarios } from './license.svelte';
 import {
   backUpNowFinished, deriveOverall, fixtureReport, type ContractFixture, type Health, type Overall, type StatusReport,
 } from './contract';
@@ -32,16 +33,27 @@ export const scenarios = {
   seeding: { label: 'First backup (ETA)', future: true, blurb: 'Future: the implemented first-backup state plus bytes, an ETA and a progress bar. The app shows only the files left.' },
   multiple: { label: 'Several backups', future: true, blurb: 'Future: three backups to three places. Everything to a NAS at home, photos duplicated off-site, work documents to a Backblaze account. Manage them in Settings › Backups.' },
   offline: { label: 'Offline', future: true, blurb: 'Future: no network. The app has no offline state yet; a failed status read shows “Needs attention”.' },
+  // The supporter license (docs/approach/licensing.md): built (LicenseView.swift). Backups read as “Backed up”; the menu line and Settings › License change.
+  unregistered: { label: 'Unregistered', future: false, blurb: 'No license. The menu ends with “Unregistered · Support Glaze…” and Settings › License says so. Glaze works fully.' },
+  supporter: { label: 'Supporter license', future: false, blurb: 'A valid Family license. The menu line is gone; Settings › License shows the plan, the end date and the name on it.' },
+  'license-ended': { label: 'Supporter license ended', future: false, blurb: 'The license ran out. Same quiet marking as Unregistered; renewing removes it.' },
+  'license-other-app': { label: 'License for another app', future: false, blurb: 'A valid license that doesn’t cover Glaze. Glaze stays unregistered and nothing else changes.' },
+  'license-invalid': { label: 'License can’t be read', future: false, blurb: 'A pasted license whose signature doesn’t match. The pane says so and what to do.' },
+  'license-entry-error': { label: 'Enter License, error', future: false, blurb: 'The Enter License field filled, and Add License couldn’t read the text: the reason shows under the field.' },
+  'license-from-link': { label: 'License from a link', future: false, blurb: 'A glaze://license link was opened. Its text is in the Enter License field with “From the license link you opened. Add it to Glaze?”. Nothing is stored until Add License.' },
 } as const;
 
 export type ScenarioId = keyof typeof scenarios;
+
+/** The shape every scenario shares; `pending` marks the ones whose design is not built yet. */
+export const scenarioInfo: Record<ScenarioId, { label: string; future: boolean; pending?: boolean; blurb: string }> = scenarios;
 
 const idleCpu = () => Array.from({ length: 40 }, () => +(Math.random() * 0.4).toFixed(2));
 const busyCpu = () => Array.from({ length: 40 }, () => +(6 + Math.random() * 9).toFixed(2));
 
 /** The contract fixture behind a scenario. Future scenarios reuse a nearby real one. */
 const fixtureOf = (id: ScenarioId): ContractFixture =>
-  id === 'seeding' ? 'first-backup' : id === 'offline' ? 'backed-up' : id;
+  id === 'seeding' ? 'first-backup' : id === 'offline' || id in licenseScenarios ? 'backed-up' : (id as ContractFixture);
 
 function engineFor(id: ScenarioId): EngineState {
   const base: EngineState = {
@@ -120,6 +132,7 @@ class MockStore {
 
   load(id: ScenarioId) {
     this.scenario = id;
+    license.load(id);
     this.report = fixtureReport(fixtureOf(id), Date.now());
     this.engine = engineFor(id);
     this.issues = issuesFor(id);

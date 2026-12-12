@@ -43,6 +43,25 @@ jobs:
           done
           CA_URL=http://localhost:8080 npm run smoke
 
+  license-server:
+    name: License server (Cloudflare Worker)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/license-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+        env:
+          WRANGLER_HIDE_BANNER: "true"
+      - run: npm test
+      - name: Token vectors are up to date
+        run: npm run vectors && git diff --exit-code ../../conformance/license
+
   e2e:
     name: E2E (bzclient ↔ own server)
     runs-on: ubuntu-latest

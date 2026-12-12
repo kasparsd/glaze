@@ -1,21 +1,22 @@
 <script lang="ts">
   /**
    * The menu bar / tray menu. On macOS it mirrors the app's system menu
-   * (apps/glaze-macos/Sources/GlazeUI/MenuView.swift): dimmed status lines, then commands,
-   * ending in Settings… and Quit. Windows and Linux (not built) show a panel with the same
+   * (apps/glaze-macos/Sources/GlazeUI/MenuView.swift): a headline, one line per backup, then the
+   * state's primary action, Back Up Now, Pause, Restore Files…, Settings… and Quit. Windows and Linux (not built) show a panel with the same
    * information and commands in their own wording.
    */
   import { Icon } from '../ui';
   import type { Purpose } from '../model/setup.svelte';
   import { store } from '../model/store.svelte';
+  import { license } from '../model/license.svelte';
   import { status } from '../model/status';
   import { menuLabels, thisComputer, usePlatform } from '../model/platform';
   import {
-    absentDriveTexts, destinationName, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
+    absentDriveTexts, backupDetailLine, backupProblems, updateGlazeNote,
   } from '../model/contract';
 
-  let { onsetup, onprivacy, onrestore, onbackups, onadd, onupdates }: {
-    onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void; onbackups?: (name?: string) => void; onadd?: () => void; onupdates?: () => void;
+  let { onsetup, onprivacy, onrestore, onbackups, onadd, onupdates, onlicense }: {
+    onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void; onbackups?: (name?: string) => void; onadd?: () => void; onupdates?: () => void; onlicense?: () => void;
   } = $props();
 
   const p = usePlatform();
@@ -24,14 +25,29 @@
   const kind = $derived(s.health);
   const backups = $derived(store.report.backups.filter((b) => b.registered));
   const working = $derived(store.report.daemon.state === 'scanning' || store.report.daemon.state === 'uploading');
-  /** Folders and the recovery key can be changed once a backup is fully set up (Glaze destination only). */
-  const canEdit = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze') && kind !== 'needs-setup-finish' && kind !== 'not-set-up');
   const nowMs = $derived(store.now.getTime());
   const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
-  /** Design: with several backups, each row says where it goes and opens in Settings › Backups. */
+  /** With several backups, each backup's line opens it in Settings › Backups. */
   const several = $derived(p === 'macos' && backups.length > 1);
   const canRestore = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze'));
   const quitKey = p === 'linux' ? 'Ctrl+Q' : '';
+
+  /** The macOS menu's detail line: only when it says something the backup lines don't (MenuStatus.swift). */
+  const macDetail = $derived.by(() => {
+    if (['backed-up', 'uploaded-to-backblaze', 'backed-up-and-uploaded', 'needs-full-disk-access', 'daemon-stopped'].includes(kind)) return null;
+    // The file counts are on the backup lines.
+    if (kind === 'backing-up' || kind === 'first-backup') return s.detail.endsWith('left') ? null : s.detail;
+    // The reason is already under a backup: say it once.
+    if (kind === 'needs-attention' && backups.some((b) => backupProblems(b, working).some((t) => s.detail.includes(t)))) return null;
+    return s.detail;
+  });
+  /** "Mum's MacBook · Backed up 5 minutes ago"; progress replaces the waiting count while it runs. */
+  const macLine = (b: (typeof backups)[number]) => {
+    const line = backupDetailLine(b, nowMs);
+    return `${b.name} · ${working && b.pending > 0 && b.files > 0 ? `${line.split(' · ')[0]} · ${Math.floor(((b.files - b.pending) * 100) / b.files)}% done` : line}`;
+  };
+  /** Problems the headline doesn't already name. */
+  const macProblems = (b: (typeof backups)[number]) => backupProblems(b, working).filter((t) => t !== s.headline);
 
   function privacy() {
     // The app opens the setup window at its Full Disk Access page (the #/access lab, option D).
@@ -51,29 +67,22 @@
 
 {#if p === 'macos'}
 <div class="mac" role="menu">
+  <!-- Trimmed menu (MenuView.swift, MenuStatus.swift): the headline, a detail line only when it adds something, one line per backup. -->
   {@render info(s.headline, s.icon)}
-  {@render info(s.detail)}
+  {#if macDetail}{@render info(macDetail)}{/if}
 
   {#each backups as b (b.name)}
-    <hr />
     {#if several}
-      {@render item(`${b.name} — ${destinationName(b)}`, () => onbackups?.(b.name))}
+      {@render item(macLine(b), () => onbackups?.(b.name))}
     {:else}
-      {@render info(b.destination === 'backblaze' ? `${b.name} — Backblaze` : b.name)}
+      {@render info(macLine(b))}
     {/if}
-    {@render info(backupDetailLine(b, nowMs))}
-    {#if working && b.pending > 0 && b.files > 0}{@render info(`${Math.floor(((b.files - b.pending) * 100) / b.files)}% done`)}{/if}
-    {#each backupProblems(b, working) as t (t)}{@render info(t, 'alert-triangle')}{/each}
+    {#each macProblems(b) as t (t)}{@render info(t, 'alert-triangle')}{/each}
     {#each absentDriveTexts(b) as t (t)}{@render info(t, 'hard-drive')}{/each}
   {/each}
 
-  {#if kind === 'needs-full-disk-access'}<hr />{@render info(fullDiskAccessHint)}{/if}
-  {#if store.pendingKey || store.updateNeeded || store.message}
-    <hr />
-    {#if store.pendingKey}{@render info(recoveryKeyNotSavedTitle, 'key')}{/if}
-    {#if store.updateNeeded}{@render info(updateGlazeNote, 'download')}{/if}
-    {#if store.message}{@render info(store.message.text, store.message.isError ? 'x-circle' : 'check-circle')}{/if}
-  {/if}
+  {#if store.updateNeeded}{@render info('Update Glaze to see everything (Settings › Updates)', 'download')}{/if}
+  {#if store.message}{@render info(store.message.text, store.message.isError ? 'x-circle' : 'check-circle')}{/if}
 
   <hr />
   {#if kind === 'not-set-up'}{@render item(L.setUp, () => onsetup?.())}
@@ -88,25 +97,14 @@
   {#if !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(kind)}
     {@render item(L.pause, () => store.togglePause(), !store.canAct, '', store.isPaused)}
   {/if}
+  {#if store.pendingKey}{@render item(L.showKey, () => onsetup?.('new-key'))}{/if}
   {@render item(L.restore, () => (onrestore ? onrestore() : store.restoreFile()), !canRestore)}
-  {@render item(L.logs, () => store.openLogs())}
-
-  {#if store.pendingKey || several || canEdit}
-    <hr />
-    {#if store.pendingKey}{@render item(L.showKey, () => onsetup?.('new-key'))}{/if}
-    {#if several}
-      {@render item('Add Backup…', () => onadd?.())}
-      {@render item('Manage Backups…', () => onbackups?.())}
-    {:else if canEdit}
-      {@render item(L.chooseFolders, () => onsetup?.('edit-folders'))}
-      {@render item(L.newKey, () => onsetup?.('new-key'))}
-    {/if}
-  {/if}
+  <!-- Choose Folders…, New Recovery Key…, Open Logs…, Add Backup… and Manage Backups… are in Settings › Backups. Check for Updates… is in Settings › Updates; the menu has an update item only while one is waiting. -->
 
   <hr />
+  <!-- docs/approach/licensing.md: a plain item just before Settings… while there is no supporter license; opens Settings › License. Only in the license scenarios here. -->
+  {#if license.showsMenuLine(store.scenario)}{@render item('Unregistered · Support Glaze…', () => onlicense?.())}{/if}
   {@render item('Settings…', () => onbackups?.(), false, '⌘,')}
-  <!-- Opens Settings › Updates; reads Update Available… once a check finds one (UpdatesPane). -->
-  {@render item('Check for Updates…', () => onupdates?.())}
   {@render item(L.quit, undefined, false, '⌘Q')}
 </div>
 {:else}
@@ -140,9 +138,6 @@
     </div>
   {/if}
 
-  {#if kind === 'needs-full-disk-access'}<p class="hint">{fullDiskAccessHint}</p>{/if}
-
-  {#if store.pendingKey}<p class="hint warnline"><Icon name="key" size={11} class="warn" />{recoveryKeyNotSavedTitle}</p>{/if}
   {#if store.updateNeeded}<p class="hint"><Icon name="download" size={11} />{updateGlazeNote}</p>{/if}
 
   {#if store.message}
@@ -176,15 +171,7 @@
       <button class="row" disabled={!store.canAct} onclick={() => store.togglePause()}><Icon name="pause-circle" size={15} />{L.pause}</button>
     {/if}
     <button class="row" disabled={!canRestore} onclick={() => (onrestore ? onrestore() : store.restoreFile())}><Icon name="rotate-ccw" size={15} />{L.restore}</button>
-    <button class="row" onclick={() => store.openLogs()}><Icon name="file" size={15} />{L.logs}</button>
-    {#if store.pendingKey || canEdit}
-      <hr />
-      {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
-      {#if canEdit}
-        <button class="row" onclick={() => onsetup?.('edit-folders')}><Icon name="folder" size={15} />{L.chooseFolders}</button>
-        <button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.newKey}</button>
-      {/if}
-    {/if}
+    {#if store.pendingKey}<button class="row" onclick={() => onsetup?.('new-key')}><Icon name="key" size={15} />{L.showKey}</button>{/if}
     <hr />
     <button class="row"><Icon name="power" size={15} />{L.quit}{#if quitKey}<kbd>{quitKey}</kbd>{/if}</button>
   </div>

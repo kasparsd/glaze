@@ -31,6 +31,12 @@ Updates: a build checks for updates only when built with `GLAZE_FEED_URL` and
 `GLAZE_SPARKLE_PUBLIC_KEY`; `GLAZE_VERSION` and `GLAZE_BUILD` set its version. See
 [docs/approach/app-updates.md](../../docs/approach/app-updates.md).
 
+Signing: ad-hoc by default. Set `GLAZE_SIGN_IDENTITY` (a name or hash from
+`security find-identity -v -p codesigning`) to sign inside out with the hardened runtime; a
+`Developer ID Application` identity also gets a secure timestamp. Notarization, stapling and the
+DMG are still roadmap M1. The bundle carries the background agent's plist in
+`Contents/Library/LaunchAgents`; the app registers it with `SMAppService`.
+
 `bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then
 `target/release|debug/bzclient` above the working dir, then `/usr/local/bin/bzclient`.
 The data dir is `BZCLIENT_DATA` or `~/.bzclient`. Setup runs in the app, in a window of its own (`Set Up Glaze…`, opened on first launch).

@@ -1,23 +1,10 @@
   Glaze needs Full Disk Access  (dimmed)
-  Some of your files can't be read yet  (dimmed)
-----
-  Mum's MacBook  (dimmed)
-  Backed up 2 days ago · 45 files waiting  (dimmed)
-  Glaze needs Full Disk Access  (dimmed)
-----
-  In Privacy & Security → Full Disk Access, turn on Glaze.  (dimmed)
-  If Glaze isn't listed, click + and choose Glaze from  (dimmed)
-  Applications.  (dimmed)
+  Mum's MacBook · Backed up 2 days ago · 45 files waiting  (dimmed)
 ----
   Allow Full Disk Access…
   Back Up Now
   Pause Backups
   Restore Files…
-  Open Logs…
-----
-  Choose Folders…
-  New Recovery Key…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

@@ -1,13 +1,21 @@
-.PHONY: help mac-build mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision
+.PHONY: help mac-build mac-identities mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision license-test license-dev
 
 MAC := apps/glaze-macos
 APP := $(MAC)/build/Glaze.app
+
+# Per-machine settings that aren't committed, e.g. the code-signing identity:
+#   export GLAZE_SIGN_IDENTITY := Apple Development: Your Name (XXXXXXXXXX)
+# Without it, mac-build signs ad hoc. `make mac-identities` lists what this Mac can sign with.
+-include local.mk
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
 
 mac-build: ## Build Glaze.app (universal, macOS 13+, bundles bzclient)
 	$(MAC)/scripts/build-app.sh
+
+mac-identities: ## List this Mac's code-signing identities (for GLAZE_SIGN_IDENTITY in local.mk)
+	security find-identity -v -p codesigning
 
 mac-run: mac-build ## Build, then (re)launch Glaze.app
 	-pkill -x Glaze
@@ -24,6 +32,12 @@ mac-snapshots: ## Refresh apps/glaze-macos/snapshots
 
 rust-test: ## Rust workspace tests
 	cargo test --workspace
+
+license-test: ## License server (Cloudflare Worker) tests and typecheck
+	cd apps/license-server && npm test && npm run typecheck
+
+license-dev: ## License server at my.psss.localhost:8787 (local D1, simulated email)
+	cd apps/license-server && npm run -s local:setup && npm run migrate:local && npm run dev
 
 WINVM := tools/windows-vm/win.sh
 

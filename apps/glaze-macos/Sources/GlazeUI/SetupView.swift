@@ -47,8 +47,6 @@ public struct SetupView: View {
         // Width is fixed; the sheet's height follows the step's content.
         .frame(width: 520, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
-        .animation(reduceMotion ? nil : .default, value: setup.step)
-        .animation(reduceMotion ? nil : .default, value: setup.choice)
         .onAppear(perform: moveFocus)
         .onChange(of: setup.step) { step in
             if step == .done { onClose() } else { moveFocus() }
@@ -118,11 +116,6 @@ public struct SetupView: View {
             return ("key.fill", Strings.newRecoveryKeyTitle,
                     setup.registration?.recovery == "not_set_up" ? Strings.newRecoveryKeyDetailFirst : Strings.newRecoveryKeyDetail)
         case .folders, .finishing, .done:
-            if case .editFolders = setup.purpose {
-                return ("folder.fill", "Choose folders", setup.isBackblaze
-                        ? "Glaze uploads these folders. Changes apply to the next upload."
-                        : "Glaze backs up these folders. Changes apply to your next backup.")
-            }
             if setup.purpose == .addBackup {
                 return ("folder.fill", "What should go in “\(setup.effectiveName)”?", "A folder can be in more than one backup, so you have a second copy somewhere else.")
             }
@@ -435,8 +428,9 @@ public struct SetupView: View {
             Section {
                 ForEach(setup.folders, id: \.self) { path in
                     LabeledContent {
+                        // A bordered button: borderless draws bare grey text that doesn't read as a control.
                         Button("Remove", role: .destructive) { setup.removeFolder(path) }
-                            .buttonStyle(.borderless).accessibilityLabel("Remove \(path)")
+                            .buttonStyle(.bordered).accessibilityLabel("Remove \(path)")
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 1) {
@@ -466,7 +460,7 @@ public struct SetupView: View {
                 if isStarting {
                     BusyLine(text: setup.finishStatus.isEmpty ? "Working…" : setup.finishStatus)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                } else if !isEditingFolders {
+                } else {
                     Text(setup.tookOver ? Strings.takeoverDoneDetail
                          : setup.isBackblaze ? Strings.setupDoneDetailBackblaze : Strings.backgroundHint)
                         .font(.callout).foregroundStyle(.secondary)
@@ -479,8 +473,6 @@ public struct SetupView: View {
             .disabled(isStarting)
         }
     }
-
-    private var isEditingFolders: Bool { if case .editFolders = setup.purpose { return true } else { return false } }
 
     private var recoveryContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -526,7 +518,7 @@ public struct SetupView: View {
                 SetupButton(title: "Back", kind: .secondary, action: setup.back)
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canSubmitAnswer, action: setup.submitAnswer)
             case .folders, .done:
-                SetupButton(title: isEditingFolders ? "Save" : setup.isBackblaze ? "Start Upload" : "Start Backup",
+                SetupButton(title: setup.isBackblaze ? "Start Upload" : "Start Backup",
                             kind: .primary, enabled: !setup.folders.isEmpty, action: setup.continueFromFolders)
             case .finishing:
                 if setup.errorMessage != nil {

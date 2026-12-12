@@ -148,6 +148,16 @@ public enum Strings {
         return text
     }
 
+    /// The confirmation before taking one folder out of a backup (Settings › Backups).
+    public static func removeFolderDetail(_ path: String, backup: BackupStatus) -> String {
+        let verb = backup.isBackblaze ? "uploading" : "backing up"
+        let name = (path as NSString).abbreviatingWithTildeInPath
+        return "Glaze stops \(verb) “\(name)” to \(backup.destinationName). Files already uploaded stay there."
+    }
+    public static let foldersFooter = (backup: "Glaze backs up these folders. Changes apply to your next backup.",
+                                       backblaze: "Glaze uploads these folders. Changes apply to the next upload.",
+                                       lastFolder: "A backup needs at least one folder.")
+
     public static let saveKeyBeforeRemovingDetail = "Save it before removing this backup: without it you may not be able to get the uploaded files back. Choose Show Recovery Key… in the Glaze menu."
     public static let recoveryKeyNotSavedTitle = "Your recovery key hasn't been saved yet"
     public static let recoveryKeyNotSavedDetail = "Without it you can't restore your files on a new Mac. Cancel to go back to the key, or close now and find it under Show Recovery Key… in the Glaze menu until you've saved it."
@@ -156,10 +166,83 @@ public enum Strings {
     public static let newRecoveryKeyDetailFirst = "This backup has no recovery key yet. The new key is shown once, so have somewhere ready to save it."
     public static let catalogRepublishPending = "The new key works, but Glaze couldn't update your backup's catalog yet. It will try again on the next backup."
     public static let updateGlazeNote = "This Mac's backup engine is newer than Glaze. Update Glaze to see everything."
+    /// The menu's one-line version of `updateGlazeNote`.
+    public static let updateGlazeMenuNote = "Update Glaze to see everything (Settings › Updates)"
+
+    // MARK: License (docs/approach/licensing.md)
+
+    /// The menu's one line while Glaze is unregistered.
+    public static let licenseMenuItem = "Unregistered · Support Glaze…"
+    public static let licenseUnregisteredTitle = "Unregistered"
+    public static let licenseUnregisteredDetail = "Glaze works fully without a license. A supporter license pays for its development and removes this note."
+    public static let licensePlanPersonal = "Personal, $9 a year"
+    public static let licensePlanFamily = "Family, $18 a year"
+    public static let licenseEnterPlaceholder = "Paste your license"
+    public static let licenseCheckFailed = "Couldn’t reach the license server. Your license is unchanged."
+
+    /// "Family": the plan id with a capital.
+    public static func licensePlanName(_ plan: String) -> String { plan.prefix(1).uppercased() + plan.dropFirst() }
+
+    /// "20 December 2027", always in UTC and English so a license reads the same everywhere.
+    public static func licenseDate(_ day: String) -> String {
+        guard let date = LicenseDay.date(from: day) else { return day }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_GB")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "d MMMM yyyy"
+        return f.string(from: date)
+    }
+
+    public static func licenseStatusTitle(_ state: LicenseState) -> String {
+        switch state {
+        case .unregistered: return licenseUnregisteredTitle
+        case .supporter: return "Supporter license"
+        case .ended: return "Supporter license ended"
+        case .otherApp: return "This license is for another app"
+        case .notValid: return "This license can’t be read"
+        }
+    }
+
+    public static func licenseStatusDetail(_ state: LicenseState) -> String {
+        switch state {
+        case .unregistered: return licenseUnregisteredDetail
+        case .supporter(let p): return "\(licensePlanName(p.plan)), through \(licenseDate(p.pt)) · \(p.to)"
+        case .ended(let p): return "It ran until \(licenseDate(p.pt)). Renewing removes the Unregistered note again."
+        case .otherApp: return "It doesn’t cover Glaze, so Glaze stays unregistered. Nothing else changes."
+        case .notValid(let failure): return licenseFailureReason(failure)
+        }
+    }
+
+    public static func licenseFailureReason(_ failure: LicenseFailure) -> String {
+        switch failure {
+        case .malformed: return "The text isn’t a complete license. Copy all of it, from PSS1 to the end."
+        case .unsupportedVersion: return "This license uses a newer format than this version of Glaze. Update Glaze."
+        case .unknownKey: return "This version of Glaze doesn’t know the key that signed it. Update Glaze."
+        case .badSignature: return "The signature doesn’t match, so the text may have been changed or cut short."
+        }
+    }
+
+    /// Why Add License refused a token.
+    public static func licenseEntryError(_ error: LicenseEntryError) -> String {
+        switch error {
+        case .invalid(let failure): return licenseFailureReason(failure)
+        case .notForThisApp: return "This license is for another app. It doesn’t cover Glaze, so it wasn’t added."
+        case .cantSave: return "Glaze couldn’t save the license on this Mac."
+        }
+    }
+
+    /// Under the License field after a `glaze://license` link put its text there.
+    public static let licenseLinkFilledNote = "From the license link you opened. Add it to Glaze?"
 
     // MARK: Updates (docs/approach/app-updates.md)
 
     public static let daemonRestartedAfterUpdate = "Backups now run the updated Glaze"
+    /// System Settings › Login Items & Extensions is open when this shows.
+    public static let loginItemNeedsApproval = "Turn on Glaze in Login Items & Extensions so backups can run in the background."
+    /// macOS refused the app's background item, so the daemon runs the older way.
+    public static func loginItemNotRegistered(_ why: String) -> String {
+        "Backups are running, but macOS didn’t accept Glaze’s background item (\(why)). Choose Start Glaze Backups to try again."
+    }
     public static let updatesUnavailableInBuild = "This build of Glaze doesn't check for updates."
     public static let updateReassurance = "Backups keep running during the update. Your folders, settings and recovery keys stay as they are."
     public static let updatesPermissionDetail = "Glaze looks for a new version about once a day and asks before installing anything. The check goes only to Glaze's own releases and sends the app's version, nothing about your backups. You can change this in Settings › Updates."

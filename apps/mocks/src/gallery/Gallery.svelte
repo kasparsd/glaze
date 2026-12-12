@@ -7,7 +7,8 @@
   import Showcase, { showcaseSize } from '../lib/platforms/Showcase.svelte';
   import { availabilityLabel, availabilityShort, notes, platformAvailability } from './notes';
   import { setup, setupJumps } from '../lib/model/setup.svelte';
-  import { scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
+  import { scenarioInfo, scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
+  import { isLicenseScenario } from '../lib/model/license.svelte';
   import { platformNames } from '../lib/model/platform';
   import { status } from '../lib/model/status';
   import type { PaneId } from '../lib/screens/settings/panes';
@@ -15,8 +16,9 @@
 
   const platforms: Platform[] = ['macos', 'windows', 'linux', 'ios'];
   const surfaces: Surface[] = ['menubar', 'setup', 'settings', 'restore'];
-  const implemented = Object.entries(scenarios).filter(([, s]) => !s.future);
-  const future = Object.entries(scenarios).filter(([, s]) => s.future);
+  const implemented = Object.entries(scenarioInfo).filter(([, s]) => !s.future && !s.pending);
+  const future = Object.entries(scenarioInfo).filter(([, s]) => s.future);
+  const pending = Object.entries(scenarioInfo).filter(([, s]) => s.pending);
 
   // ── URL state: #/matrix?scenario=…&theme=… or #/macos/settings?… ──────────
   function parse() {
@@ -81,6 +83,8 @@
     for (const p of platforms) panes[p] = pane;
     // With several backups, macOS Settings opens on the tab that is about them.
     if (store.scenario === 'multiple') panes.macos = 'backups';
+    // The license scenarios open on Settings › License (a macOS pane only; the others have none yet).
+    if (isLicenseScenario(store.scenario)) panes.macos = 'license';
   });
   let surfaceOverride = $state<Partial<Record<Platform, Surface>>>({});
 
@@ -114,6 +118,9 @@
           <optgroup label="Future (design only)">
             {#each future as [id, s] (id)}<option value={id}>{s.label} (Future)</option>{/each}
           </optgroup>
+          <optgroup label="Not built yet (supporter license)">
+            {#each pending as [id, s] (id)}<option value={id}>{s.label} (Not built yet)</option>{/each}
+          </optgroup>
         </select>
       </label>
       <label>
@@ -131,7 +138,8 @@
   {:else}
   <p class="blurb">
     <strong>{scenarios[store.scenario].label}.</strong>
-    {#if scenarios[store.scenario].future}<span class="tag future">Future</span>{/if}
+    {#if scenarioInfo[store.scenario].future}<span class="tag future">Future</span>{/if}
+    {#if scenarioInfo[store.scenario].pending}<span class="tag pending">Not built yet</span>{/if}
     {scenarios[store.scenario].blurb}
     <span class="hint">Everything is clickable. The mocks follow the implementation (apps/glaze-macos); <span class="tag implemented">Implemented</span> <span class="tag future">Future</span> <span class="tag pending">Not implemented yet</span> say where each one stands.</span>
   </p>

@@ -25,6 +25,16 @@
   const bb = $derived(b?.destination === 'backblaze');
   const paused = $derived(!!b && !!backupsView.paused[b.name]);
   const problems = $derived(b ? backupProblems(b) : []);
+  let selectedFolder = $state<string | null>(null);
+  let removingFolder = $state<string | null>(null);
+  $effect.pre(() => { void b?.name; untrack(() => (selectedFolder = null)); });
+  /** The system open panel, simulated: adds a folder not already in the list. */
+  const pickable = ['~/Desktop', '~/Downloads', '~/Music', '/Volumes/Photos SSD'];
+  function addFolder() {
+    if (!b) return;
+    const next = pickable.find((f) => !b.sources.includes(f));
+    if (next) store.foldersSaved([...b.sources, next], b.name);
+  }
   $effect.pre(() => {
     const name = b?.name;
     if (name) untrack(() => store.showExclusionsOf(name));
@@ -49,6 +59,7 @@
         <strong>No backups</strong>
         {@render pendingKey()}
         <button class="btn primary" onclick={() => onsetup?.(null)}>{label('Set Up Glaze…')}</button>
+        <button class="btn" onclick={() => store.openLogs()}>{label('Open Logs…')}</button>
       </div>
     {:else}
       <div class="scroll">
@@ -67,6 +78,7 @@
             {#if !bb}
               <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>{label('New Recovery Key…')}</button></dd></div>
             {/if}
+            <div><dt>Logs</dt><dd><button class="btn" onclick={() => store.openLogs()}>{label('Open Logs…')}</button></dd></div>
             <div><button class="btn" onclick={() => onadd?.(b.name)}>{platform === 'windows' ? 'Copy to another destination' : 'Copy to Another Destination…'}</button></div>
           </dl>
 
@@ -84,18 +96,30 @@
           </dl>
 
           <h3>Folders</h3>
-          <dl>
-            {#each b.sources as s (s)}
-              {@const also = alsoIn(s, others)}
-              <div class="folder">
-                <Icon name={s.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} size={16} />
-                <dt>{shortPath(s)}{#if also}<small>{also}</small>{/if}</dt>
-              </div>
-            {:else}
+          <!-- An editable list like System Settings': + chooses folders, − removes the selected one; each change is saved at once (`sources set`). -->
+          {#if b.sources.length}
+            <ul class="folders" role="listbox" aria-label="Folders in this backup">
+              {#each b.sources as s (s)}
+                {@const also = alsoIn(s, others)}
+                <li class="folder" class:sel={selectedFolder === s} role="option" aria-selected={selectedFolder === s}>
+                  <button class="pick" onclick={() => (selectedFolder = s)}>
+                    <Icon name={s.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} size={16} />
+                    <span>{shortPath(s)}{#if also}<small>{also}</small>{/if}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+            <div class="bar">
+              <button class="sq" aria-label="Add Folder" title="Add Folder…" onclick={addFolder}><Icon name="plus" size={13} /></button>
+              <button class="sq" aria-label="Remove Folder" title={b.sources.length <= 1 ? 'A backup needs at least one folder.' : 'Remove Folder…'} disabled={!selectedFolder || b.sources.length <= 1} onclick={() => (removingFolder = selectedFolder)}><Icon name="minus" size={13} /></button>
+            </div>
+            <p class="foot">{bb ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.'}{#if b.sources.length <= 1} A backup needs at least one folder.{/if}</p>
+          {:else}
+            <dl>
               <div><dt>No folders chosen</dt></div>
-            {/each}
-            <div><button class="btn" onclick={() => onsetup?.('edit-folders')}>{label(b.sources.length ? 'Change Folders…' : 'Choose Folders…')}</button></div>
-          </dl>
+              <div><button class="btn" onclick={() => onsetup?.('finish')}>{label('Choose Folders…')}</button></div>
+            </dl>
+          {/if}
           <h3>Exclusions</h3>
           <p class="foot top">These apply to “{b.name}” only.</p>
           <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
@@ -103,6 +127,17 @@
       </div>
     {/if}
   </section>
+
+  {#if removingFolder && b}
+    <div class="scrim" use:modal>
+      <div class="alert" role="alertdialog" aria-modal="true" aria-label="Stop backing up this folder?">
+        <strong>Stop {bb ? 'uploading' : 'backing up'} this folder?</strong>
+        <p>Glaze stops {bb ? 'uploading' : 'backing up'} “{shortPath(removingFolder)}” to {destinationName(b)}. Files already uploaded stay there.</p>
+        <button class="danger" onclick={() => { store.foldersSaved(b.sources.filter((x) => x !== removingFolder), b.name); selectedFolder = null; removingFolder = null; }}>Remove</button>
+        <button class="cancel" data-focus onclick={() => (removingFolder = null)}>Cancel</button>
+      </div>
+    </div>
+  {/if}
 
   {#if backupsView.removing && b}
     <div class="scrim" use:modal>
@@ -137,8 +172,15 @@
   dt { flex: 1; min-width: 0; }
   dd { margin: 0; color: var(--text-2); }
   em { margin-left: 6px; font-style: normal; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); }
-  .folder > :global(.g-icon) { color: var(--accent); flex: none; }
-  .folder dt { padding: 5px 0; }
+  .folders { margin: 0; padding: 0; list-style: none; border-radius: var(--r-md) var(--r-md) 0 0; background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); }
+  .folder + .folder { border-top: 1px solid var(--separator); }
+  .folder .pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 12px; border: 0; background: none; text-align: left; font-size: 13px; }
+  .folder .pick :global(.g-icon) { color: var(--accent); flex: none; }
+  .folder.sel .pick { background: var(--accent); color: var(--accent-text); }
+  .folder.sel .pick :global(.g-icon), .folder.sel small { color: inherit; }
+  .bar { display: flex; gap: 1px; padding: 0 6px; height: 24px; align-items: center; border-radius: 0 0 var(--r-md) var(--r-md); background: var(--bg-group); box-shadow: inset 0 0 0 .5px var(--separator); }
+  .sq { width: 24px; height: 20px; display: grid; place-items: center; border: 0; background: none; color: var(--text); }
+  .sq:disabled { opacity: .35; }
   .foot { margin: 6px 0 0; font-size: 11px; color: var(--text-2); }
   .foot.top { margin: 0 0 10px; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

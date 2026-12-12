@@ -102,6 +102,25 @@ final class StoreBehaviourTests: XCTestCase {
         XCTAssertTrue(calls().contains("service install"))
     }
 
+    func testSetSourcesRunsSourcesSetForTheBackupAndRefreshes() async throws {
+        let s = try store(status: json())
+        let outcome = await s.setSources(["/a", "/b c"], backup: "Mac")
+        XCTAssertEqual(outcome, StatusStore.Message(text: "Folders saved", isError: false))
+        // No service install: a running daemon notices the change itself.
+        XCTAssertEqual(calls().filter { !$0.hasPrefix("status") }, ["--profile Mac sources set /a /b c"])
+        XCTAssertEqual(statusCalls(), 1)
+    }
+
+    func testSetSourcesNeverEmptiesABackupAndShowsTheEnginesError() async throws {
+        let s = try store(status: json(), fail: "sources set")
+        let none = await s.setSources([], backup: "Mac")
+        XCTAssertNil(none)
+        XCTAssertTrue(calls().isEmpty)
+        let failed = await s.setSources(["/a"], backup: "Mac")
+        XCTAssertEqual(failed?.isError, true)
+        XCTAssertTrue(failed?.text.contains("the server is unhappy") == true, failed?.text ?? "")
+    }
+
     func testTakeOverRunsTheNamedBackupsTakeover() async throws {
         let s = try store(status: json())
         await s.takeOver(backup: "Mac")

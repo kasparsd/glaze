@@ -9,6 +9,7 @@ struct GlazeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store: StatusStore
     @StateObject private var updates: UpdateController
+    @StateObject private var license: LicenseController
     private let actions: MenuActions
 
     init() {
@@ -20,36 +21,53 @@ struct GlazeApp: App {
         let u = SparkleUpdaterBackend.makeController(updatedFrom: updatedFrom.map { $0.version ?? $0.build })
         _store = StateObject(wrappedValue: s)
         _updates = StateObject(wrappedValue: u)
+        let l = LicenseController(storage: FileLicenseStorage(), refresher: HTTPLicenseRefresher())
+        _license = StateObject(wrappedValue: l)
         actions = MenuActions.live(store: s)
         Task { @MainActor in
             // In a bundle, a daemon still running an older engine (it started before an update)
             // is restarted on the bundled bzclient.
             s.start()
             u.start()
+            l.start()
+            // A glaze://license link fills the field in Settings › License; nothing is stored until Add License.
+            AppDelegate.handleURL = { url in
+                if l.receive(url: url) { AppDelegate.openSettings?() }
+            }
+            // A Mac that stays on for weeks: look again once a day (the controller decides if a refresh is due).
+            Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 24 * 3600 * 1_000_000_000)
+                    await l.refreshIfDue()
+                }
+            }
             if build != nil { await s.restartDaemonIfOutdated(appWasUpdated: updatedFrom != nil) }
         }
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuHost(store: store, updates: updates, actions: actions)
+            MenuHost(store: store, updates: updates, license: license, actions: actions)
         } label: {
-            MenuBarLabelHost(store: store, updates: updates)
+            MenuBarLabelHost(store: store, updates: updates, license: license)
         }
         .menuBarExtraStyle(.menu)
 
         Settings {
-            SettingsView(store: store, updates: updates)
+            SettingsView(store: store, updates: updates, license: license)
                 .task { await store.refresh() }
+                .showsInDock()
         }
 
         Window("Set Up Glaze", id: SetupWindow.id) {
             SetupWindow(store: store) { SetupCoordinator.live(store: store) }
+                .showsInDock()
         }
         .windowResizability(.contentSize)
 
         Window("Restore Files", id: "restore") {
             RestoreWindow(store: store)
+                .showsInDock()
         }
         .defaultSize(width: 860, height: 560)
     }
@@ -60,6 +78,23 @@ struct GlazeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the menu bar label, which has SwiftUI's way to open Settings.
     @MainActor static var openSettings: (() -> Void)?
+    /// Set at launch: hands a `glaze://license?token=…` link to the license controller. A link that
+    /// launched the app can arrive before this is set; it waits in `waitingURLs` until then.
+    @MainActor static var handleURL: ((URL) -> Void)? {
+        didSet {
+            guard let handleURL else { return }
+            let waiting = waitingURLs
+            waitingURLs = []
+            waiting.forEach(handleURL)
+        }
+    }
+    @MainActor private static var waitingURLs: [URL] = []
+
+    @MainActor
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let handle = Self.handleURL else { Self.waitingURLs += urls; return }
+        urls.forEach(handle)
+    }
 
     @MainActor
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -103,12 +138,13 @@ private struct ModernSettingsOpener<Content: View>: View {
 struct MenuHost: View {
     @ObservedObject var store: StatusStore
     let updates: UpdateController
+    @ObservedObject var license: LicenseController
     let actions: MenuActions
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         SettingsOpener { openSettings in
-            MenuView(store: store, actions: windowActions(openSettings), updates: updates)
+            MenuView(store: store, actions: windowActions(openSettings), updates: updates, license: license)
         }
     }
 
@@ -149,6 +185,7 @@ struct RestoreWindow: View {
 struct MenuBarLabelHost: View {
     @ObservedObject var store: StatusStore
     @ObservedObject var updates: UpdateController
+    @ObservedObject var license: LicenseController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -160,6 +197,8 @@ struct MenuBarLabelHost: View {
             // Settings › Updates is where updates are shown: the menu's update items and a
             // critical update ask for it, and the pane selects itself.
             .onChange(of: updates.focusRequests) { _ in openSettings() }
+            // Settings › License: the menu's Unregistered item asks for it.
+            .onChange(of: license.focusRequests) { _ in openSettings() }
         }
     }
 }
@@ -174,9 +213,9 @@ struct MenuBarLabel: View {
     private var isBackingUp: Bool { if case .backingUp = store.overall { return true } else { return false } }
 
     var body: some View {
-        // A plain SF Symbol is rendered as a template image: the system tints it for light/dark
-        // menu bars and wallpapers. Each state has its own shape, so status never relies on colour.
-        Image(systemName: store.overall.symbolName)
+        // The muffin as a template image, with a badge per state: the system tints it for light and
+        // dark menu bars, and status never relies on colour (MenuBarIcon).
+        Image(nsImage: MenuBarIcon.image(for: store.overall))
             .glazeActivityPulse(isBackingUp, reduceMotion: reduceMotion)
             .accessibilityLabel(store.overall.accessibilityLabel)
             // Poll faster while a menu is open. A system menu has no window to watch.

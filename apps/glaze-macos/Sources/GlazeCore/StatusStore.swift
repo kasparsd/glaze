@@ -165,7 +165,7 @@ public final class StatusStore: ObservableObject {
             message = Message(text: "Choose the folders to back up first.", isError: false)
             return
         }
-        await perform(["service", "install"], timeout: CommandTimeout.medium, success: "Backups started")
+        await installDaemon(success: "Backups started")
     }
 
     /// Restart a running daemon that runs another engine than the bundled `bzclient`: it started
@@ -179,7 +179,7 @@ public final class StatusStore: ObservableObject {
         let versionsUnknown = d.version == nil || r.engineVersion == nil
         guard r.daemonRunsOtherVersion || (versionsUnknown && appWasUpdated) else { return }
         Log.status.info("Restarting the daemon (\(d.version ?? "unknown", privacy: .public)) on the bundled engine (\(r.engineVersion ?? "unknown", privacy: .public))")
-        await perform(["service", "install"], timeout: CommandTimeout.medium, success: Strings.daemonRestartedAfterUpdate)
+        await installDaemon(success: Strings.daemonRestartedAfterUpdate)
     }
 
     public func backUpNow() async {
@@ -213,6 +213,16 @@ public final class StatusStore: ObservableObject {
         await perform(["--profile", backup, "takeover"], timeout: CommandTimeout.medium, success: "This Mac now owns \(backup)")
     }
 
+    /// `bzclient --profile <name> sources set <paths…>`: the folders this backup covers, replacing the
+    /// list (excludes are kept). A running daemon notices the change itself; nothing is scanned or
+    /// uploaded here. Returns the outcome (also in `message`) so Settings can show the engine's error.
+    @discardableResult
+    public func setSources(_ paths: [String], backup name: String) async -> Message? {
+        guard !paths.isEmpty else { return nil } // never leave a backup with no folders
+        return await perform(["--profile", name, "sources", "set"] + paths, timeout: CommandTimeout.medium,
+                             success: "Folders saved")
+    }
+
     /// `bzclient --profile <name> remove`: stop backing it up from this Mac. What was uploaded stays,
     /// and the engine moves the keys aside rather than deleting them. Waits for the batch in flight.
     public func removeBackup(_ name: String) async {
@@ -236,6 +246,34 @@ public final class StatusStore: ObservableObject {
 
     public func requestSetup(_ request: SetupRequest) { setupRequest = request }
     public func clearSetupRequest() { setupRequest = nil }
+
+    /// Where the background agent is registered (tests replace it).
+    public var loginService: LoginServiceRegistering = SMLoginService()
+    /// The LaunchAgents file an older install wrote (tests replace it).
+    public var legacyServicePlist = DaemonInstaller.defaultLegacyPlist
+
+    /// Starts the daemon through the app's registered agent, or `service install` outside a bundle.
+    private func installDaemon(success: String) async {
+        guard let runner else { return }
+        isWorking = true
+        message = nil
+        defer { isWorking = false }
+        do {
+            let installer = DaemonInstaller(runner: runner, login: loginService, legacyPlist: legacyServicePlist)
+            switch try await installer.start() {
+            case .started: message = Message(text: success, isError: false)
+            case .needsApproval: message = Message(text: Strings.loginItemNeedsApproval, isError: false)
+            case .startedWithoutRegistration(let why): message = Message(text: Strings.loginItemNotRegistered(why), isError: true)
+            case .failed(let text): message = Message(text: text, isError: true)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            Log.runner.error("Can't start the daemon: \(error.localizedDescription, privacy: .public)")
+            message = Message(text: "Can't run bzclient: \(error.localizedDescription)", isError: true)
+        }
+        await refresh()
+    }
 
     @discardableResult
     private func perform(_ args: [String], timeout: TimeInterval?, success: String) async -> Message? {

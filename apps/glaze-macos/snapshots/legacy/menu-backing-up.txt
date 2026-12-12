@@ -1,18 +1,9 @@
   Backing up…  (dimmed)
-  45 files left  (dimmed)
-----
-  Mum's MacBook  (dimmed)
-  Backed up 3 hours ago · 45 files waiting  (dimmed)
-  99% done  (dimmed)
+  Mum's MacBook · Backed up 3 hours ago · 99% done  (dimmed)
 ----
   Back Up Now
   Pause Backups
   Restore Files…
-  Open Logs…
-----
-  Choose Folders…
-  New Recovery Key…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

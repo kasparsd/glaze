@@ -1,0 +1,124 @@
+# License server (`@psss/license-server`)
+
+Supporter licenses for every Psss app (Glaze first): a Cloudflare Worker that takes the yearly
+payment through Stripe (Managed Payments, so Stripe is the merchant of record) and issues
+license tokens the apps check offline. A token lists the apps it covers. Plan and reasons:
+[docs/approach/licensing.md](../../docs/approach/licensing.md). Nothing here depends on Glaze,
+so it can move to its own repository later.
+
+Nothing here gates any app. A token only removes the "Unregistered" marking.
+
+Not in the root npm workspaces on purpose: Wrangler and `workerd` are large, and nothing else
+needs them. Install here.
+
+```bash
+cd apps/license-server && npm ci && npm test
+```
+
+## Endpoints
+
+| Route | Does |
+|---|---|
+| `GET /buy/:plan` | Creates a Checkout Session for a plan in `PLANS` (`mode=subscription`, `managed_payments[enabled]=true`) and redirects to it |
+| `GET /thanks?session_id=…` | After paying: looks the session up, issues the license if the webhook hasn't, shows it with **Add to <app>** per covered app (`<scheme>://license?token=…`) and **Copy License** |
+| `GET /license#<token>` | Page for the link in emails; the token stays in the fragment, so it never reaches the server or its logs. The page reads the token's `products` to show the right buttons |
+| `POST /webhooks/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` (first payment and renewals), `customer.subscription.deleted` |
+| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, re-signed with a new key, renamed), `204` when current, `400 {"error": reason}`, `404` for an unknown license |
+| `GET`/`POST /recover` | Emails every license bought with an address. Same answer whether or not it exists |
+| `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal |
+| `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal |
+
+`/recover` and `/manage` send at most 3 emails per address per hour. Add a Cloudflare rate
+limiting rule on those paths per IP as well.
+
+What a payment does: the first one for a subscription creates the license; a later one moves
+`paid_through` forward. Only the caller that changed the row sends the email, so the webhook and
+`/thanks` racing each other send one email. A webhook that fails (Stripe API error) answers 500
+and Stripe retries it; applied events are recorded and skipped on redelivery.
+
+Refunds aren't handled: a token is valid offline until its own `pt` anyway, and `paid_through`
+only moves when a payment arrives.
+
+## Catalog
+
+`PRODUCTS` (app id → name, URL scheme) and `PLANS` (plan id → name, seats, `products`,
+`stripe_price`) in `wrangler.jsonc`. `"products": ["*"]` is a plan for every Psss app. Product
+ids go into tokens, so never rename one; plan ids too, so add a plan instead of changing what one
+means. A broken catalog makes `/buy` fail rather than sell the wrong thing.
+
+## Tokens
+
+`src/token.ts`, format in [the plan](../../docs/approach/licensing.md#the-token). A token is
+`PSS1` followed by the base58 (Bitcoin alphabet) of the payload JSON and its 64-byte Ed25519
+signature over `PSS1` and the payload: letters and digits only, so a double-click selects all of
+it. Readers ignore all whitespace and refuse anything over 4096 characters. Public keys in the
+key tables stay base64url. The shared
+vectors are generated here and checked by every verifier:
+
+```bash
+npm run vectors   # writes conformance/license/v1.json (deterministic)
+```
+
+## Setting it up
+
+1. `npx wrangler d1 create psss-licenses`, put the id in `wrangler.jsonc`, then
+   `npm run migrate:remote`.
+2. `npm run keygen -- 2027a`: store the private JWK with `npx wrangler secret put LICENSE_SIGNING_KEY`
+   and add the public key to `LICENSE_PUBLIC_KEYS` (and later to the apps). Keep an offline copy
+   of the private key; losing it means new keys for everyone at the next refresh.
+3. Stripe (test mode first):
+   - turn on Managed Payments (Settings › Managed Payments) and accept its terms;
+   - a product per plan with an eligible digital tax code (for example `txcd_10103000`, SaaS
+     for personal use), each with a yearly price; put the price ids in `PLANS`;
+   - configure the customer portal (cancel, update payment method, invoices);
+   - a webhook endpoint `https://<host>/webhooks/stripe` with the four events above:
+     `npx wrangler secret put STRIPE_WEBHOOK_SECRET`;
+   - a restricted key with write access to Checkout Sessions and Customer portal, read access to
+     Customers, Subscriptions and Invoices: `npx wrangler secret put STRIPE_KEY`.
+4. Cloudflare Email Service: onboard `psss.app` (Email Sending; it needs Cloudflare DNS), set
+   `MAIL_FROM`.
+   Needs Workers Paid to send to any address.
+5. Check `PUBLIC_URL` (`https://my.psss.app`), `SITE_URL`, `SUPPORT_EMAIL`; `npm run deploy`;
+   add the custom domain.
+6. Buy each plan in test mode, cancel one in the portal, and run `/recover` and `/manage`.
+
+`npm run dev` runs it locally with a local D1 (`npm run migrate:local` first) and simulated
+email (printed, not sent). Put test secrets in `.dev.vars` (ignored by git). `stripe listen
+--forward-to localhost:8787/webhooks/stripe` delivers test webhooks.
+
+## Local
+
+Everything runs on this Mac under `*.localhost`, which browsers and macOS resolve to 127.0.0.1
+with no `/etc/hosts` changes. `wrangler dev` answers on every host, so:
+
+- `http://my.psss.localhost:8787`: the license portal (`PUBLIC_URL` in `.dev.vars`)
+- `http://psss.localhost:8787`: a stand-in for psss.app with the buy links (`SITE_URL`). Only a
+  `*.localhost` site address gets it; in production psss.app is a different site.
+
+```bash
+npm run local:setup          # once: .dev.vars with a fresh local key "dev" (gitignored)
+npm run migrate:local
+npm run dev
+```
+
+`npm run local:license -- family 365 The Bērziņš family` signs a license with the local key and
+prints its page and its `glaze://license` link; a negative number of days makes an ended one.
+It isn't in the database, so `/v1/refresh` answers 404 for it, as for any license the server
+didn't sell.
+
+To point Glaze at the local server, `local:setup` prints two `defaults write net.glaze.app …`
+commands (`LicenseServerURL` and `LicenseLocalKeys`). The app accepts only a `*.localhost`
+address there and trusts the local key only while it is set; `defaults delete` turns it off.
+For `swift run`, the same goes in `GLAZE_LICENSE_URL` and `GLAZE_LICENSE_KEYS`.
+
+Checkout needs a Stripe test-mode restricted key in `STRIPE_KEY`, and webhooks need the Stripe
+CLI: `stripe listen --forward-to http://my.psss.localhost:8787/webhooks/stripe`, with the
+secret it prints in `STRIPE_WEBHOOK_SECRET`. Mail is simulated by `wrangler dev`: messages are
+logged, not sent.
+
+## Tests
+
+`npm test` runs Vitest inside `workerd` (`@cloudflare/vitest-plugin`) with a local D1, a fake
+Stripe API (stubbed `fetch`) and a fake email binding: the token vectors, the Stripe signature
+check and every endpoint end to end. `npm run typecheck` also checks that
+`worker-configuration.d.ts` matches `wrangler.jsonc` (`npm run types` regenerates it).

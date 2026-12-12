@@ -32,8 +32,6 @@ public final class SetupCoordinator: ObservableObject {
         case setup
         /// A backup is registered but has no folders (setup was interrupted).
         case finishSetup(backup: String)
-        /// Change the folders of an existing backup.
-        case editFolders(backup: String)
         /// Show a recovery key: a new one (`recovery setup`) or one never confirmed.
         case recoveryKey(backup: String)
         /// Sign in to one more backup beside the existing ones.
@@ -130,6 +128,10 @@ public final class SetupCoordinator: ObservableObject {
     public var onRecoveryKeyConfirmed: () -> Void = {}
     /// Whether finishing starts the background service. Changing folders of a running backup doesn't.
     public private(set) var installsService = true
+    /// Where the background agent is registered (tests replace it).
+    public var loginService: LoginServiceRegistering = SMLoginService()
+    /// The LaunchAgents file an older install wrote (tests replace it).
+    public var legacyServicePlist = DaemonInstaller.defaultLegacyPlist
     /// Shown on the final screen.
     @Published public private(set) var recoveryKeySaved = false
     @Published public private(set) var savedFolders: [String] = []
@@ -248,7 +250,7 @@ public final class SetupCoordinator: ObservableObject {
     public var backupInUse: String? {
         switch purpose {
         case .setup, .addBackup: return registration?.backup ?? backupName
-        case .finishSetup(let b), .editFolders(let b), .recoveryKey(let b): return b
+        case .finishSetup(let b), .recoveryKey(let b): return b
         case .fullDiskAccess: return nil
         }
     }
@@ -718,8 +720,6 @@ public final class SetupCoordinator: ObservableObject {
         switch request {
         case .finishSetup(let name)?:
             adopt(status(name), name: name); purpose = .finishSetup(backup: name); step = .folders
-        case .editFolders(let name)?:
-            adopt(status(name), name: name); purpose = .editFolders(backup: name); installsService = false; step = .folders
         case .newRecoveryKey(let name)?:
             adopt(status(name), name: name); purpose = .recoveryKey(backup: name); step = .newKeyIntro
         case .fullDiskAccess?:
@@ -758,8 +758,13 @@ public final class SetupCoordinator: ObservableObject {
             guard sources.succeeded else { errorMessage = sources.failureMessage; return }
             if installsService {
                 finishStatus = isBackblaze ? "Starting background uploads…" : "Starting background backups…"
-                let svc = try await runner.run(["service", "install"], timeout: CommandTimeout.medium)
-                guard svc.succeeded else { errorMessage = svc.failureMessage; return }
+                let installer = DaemonInstaller(runner: runner, login: loginService, legacyPlist: legacyServicePlist)
+                switch try await installer.start() {
+                // Backups run either way; the menu says if macOS refused the app's own background item.
+                case .started, .startedWithoutRegistration: break
+                case .needsApproval: errorMessage = Strings.loginItemNeedsApproval; return
+                case .failed(let text): errorMessage = text; return
+                }
             }
         } catch {
             errorMessage = "Can't run bzclient: \(error.localizedDescription)"

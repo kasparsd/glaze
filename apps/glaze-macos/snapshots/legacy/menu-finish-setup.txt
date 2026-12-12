@@ -1,13 +1,9 @@
   Setup isn't finished  (dimmed)
   Choose the folders to back up to start  (dimmed)
-----
-  Mum's MacBook  (dimmed)
-  Not backed up yet  (dimmed)
+  Mum's MacBook · Not backed up yet  (dimmed)
 ----
   Finish Setting Up Glaze…
   Restore Files…
-  Open Logs…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

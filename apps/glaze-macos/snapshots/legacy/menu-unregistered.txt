@@ -1,0 +1,10 @@
+  Your files are backed up  (dimmed)
+  Mum's MacBook · Backed up 5 minutes ago  (dimmed)
+----
+  Back Up Now
+  Pause Backups
+  Restore Files…
+----
+  Unregistered · Support Glaze…
+  Settings…  ⌘,
+  Quit Glaze  ⌘Q

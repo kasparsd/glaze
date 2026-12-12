@@ -17,7 +17,7 @@
       <strong>Finder</strong><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     </div>
     <div class="right">
-      <button class="item" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} symbol /></button>
+      <button class="item" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} /></button>
       <span class="item"><Icon name="battery" size={17} /></span>
       <span class="item"><Icon name="wifi" size={15} /></span>
       <span class="item"><Icon name="search" size={14} /></span>

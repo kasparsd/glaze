@@ -7,8 +7,9 @@
    */
   import { Icon, Logo } from '../ui';
   import type { Status } from '../model/status';
-  // `symbol`: the macOS app's menu bar icon is the state's own shape (an SF Symbol), nothing else.
-  // The other platforms keep the mono logo with a small badge (design only).
+  // Every platform shows the mono muffin with a small badge; the macOS app draws the same
+  // (Implemented: apps/glaze-macos/Sources/GlazeUI/MenuBarIcon.swift). `symbol` shows the state's
+  // SF Symbol instead, as the macOS menu's first line does.
   let { status, size = 16, symbol = false }: { status: Status; size?: number; symbol?: boolean } = $props();
   const badge = $derived(
     status.health === 'needs-attention' || status.health === 'needs-full-disk-access' || status.health === 'moved' || status.health === 'needs-setup-finish' ? 'alert'
