@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The macOS Settings window as AppKit draws it for a `Window` with a `NavigationSplitView`: a
-   * full-height sidebar with Add Backup beside the window controls, and the pane's name as the
-   * window title. Updates and License, then a Backups section with one row per backup.
+   * full-height sidebar and the pane's name as the window title. Updates and License, then a Backups
+   * section with one row per backup and Add Backup… under them.
    */
   import type { Snippet } from 'svelte';
   import { Icon } from '../../ui';
@@ -30,9 +30,7 @@
 
 <div class="win" role="dialog" aria-label="Settings">
   <aside>
-    <div class="lights"><button class="r" aria-label="Close" onclick={() => onclose?.()}></button><span></span><span></span>
-      <button class="add" aria-label="Add Backup" title="Add Backup…" disabled={!backups.length} onclick={() => onadd?.()}>+</button>
-    </div>
+    <div class="lights"><button class="r" aria-label="Close" onclick={() => onclose?.()}></button><span></span><span></span></div>
     <nav aria-label="Settings">
       {#each macPanes as p (p.id)}
         <button class="row" class:active={p.id === current} aria-pressed={p.id === current} onclick={() => onpane(p.id)}>
@@ -51,6 +49,9 @@
           {#if backupProblems(b).length}<Icon name="alert-triangle" size={13} class="warn" />{/if}
         </button>
       {/each}
+      {#if backups.length}
+        <button class="row add" onclick={() => onadd?.()}><span class="ico">+</span>Add Backup…</button>
+      {/if}
     </nav>
     {#if rowMenu}
       <div class="ctx" role="menu" style:left="{rowMenu.x}px" style:top="{rowMenu.y}px">
@@ -65,11 +66,11 @@
 </div>
 
 <style>
-  .win { position: relative; width: 760px; height: 572px; display: flex; border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-window); background: var(--bg-content); color: var(--text); }
+  .win { position: relative; width: 760px; height: 552px; display: flex; border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-window); background: var(--bg-content); color: var(--text); }
   button { font: inherit; color: inherit; cursor: default; }
   aside { width: 220px; flex: none; display: flex; flex-direction: column; background: var(--bg-sidebar); backdrop-filter: var(--blur); border-right: .5px solid var(--separator); }
-  .lights { flex: none; height: 52px; display: flex; align-items: center; gap: 11px; padding: 0 0 0 19px; }
-  .lights > :not(.add) { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; background: var(--text-3); opacity: .5; }
+  .lights { flex: none; height: 32px; margin-bottom: 10px; display: flex; align-items: center; gap: 11px; padding: 0 0 0 10px; }
+  .lights > * { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; background: var(--text-3); opacity: .5; }
   .lights > .r { background: #ff5f57; opacity: 1; }
   .lights > span:first-of-type { background: #febc2e; opacity: 1; }
   nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; padding: 0 10px; }
@@ -86,11 +87,11 @@
   .ctx { position: absolute; z-index: 3; padding: 4px; border-radius: 10px; background: var(--bg-window); box-shadow: var(--shadow-window), 0 0 0 .5px var(--border); }
   .ctx button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; font-size: 13px; white-space: nowrap; }
   .ctx button:hover { background: var(--accent); color: var(--accent-text); }
-  .add { margin-left: 8px; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 999px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 3px rgba(0,0,0,.08); font-size: 20px; font-weight: 300; line-height: 1; }
-  .add:disabled { opacity: .35; }
+  .add { color: var(--text-2); }
+  .add .ico { font-size: 19px; font-weight: 300; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  header { flex: none; height: 52px; display: flex; align-items: center; padding: 0 20px; }
-  header strong { font-size: 15px; font-weight: 600; }
+  header { flex: none; height: 32px; display: flex; align-items: center; padding: 0 16px; }
+  header strong { font-size: 13px; font-weight: 600; }
   .content { flex: 1; min-height: 0; }
   /* Push buttons in a grouped form: filled, rounded rectangle, no border or shadow. */
   .content :global(.g-btn:not(.primary)) { border-color: transparent; background: var(--bg-selected); box-shadow: none; }

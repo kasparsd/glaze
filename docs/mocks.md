@@ -109,7 +109,7 @@ With more than one backed-up folder (here an external drive), the window opens o
 ### Settings window · Implemented
 
 A window with a full-height sidebar (`SettingsView.swift`): Updates and License, then one page per backup
-with its Destination, Folders and Remove Backup…. Add Backup sits beside the window controls. The mock
+with its Destination, Folders and Remove Backup…. Add Backup… sits under the backups. The mock
 shows only what the app has; schedule, pause and exclusions appear in the Windows and Linux designs.
 
 | Light | Dark |

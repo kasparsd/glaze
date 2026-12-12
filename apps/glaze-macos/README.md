@@ -51,6 +51,9 @@ Snapshot windows are never active, so the default button (`.borderedProminent`, 
 other buttons, radio buttons black and the title bar grey. Real windows draw them in the accent colour. The code
 is the same; only the renderer is limited. Menu states are text, not images.
 
+Settings snapshots also centre the window title in a separate title bar. The real window has no toolbar
+items, puts the title at the leading edge of the page and runs the sidebar to the top.
+
 ## Backblaze destinations
 
 Restore of Glaze uploads from Backblaze is verified

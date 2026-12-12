@@ -2,7 +2,7 @@ import SwiftUI
 import GlazeCore
 
 /// Settings: a sidebar with Glaze's own Updates, then each backup, and the selected one beside it.
-/// Add Backup is in the sidebar's toolbar; Remove Backup is in the backup's form and its row's
+/// Add Backup… is the row under the backups; Remove Backup is in the backup's form and its row's
 /// context menu, not at the bottom of the sidebar (HIG: Settings, Sidebars). Setup opens in its own
 /// window. The window's title is the selected pane's.
 public struct SettingsView: View {
@@ -67,6 +67,8 @@ public struct SettingsView: View {
             }
         }
         .frame(width: 760, height: height)
+        // Keyboard focus starts on the list, as in System Settings, not on the page's first button.
+        .defaultFocus($sidebarFocused, true)
         // The menu opens a particular backup by selecting it.
         .onChange(of: store.selectedBackup) { _ in showsUpdates = false; showsLicense = false }
         // The menu's update items and a critical update open this pane.
@@ -123,22 +125,20 @@ public struct SettingsView: View {
                             .disabled(store.isWorking)
                     }
                 }
-            }
-        }
-        // Keyboard focus starts on the list, as in System Settings, not on the page's first button.
-        .focused($sidebarFocused)
-        .onAppear { sidebarFocused = true }
-        .glazeNoSidebarToggle()
-        // Over the list it adds to, on every pane (HIG: Sidebars, Toolbars).
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: {
-                    Label("Add Backup", systemImage: "plus")
+                // Right under the list it adds to, and named (HIG: Sidebars, no key actions at the
+                // bottom edge). With no backup yet, the page offers Set Up Glaze… instead.
+                if !backups.isEmpty {
+                    Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: {
+                        Label("Add Backup…", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderless)
                 }
-                .help("Add Backup…")
-                .disabled(backups.isEmpty)
             }
         }
+        .focused($sidebarFocused)
+        // After the window is key: set any earlier, AppKit moves focus to the first button.
+        .onAppear { DispatchQueue.main.async { sidebarFocused = true } }
+        .glazeNoSidebarToggle()
         .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 220)
     }
 
