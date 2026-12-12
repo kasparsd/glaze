@@ -19,9 +19,8 @@ pub struct Candidate {
     /// 16 hex.
     pub file_id: String,
     /// Column 5, `k<kind>_n<index, 5 hex>`. A whole file is `k0_n00000` (CONFIRMED, small files).
-    /// A part of a large file is probably `k5_n<part>` and the reassembly record `k1_n<count>`, as
-    /// in the `bz_done` log; no capture has a large file's candidate lines (UNKNOWN), so this is
-    /// kept only to refuse anything that is not a whole file.
+    /// A large file is a header `k1_n<count>` and parts `k5_n<part>` (CONFIRMED, production list
+    /// of a 200 MiB file, 2026-12-12; spec section 6).
     pub chunk: String,
     /// The 83-character fguid the vault download asks for.
     pub fguid: String,

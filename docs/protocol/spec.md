@@ -717,12 +717,14 @@ decrypted by the server and needs no key on the client.)
      `s--`, fileId (16 hex), `k0_n<5 hex>`, fguid (83 chars), SHA-1 (40 hex), create (16 hex),
      modification (16 hex), size, path. The two times are Unix milliseconds (CONFIRMED: the captured value is the file's mtime to the millisecond). A macOS host's tree has one top folder named `/`, and file names in tree replies are HTML-escaped (`-` as `&#45;`); folder names were not (production, 2026-12-11).
      **A large file (uploaded in parts)** is 1 + n lines under one path, all with the path's
-     fileId and with the **whole file's** size (CONFIRMED, production list of a 200 MiB file,
-     2026-12-12): a header, column 3 `!--`, chunk `k1_n<n, 5 hex>`, empty fguid and SHA-1; then n
-     lines, column 3 `c--`, chunk `k5_n<part, 5 hex>` from 0, each with the part's own fguid and the
-     SHA-1 of the part's bytes (equal to the source's 10 MiB slices). Neither the part sizes nor a
-     whole-file SHA-1 is listed. `restore-account` requires the complete set, checks every part's
-     SHA-1 and the total size, and publishes the file only then.
+     fileId (CONFIRMED, production list of a 200 MiB file, 2026-12-12): a header, column 3 `!--`,
+     chunk `k1_n<n, 5 hex>`, empty fguid and SHA-1, and the **whole file's** size; then n lines,
+     column 3 `c--`, chunk `k5_n<part, 5 hex>` from 0, each with the part's own fguid, the SHA-1 of
+     the part's bytes (equal to the source's 10 MiB slices) and **the part's own size** (10,485,760
+     for each of the 20 parts of the 200 MiB file). No whole-file SHA-1 is listed. The size of a
+     last part shorter than 10 MiB is not yet seen (ASSUMED: its own byte count). `restore-account`
+     requires the complete set, checks each part's SHA-1 and size and that the parts add up to the
+     header's size, and publishes the file only then.
   5. **`POST https://api003.backblazeb2.com/api/download_b1_files_from_vault`**: `{"accountId",
      "clusterNum","hguid","listOfFileIdsToRestore":[{"fguid","sha1"}],"version":"10.0.4.1081"}`.
      Reply `application/zip`: `<fguid>.dat` holding **the plain file bytes** (SHA-1 equal to the

@@ -335,9 +335,10 @@ fn chunk_column(c: &Candidate) -> Option<(&str, u32)> {
 }
 
 /// The parts of a large file, in order, if `lines` are exactly what production lists for one
-/// (captured 2026-12-12, spec section 6): a header `k1_n<count>` with no fguid, and lines
-/// `k5_n<0..count>`, all with one fileId and the whole file's size.
-fn parts_of<'a>(lines: &[&'a Candidate]) -> Option<Vec<&'a Candidate>> {
+/// (production list, 2026-12-12, spec section 6): a header `k1_n<count>` with no fguid and the
+/// whole file's size, and lines `k5_n<0..count>` with the same fileId, each with its own part's
+/// size. The parts must add up to the header's size. Returns that size and the parts in order.
+fn parts_of<'a>(lines: &[&'a Candidate]) -> Option<(u64, Vec<&'a Candidate>)> {
     let mut head = None;
     let mut parts = Vec::new();
     for c in lines {
@@ -351,10 +352,12 @@ fn parts_of<'a>(lines: &[&'a Candidate]) -> Option<Vec<&'a Candidate>> {
     parts.sort_by_key(|p| p.0);
     let complete = count > 0
         && parts.len() == count as usize
-        && parts.iter().enumerate().all(|(i, (n, c))| {
-            *n as usize == i && c.file_id == head.file_id && c.size == head.size
-        });
-    complete.then(|| parts.into_iter().map(|p| p.1).collect())
+        && parts
+            .iter()
+            .enumerate()
+            .all(|(i, (n, c))| *n as usize == i && c.file_id == head.file_id && c.size > 0)
+        && parts.iter().map(|p| p.1.size).sum::<u64>() == head.size;
+    complete.then(|| (head.size, parts.into_iter().map(|p| p.1).collect()))
 }
 
 /// Group the candidate list by path. Anything that is neither one whole file (`k0`) nor a
@@ -369,8 +372,8 @@ fn plan(cands: &[Candidate]) -> Vec<PlannedFile<'_>> {
         .into_iter()
         .map(|(path, lines)| {
             let shape = match lines.as_slice() {
-                [c] if matches!(chunk_column(c), Some(("k0", _))) => Ok(Shape::Whole(c)),
-                _ => parts_of(&lines).map(Shape::Parts).ok_or_else(|| {
+                [c] if matches!(chunk_column(c), Some(("k0", _))) => Ok((c.size, Shape::Whole(c))),
+                _ => parts_of(&lines).map(|(size, p)| (size, Shape::Parts(p))).ok_or_else(|| {
                     format!(
                         "the restore list holds {} entries that are not one whole file or a complete set of parts; nothing was written for it",
                         lines.len()
@@ -379,9 +382,13 @@ fn plan(cands: &[Candidate]) -> Vec<PlannedFile<'_>> {
             };
             PlannedFile {
                 path,
-                // Every line of a file carries the whole file's size.
-                size: lines[0].size,
-                shape,
+                // A whole file's line, or a large file's header, carries the file's size; for a
+                // list that fits neither, the largest line is the best figure for the summary.
+                size: match &shape {
+                    Ok((size, _)) => *size,
+                    Err(_) => lines.iter().map(|c| c.size).max().unwrap_or(0),
+                },
+                shape: shape.map(|(_, s)| s),
             }
         })
         .collect()
@@ -424,6 +431,10 @@ fn restore_file(
                 "the downloaded bytes do not match the SHA-1 in the candidate list".into(),
                 true,
             ));
+        }
+        // Each line lists its own bytes: the whole file, or one part (production, 2026-12-12).
+        if data.len() as u64 != c.size {
+            return Err(wrong_size());
         }
         written += data.len() as u64;
         if written > size {
@@ -534,15 +545,16 @@ mod dest_tests {
         }
     }
 
-    /// The captured shape of a large file: a header, then the parts (here out of order).
+    /// The production shape of a large file (2026-12-12): a header with the whole size, then
+    /// the parts, each with its own size (here out of order).
     fn large() -> Vec<Candidate> {
         let mut header = line("/big", "k1_n00003", b"", 11);
         header.sha1 = String::new();
         vec![
             header,
-            line("/big", "k5_n00002", b"end", 11),
-            line("/big", "k5_n00000", b"one.", 11),
-            line("/big", "k5_n00001", b"two.", 11),
+            line("/big", "k5_n00002", b"end", 3),
+            line("/big", "k5_n00000", b"one.", 4),
+            line("/big", "k5_n00001", b"two.", 4),
         ]
     }
 
@@ -626,6 +638,14 @@ mod dest_tests {
         assert!(refused(&large()[1..2]));
         let mut l = large();
         l[3].file_id = "1".repeat(16);
+        assert!(refused(&l));
+        // Parts that do not add up to the header's size, and the old guess (every line with the
+        // whole size), which production does not send.
+        let mut l = large();
+        l[1].size = 4;
+        assert!(refused(&l));
+        let mut l = large();
+        l.iter_mut().for_each(|c| c.size = 11);
         assert!(refused(&l));
         assert!(refused(&[
             line("/a", "k0_n00000", b"x", 1),
