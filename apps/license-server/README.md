@@ -116,20 +116,38 @@ email (printed, not sent). Put test secrets in `.dev.vars` (ignored by git). `st
 
 ## Staging
 
-The Worker runs at `https://my.psss.app` (the workers.dev address is off once the route is on) with Stripe in
-sandbox mode and a throwaway signing key, kid `staging`, that no app trusts. Deploy it with:
+`env.staging` in `wrangler.jsonc` is a separate Worker, `psss-licenses-staging`:
+
+| | |
+|---|---|
+| Portal | `https://my.staging.psss.app` |
+| Website stand-in | `https://staging.psss.app` (buy links; `SITE_STANDIN` is `"true"`) |
+| Database | `psss-licenses-staging` (D1, Western Europe) |
+| Stripe | sandbox: prices from `npm run stripe:setup`, webhook `we_1UlomaQ27B9LCW3Gq42tHACY` |
+| Signing key | kid `staging`, public `EiReYyeE9p_QhAjNrcEcK9dbk6iXDG328r5xe5UjKMA`; no released app trusts it |
 
 ```bash
-npx wrangler deploy --var 'LICENSE_PUBLIC_KEYS:{"staging":"5EzXLhUNYOZFPcXcUx9lmzgBF4aGySoKMXoimzc8gaw"}'
+npm run migrate:staging
 ```
 
-Sandbox product and prices come from `npm run stripe:setup`, which reads the sandbox key from
-`.dev.vars` and is safe to run again. At launch run it with a live restricted key
-(`STRIPE_KEY=rk_live_… npm run stripe:setup`) and put the printed ids in `PLANS`.
+```bash
+npm run deploy:staging
+```
 
-At launch: make the production key (`npm run keygen`), put its public half in
-`LICENSE_PUBLIC_KEYS` and the app's key table, replace the `LICENSE_SIGNING_KEY` secret, swap the
-Stripe sandbox secrets for live ones, and deploy without `--var`.
+Secrets are set per environment: `npx wrangler secret put <NAME> --env staging`. The private
+staging key exists only as that secret; to rotate it, make a new one and update the public key
+in the staging vars.
+
+`npm run stripe:setup` reads the sandbox key from `.dev.vars` and is safe to run again. At launch
+run it with a live restricted key (`STRIPE_KEY=rk_live_… npm run stripe:setup`) and put the printed
+ids in the production `PLANS`.
+
+## Production
+
+The top level of `wrangler.jsonc` is production, at `https://my.psss.app`. Before its first real
+deploy: make the production key (`npm run keygen`), put its public half in `LICENSE_PUBLIC_KEYS`
+and the app's key table, set `LICENSE_SIGNING_KEY`, set live Stripe secrets and a live webhook,
+and put the live price ids in `PLANS`.
 
 ## Local
 

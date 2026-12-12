@@ -215,20 +215,21 @@ async function handleManageOpen(request: Request, env: AppEnv): Promise<Response
 }
 
 /**
- * Local testing only: psss.localhost and my.psss.localhost reach the same `wrangler dev`, so the
- * site's address gets a stand-in page with the buy links instead of a redirect back to itself.
- * In production SITE_URL (psss.app) is a different site and never reaches this Worker.
+ * Testing only: locally (psss.localhost) and on staging (staging.psss.app, SITE_STANDIN "true")
+ * the site's address reaches this Worker too, so it gets a stand-in page with the buy links
+ * instead of a redirect back to itself. In production psss.app is a different site.
  */
 function localSite(url: URL, env: AppEnv): Response | null {
   const siteHost = new URL(env.SITE_URL).host;
-  if (url.host !== siteHost || siteHost === new URL(env.PUBLIC_URL).host || !siteHost.split(':')[0]!.endsWith('localhost')) return null;
+  const standin = siteHost.split(':')[0]!.endsWith('localhost') || env.SITE_STANDIN === 'true';
+  if (url.host !== siteHost || siteHost === new URL(env.PUBLIC_URL).host || !standin) return null;
   if (url.pathname !== '/') return htmlResponse({ status: 404, title: 'Not found', body: '<h1>Not here</h1>' });
   const buy = Object.values(catalog(env).plans)
     .map((p) => `<li><a href="${escapeHtml(`${env.PUBLIC_URL}/buy/${p.id}`)}">${escapeHtml(p.name)}</a></li>`)
     .join('');
   return htmlResponse({
-    title: 'Local site',
-    body: `<h1>psss.localhost</h1><p>A stand-in for psss.app while testing locally. The license portal is at <a href="${escapeHtml(env.PUBLIC_URL)}">${escapeHtml(new URL(env.PUBLIC_URL).host)}</a>.</p><ul>${buy}</ul><p><a href="${escapeHtml(env.PUBLIC_URL)}/recover">Find my license</a> · <a href="${escapeHtml(env.PUBLIC_URL)}/manage">Manage</a></p>`,
+    title: 'Test site',
+    body: `<h1>${escapeHtml(siteHost)}</h1><p>A stand-in for psss.app while testing. The license portal is at <a href="${escapeHtml(env.PUBLIC_URL)}">${escapeHtml(new URL(env.PUBLIC_URL).host)}</a>.</p><ul>${buy}</ul><p><a href="${escapeHtml(env.PUBLIC_URL)}/recover">Find my license</a> · <a href="${escapeHtml(env.PUBLIC_URL)}/manage">Manage</a></p>`,
   });
 }
 

@@ -9,7 +9,6 @@
   "observability": { "enabled": true, "redact_query_string": true },
   // The portal's address: `wrangler deploy` creates the DNS record and certificate for my.psss.app.
   "routes": [{ "pattern": "my.psss.app", "custom_domain": true }],
-  // Fill in the real id after `wrangler d1 create psss-licenses`.
   "d1_databases": [
     {
       "binding": "DB",
@@ -37,6 +36,8 @@
     "MAIL_FROM": "thanks@psss.app",
     "MAIL_FROM_NAME": "Psss",
     "SUPPORT_EMAIL": "hello@psss.app",
+    // "true" serves a stand-in page for SITE_URL from this Worker (staging; automatic on localhost).
+    "SITE_STANDIN": "",
     "STRIPE_API_VERSION": "2026-04-22.dahlia",
     // "true": Stripe Managed Payments (Stripe is the merchant of record).
     // "false": plain Billing with automatic tax; we are the seller. See the plan before switching.
@@ -50,12 +51,57 @@
     // Seats are stated in the terms and shown in the apps, never enforced. A plan id is in
     // every token sold under it: add new plans rather than changing what an id means.
     "PLANS": {
-      "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_1UloZBQ27B9LCW3GJ0VTh8JS" },
-      "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_1UloZCQ27B9LCW3GHVJsJCHT" }
+      "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_personal_placeholder" },
+      "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_family_placeholder" }
     },
     // Every public key that may have signed a token in the wild, by kid (base64url, raw 32 bytes).
     // Must include the kid of LICENSE_SIGNING_KEY. Never remove a kid the apps still accept.
     "LICENSE_PUBLIC_KEYS": "{}"
+  },
+  // Staging: `npx wrangler deploy --env staging`. Stripe sandbox, its own database and a staging
+  // signing key no released app trusts. staging.psss.app is a stand-in for the website.
+  // Bindings and vars are not inherited, so everything is repeated here.
+  "env": {
+    "staging": {
+      "name": "psss-licenses-staging",
+      "routes": [
+        { "pattern": "my.staging.psss.app", "custom_domain": true },
+        { "pattern": "staging.psss.app", "custom_domain": true }
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "psss-licenses-staging",
+          "database_id": "8a835b49-9606-45f2-9e29-cd676a71c229",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "send_email": [{ "name": "EMAIL" }],
+      "ratelimits": [
+        { "name": "LIMIT_MAIL", "namespace_id": "2001", "simple": { "limit": 5, "period": 60 } },
+        { "name": "LIMIT_BUY", "namespace_id": "2002", "simple": { "limit": 10, "period": 60 } },
+        { "name": "LIMIT_REFRESH", "namespace_id": "2003", "simple": { "limit": 30, "period": 60 } }
+      ],
+      "vars": {
+        "PUBLIC_URL": "https://my.staging.psss.app",
+        "SITE_URL": "https://staging.psss.app",
+        "MAIL_FROM": "thanks@psss.app",
+        "MAIL_FROM_NAME": "Psss (staging)",
+        "SUPPORT_EMAIL": "hello@psss.app",
+        "SITE_STANDIN": "true",
+        "STRIPE_API_VERSION": "2026-04-22.dahlia",
+        "STRIPE_MANAGED_PAYMENTS": "true",
+        "PRODUCTS": {
+          "backups": { "name": "Glaze", "url_scheme": "glaze" }
+        },
+        // Stripe sandbox prices (npm run stripe:setup).
+        "PLANS": {
+          "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_1UloZBQ27B9LCW3GJ0VTh8JS" },
+          "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_1UloZCQ27B9LCW3GHVJsJCHT" }
+        },
+        "LICENSE_PUBLIC_KEYS": "{\"staging\":\"EiReYyeE9p_QhAjNrcEcK9dbk6iXDG328r5xe5UjKMA\"}"
+      }
+    }
   }
   // Secrets (wrangler secret put …):
   //   LICENSE_SIGNING_KEY    private Ed25519 JWK with "kid" (npm run keygen)
