@@ -328,8 +328,9 @@ pub fn read_zip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 /// (CONFIRMED on 12 combs, 2,000 files with unicode names and `-`, `!` and `=` lines): the
 /// created and modified times (columns 9 and 10) are dropped and the path becomes its extension
 /// (what follows the last `.` of the last path component, else `.`). `#` bloat lines are left
-/// out. Every line ends in a newline. A dot-leading name or an upper-case extension is kept as
-/// written (ASSUMED: the capture holds neither).
+/// out. Every line ends in a newline. The extension follows the official client's rule
+/// ([`index_extension`]; static analysis of `bztransmit.exe`, no wire sample has an upper-case or
+/// dot-leading name).
 #[must_use]
 pub fn index_body(bz_done: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(bz_done);
@@ -339,9 +340,11 @@ pub fn index_body(bz_done: &[u8]) -> Vec<u8> {
         if cols.len() != 14 || cols[0] == "#" {
             continue;
         }
-        let name = cols[13].rsplit(['\\', '/']).next().unwrap_or("");
-        let ext = name.rsplit_once('.').map_or(".", |(_, e)| e);
-        for c in cols[..9].iter().chain([&cols[11], &cols[12], &ext]) {
+        let ext = index_extension(cols[13]);
+        for c in cols[..9]
+            .iter()
+            .chain([&cols[11], &cols[12], &ext.as_str()])
+        {
             out.push_str(c);
             out.push('\t');
         }
@@ -349,6 +352,25 @@ pub fn index_body(bz_done: &[u8]) -> Vec<u8> {
         out.push('\n');
     }
     out.into_bytes()
+}
+
+/// The extension column of an index line for a path (docs/protocol/spec.md section 9, R20; the
+/// official client's rule from static analysis of `bztransmit.exe` 10.0.4.1081):
+///
+/// - the text after the last `.` of the last path component (`/`, `\\` and a tab end the scan);
+/// - lower-cased for ASCII `A`-`Z` only (bytes of 128 and above, such as `\u{c9}`, are untouched);
+/// - `.bashrc` gives `bashrc`, `archive.tar.gz` gives `gz`;
+/// - no `.` in the last component, or a trailing `.` (empty extension), gives `.`.
+///
+/// UNKNOWN: the client's scan has a bound of 100 (`0x64`) whose meaning is unresolved, so an
+/// extension far from the end of a very long path may be `.` officially; Glaze does not copy it.
+#[must_use]
+pub fn index_extension(path: &str) -> String {
+    let name = path.rsplit(['\\', '/', '\t']).next().unwrap_or("");
+    match name.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => ext.to_ascii_lowercase(),
+        _ => ".".to_string(),
+    }
 }
 
 /// A built comb and the numbers `filecheck` repeats.
@@ -606,23 +628,96 @@ pub fn filecheck_xml(hguid: &str, version: &str, bzlogin: &str, verifies: &[Veri
     x
 }
 
-/// What a `filecheck` reply says: clean, or what the server wants fixed.
+/// What a `filecheck` reply says: clean or not, and anything the server added.
+///
+/// **Information, never an order (R22).** The official client acts on a non-clean reply only
+/// inside a safety-freeze healing pass; in an ordinary pass it just logs it (CONFIRMED on the
+/// wire: three machines sent the same non-clean check pass after pass and changed nothing). Glaze
+/// does the same: it reads these fields so they can be logged, and no code applies them.
+/// `remove_from_all_bzdone`, `bzcomb_shrunk` and the `age_*_out_in_all_bzdone` instructions are
+/// listed in [`FilecheckReply::instructions`] by name only and are never executed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilecheckReply {
     pub clean: bool,
     pub frozen: Option<String>,
+    /// Each `<verify_failed filename=".." reason=".."/>` (CONFIRMED: `wrong_size_bz_comb_<n>`).
+    pub failed: Vec<(String, String)>,
+    /// The names of any other element the reply carried (instructions such as
+    /// `remove_from_all_bzdone`; none was ever seen on the wire). For the log only.
+    pub instructions: Vec<String>,
 }
 
-/// Read `<filecheckresponse><metainfo file_check_is_clean=".." safety_frozen=".." /></..>`.
+impl FilecheckReply {
+    /// One line for the log when the reply is not clean (or carries anything unexpected), else
+    /// `None`. Never contains a secret: file names, reasons and element names only.
+    #[must_use]
+    pub fn describe(&self) -> Option<String> {
+        if self.clean
+            && self.frozen.is_none()
+            && self.failed.is_empty()
+            && self.instructions.is_empty()
+        {
+            return None;
+        }
+        let mut parts = vec![format!(
+            "file check not clean (file_check_is_clean={}, safety_frozen={})",
+            self.clean,
+            self.frozen.as_deref().unwrap_or("not_frozen")
+        )];
+        for (file, reason) in &self.failed {
+            parts.push(format!("{file}: {reason}"));
+        }
+        if !self.instructions.is_empty() {
+            parts.push(format!(
+                "instructions ignored: {}",
+                self.instructions.join(", ")
+            ));
+        }
+        Some(parts.join("; "))
+    }
+}
+
+/// Read `<filecheckresponse><metainfo file_check_is_clean=".." safety_frozen=".." /> ..`.
 #[must_use]
 pub fn parse_filecheck_reply(xml: &str) -> FilecheckReply {
     let a = livewire::xml_attributes(xml, "metainfo");
+    let mut failed = Vec::new();
+    let mut instructions = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        match name.as_str() {
+            "" | "filecheckresponse" | "metainfo" => {}
+            "verify_failed" => {
+                // Only the element's own tag, so a later element's attributes are not mixed in.
+                let tag = rest.split('>').next().unwrap_or("");
+                let at = livewire::xml_attributes(
+                    &format!("<verify_failed{}>", &tag[name.len()..]),
+                    "verify_failed",
+                );
+                failed.push((
+                    at.get("filename").cloned().unwrap_or_default(),
+                    at.get("reason").cloned().unwrap_or_default(),
+                ));
+            }
+            _ if !name.starts_with('?') && !instructions.contains(&name) => {
+                instructions.push(name.clone());
+            }
+            _ => {}
+        }
+    }
     FilecheckReply {
         clean: a.get("file_check_is_clean").map(String::as_str) == Some("true"),
         frozen: a
             .get("safety_frozen")
             .filter(|f| f.as_str() != "not_frozen")
             .cloned(),
+        failed,
+        instructions,
     }
 }
 
@@ -843,10 +938,32 @@ mod tests {
         assert!(rows.iter().all(|r| r.len() == 12));
         assert_eq!(rows[0][11], "txt");
         assert_eq!(rows[1][11], ".", "no dot: a lone dot");
-        assert_eq!(rows[2][11], "GZ", "kept as written");
+        assert_eq!(rows[2][11], "gz", "ASCII upper case is lower-cased");
         assert_eq!(rows[3][11], "\u{e9}t\u{e9}");
         assert_eq!(rows[0][9], "-", "the chunk column survives");
         assert_eq!(rows[0][10], "10", "so does the size");
+    }
+
+    #[test]
+    fn the_extension_follows_the_official_rule() {
+        for (path, want) in [
+            ("C:\\a\\FILE.TXT", "txt"),
+            ("/home/u/.bashrc", "bashrc"),
+            ("/home/u/.BashRC", "bashrc"),
+            ("/x/a.b.", "."),
+            ("/x/a.", "."),
+            ("/x/x.tar.gz", "gz"),
+            ("/x/Makefile", "."),
+            // The scan stops at a separator: a dot in a directory does not count.
+            ("/x.d/Makefile", "."),
+            ("C:\\x.d\\Makefile", "."),
+            // Only ASCII A-Z folds; other letters stay as they are.
+            ("/x/y.\u{c9}T\u{c9}", "\u{c9}t\u{c9}"),
+            ("/x/y.\u{3a3}", "\u{3a3}"),
+            ("", "."),
+        ] {
+            assert_eq!(index_extension(path), want, "{path:?}");
+        }
     }
 
     #[test]
@@ -1013,6 +1130,42 @@ mod tests {
         let ok = parse_filecheck_reply("<filecheckresponse><metainfo bypass=\"false\" hguid=\"x\" file_check_is_clean=\"true\" safety_frozen=\"not_frozen\" /></filecheckresponse>");
         assert!(ok.clean && ok.frozen.is_none());
         assert!(!parse_filecheck_reply("<filecheckresponse><metainfo file_check_is_clean=\"false\" safety_frozen=\"frozen\" /></filecheckresponse>").clean);
+    }
+
+    #[test]
+    fn a_non_clean_reply_is_read_for_the_log_only() {
+        let clean = parse_filecheck_reply(
+            "<filecheckresponse><metainfo bypass=\"false\" hguid=\"h\" file_check_is_clean=\"true\" safety_frozen=\"not_frozen\" /></filecheckresponse>",
+        );
+        assert!(clean.clean && clean.failed.is_empty() && clean.instructions.is_empty());
+        assert_eq!(clean.describe(), None);
+
+        // The shape seen on three machines after an inherit (CONFIRMED), plus the instructions
+        // no capture has shown: they are named in the log line and nothing more.
+        let bad = parse_filecheck_reply(
+            "<filecheckresponse>\n<metainfo bypass=\"false\" hguid=\"h\" file_check_is_clean=\"false\" safety_frozen=\"not_frozen\" />\n\
+             <verify_failed filename=\"bz_done_20261209_1.bzff\" reason=\"wrong_size_bz_comb_3424\" />\n\
+             <remove_from_all_bzdone bzfileid_short=\"0123456789abcdef\" backupdatetime=\"20261209000000\"/>\n\
+             <bzcomb_shrunk filename=\"bz_comb_20261209_.bzcf\"/>\n</filecheckresponse>",
+        );
+        assert!(!bad.clean && bad.frozen.is_none());
+        assert_eq!(
+            bad.failed,
+            vec![(
+                "bz_done_20261209_1.bzff".to_string(),
+                "wrong_size_bz_comb_3424".to_string()
+            )]
+        );
+        assert_eq!(
+            bad.instructions,
+            ["remove_from_all_bzdone", "bzcomb_shrunk"]
+        );
+        let line = bad.describe().unwrap();
+        assert!(line.contains("wrong_size_bz_comb_3424") && line.contains("instructions ignored"));
+        assert!(
+            !line.contains("0123456789abcdef"),
+            "no fileId from an instruction is echoed"
+        );
     }
 
     #[test]

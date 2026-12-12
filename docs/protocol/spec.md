@@ -896,17 +896,29 @@ CONFIRMED in code, ASSUMED on the wire):**
 - The scan has a bound (a `0x64` = 100 constant is compared against the scan position); its exact
   meaning is UNRESOLVED. In practice: an extension further than about 100 bytes from the end of
   the path was not examined, and probably gives `.`.
-- Glaze differs (lower-case and empty extension): R20 in
-  [protocol-parity.md](../approach/protocol-parity.md).
+- Glaze follows this rule since 2026-12-12 (`bzkit::catalog::index_extension`, R20 in
+  [protocol-parity.md](../approach/protocol-parity.md)); on the wire it is still ASSUMED until E8.
 
 **A comb is never smaller than the last one sent for its day** (the client's log: "the final
 bz_comb (N bytes) is same or larger than previous bz_comb (M bytes)"). If the new comb would not be
 larger, the client appends **one** `#` bloat line to the `bz_done` file and rebuilds ("NOW_BLOATING"):
 `# + b-- <time> r_h<hguid>_f----------------_d--------_m------_c<cluster>_v-------_t---- u-- 0123456789abcdef k-_n----- g<39 hex> <ms hex16> <same> - 1 C:\zzz_bloat_yyy\0000000000000000\<32 hex>`.
-The previous size is kept in `bz_sent/bz_done_<date>_1_stats.xml` (`numbytesbzcf`). Glaze keeps the
-bloat in its index and adds it to the comb only (ASSUMED harmless; the official client also writes
-it into the local file and lists it in `bzreports/bzlist_bzdone_bloat.txt`, one line per event:
-`<YYYYMMDDHHMMSS> bz_done_<date>_0.dat_bloated_<n>_lines`).
+The previous size is kept in `bz_sent/bz_done_<date>_1_stats.xml` (`numbytesbzcf`) and the event
+is listed in `bzreports/bzlist_bzdone_bloat.txt`, one line per event:
+`<YYYYMMDDHHMMSS> bz_done_<date>_0.dat_bloated_<n>_lines`.
+
+Glaze does the same since 2026-12-12 (`bzengine::publish::build_not_smaller`, R25): the floor is
+the larger of the last comb it sent for the day and the size the server's `bz_comb_inventory`
+reports (a failed inventory fails the pass rather than risk a smaller comb); while the rebuilt comb
+is smaller, one bloat line is appended to the payload and the comb rebuilt, at most 50 times, then
+the pass fails with an error and sends nothing. After the comb is accepted the bloat lines are
+added to the day's log (they are `#` rows of the index, written to the local `bz_done` file in
+the place they were added, as the official client has them), so the next comb carries them where
+they were put. Earlier Glaze builds kept them in the index and always put them at the end; those
+lines are moved into the log once, which leaves the bytes of that comb unchanged. UNKNOWN: whether
+the 50th rebuild is still tried or the loop stops after 49 (the code compares the iteration count
+with `0x32`); Glaze tries 50 bloat lines. Not written: `bzreports/bzlist_bzdone_bloat.txt` (a local
+report no server reads) and the stats file (Glaze keeps the sent comb's numbers in its index).
 
 **Why a smaller comb happens (CONFIRMED on the wire and in logs; machines 1 and 3, 2026-12-10/11).**
 All four captured cases (`NOW_BLOATING` in `bztransmit` logs) were **a rebuild that came out 1 to 3
@@ -1033,7 +1045,16 @@ UTC, 2026-12-11; 429 replies to bursts are a different thing).**
   instruction kinds above, delivered in the `filecheck` reply and acted on in the healing pass.
   The client has no endpoint for "compact the catalog". No such instruction was ever delivered:
   every captured reply was clean, an HTTP 429, or the single `verify_failed` shape above.
-- **For Glaze:** treat a non-clean reply as information, not as an order (R22).
+- **For Glaze (R22, built 2026-12-12):** a non-clean reply is information, not an order. Glaze
+  parses `verify_failed` lines and the names of any other element (so a log line can name them),
+  prints `note: file check not clean ...` with the file names and reasons (never an instruction's
+  fileId), sends its closing `sync_host_info` as always and changes nothing: no comb is rebuilt,
+  no `bz_done` line is removed, no `remove_from_all_bzdone`, `bzcomb_shrunk` or `age_*` instruction
+  is applied (no code reads their attributes). A `safety_frozen` value other than `not_frozen` is
+  reported as a pass error after the closing sync, with nothing changed. Glaze has no healing
+  pass: what the official client does in one is INFERRED only (above), so it is not copied. What
+  the server does later with a stale comb, and whether it ever freezes a host for one, is UNKNOWN
+  (E2).
 
 ### `upload_backup_state_extras`
 
@@ -1120,9 +1141,18 @@ sync: `lastbackup` about 12:27:09 UTC with no `upload_batch_of_files` in the win
 `last_backup_date_gmt` in `inherit_backup_state_info_secure` equalled the most recent sync's
 `lastbackup` in all five comparisons (three hosts, two machines). So the server reflects the last
 sync it accepted; the "not reflected" case above is therefore more likely a Glaze-side difference
-(the sync was sent with an older `lastbackup`, because Glaze only moves it after a pass that
+(the sync was sent with an older `lastbackup`, because Glaze only moved it after a pass that
 uploaded data: R24) than a server rule. That reading is INFERRED; the server's own condition, if
 any, stays UNKNOWN until experiment E7 is done.
+
+**Glaze (R24, built 2026-12-12).** The index records a completed pass whenever a pass ends with
+nothing waiting, rejected or refused, including a pass that found nothing to upload
+(`record_if_complete`; the daemon's hourly idle heartbeat also runs a pass). The pass's
+publication is due when that time is newer than the one the last sync carried, so a pass that
+uploaded nothing and changed no day still sends `sync_host_info` (with the new `lastbackup`) and
+`host_testimony`, as the official pass does; with nothing newer, nothing is sent. Tested against a
+mock control plane (`bzengine/tests/publish.rs`) and in the `native-upload` scenario. Still
+UNKNOWN (E7): the server's own condition for `last_backup_date_gmt`.
 
 **What the three counters mean (found 2026-12-11).** Static analysis of `bztransmit.exe` 10.0.4.1081
 (`DoHttpPostSyncHostInfo`, VA `0x1400d3ae0`, which calls the form writer `0x1402d8cf0`) and 153

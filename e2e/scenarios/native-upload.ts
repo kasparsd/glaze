@@ -135,11 +135,16 @@ async function checkCatalogPublication(hguid: string, nativeData: string, source
   check(lines.length >= 1 && lines.every((l) => l.split('\t').length === 14) && done.includes(source), 'the comb carries the bz_done lines of the upload');
   check(first.inheritable, 'the server can build the inherit download: extras and a valid comb');
 
-  // A pass with nothing new sends nothing about the log.
+  // A pass with nothing new sends no new comb, but a completed pass still moves `lastbackup`
+  // with its sync (R24: the official client syncs on every pass). Completion is kept to the
+  // second, so wait one out.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
   const again = bz(['push', source], {}, nativeData);
   const idle = await catalogView(hguid);
   check(again.ok && idle.combs.length === 1 && idle.combs[0]!.sha1 === first.combs[0]!.sha1 && idle.requests.filter((r) => r === 'upload_bzcomb').length === 1,
     'an idle pass sends no new comb', again.out);
+  check(idle.lastBackupMs > first.lastBackupMs && idle.requests.filter((r) => r === 'sync_host_info').length > first.requests.filter((r) => r === 'sync_host_info').length,
+    'a completed pass that uploaded nothing still moves lastbackup, carried by its sync (R24)', `${first.lastBackupMs} -> ${idle.lastBackupMs}`);
 
   // A new file changes the day's log: a new comb, never smaller than the last one.
   const second = path.join(tmp, 'native-second.bin');

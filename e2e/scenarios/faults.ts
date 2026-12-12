@@ -52,6 +52,32 @@ const scenario: Scenario = {
     check(r.ok && r.out.includes('0 refused') && fc.length >= 1 && fc[0]!.status === 429, 'a 429 from filecheck does not fail the upload pass', `${r.out}\n${fc.map((e) => e.status).join(' ')}`);
     }
 
+    // 3b. A file check that is not clean, with instructions: logged, nothing done (R22). The log stays whole and no
+    // comb is re-sent; the pass is not a failure.
+    if (onPlatform(['darwin'], 'the non-clean file check (the pass reaches filecheck only with a testimony)')) {
+    await resetDebug();
+    const logFiles = (): string[] => {
+      const out: string[] = [];
+      const walk = (d: string): void => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/^bz_done_\d{8}_0\.dat$/.test(e.name)) out.push(p); } };
+      walk(c.data);
+      return out.sort();
+    };
+    const logBefore = logFiles().map((p) => fs.readFileSync(p, 'utf8'));
+    await setFaults({ faults: [{ path: '/api/filecheck', status: 200, type: 'xml', times: 1,
+      body: '<?xml version="1.0" encoding="UTF-8" ?><filecheckresponse><metainfo bypass="false" hguid="x" file_check_is_clean="false" safety_frozen="not_frozen" />'
+        + '<verify_failed filename="bz_done_20261209_1.bzff" reason="wrong_size_bz_comb_3424" />'
+        + '<remove_from_all_bzdone bzfileid_short="0123456789abcdef" backupdatetime="20261209000000"/></filecheckresponse>' }] });
+    const f3b = file('fault-3b.txt', 'a file checked by a server that is unhappy\n');
+    r = bz(['push', f3b], {}, c.data);
+    const jb = await journal();
+    const combsAfter = jb.filter((e) => e.path === '/api/upload_bzcomb').length;
+    const logAfter = logFiles().map((p) => fs.readFileSync(p, 'utf8'));
+    check(r.ok && r.out.includes('0 refused') && /file check not clean/.test(r.out) && r.out.includes('wrong_size_bz_comb_3424') && !r.out.includes('0123456789abcdef'),
+      'a non-clean file check is logged (reason named, no fileId echoed) and the pass still succeeds', r.out);
+    check(logBefore.length > 0 && logAfter.length >= logBefore.length && logBefore.every((t, i) => logAfter[i]!.startsWith(t)) && combsAfter === 1,
+      'no instruction in the reply was applied: every log line is still there and no comb was re-sent in answer', `${combsAfter} comb uploads`);
+    }
+
     // 4. incorrect_ibs_code: a taken-over host expects its inherit code in every sync_host_info.
     const [h] = await seedHosts([{ name: 'seeded-inherited', ibsCode: 'ibs_0123456789abcdef01234567' }]);
     await resetDebug();
