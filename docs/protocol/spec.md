@@ -1098,7 +1098,7 @@ CONFIRMED *in code* but ASSUMED on the wire unless marked):
 | value | what Glaze sends | label |
 |---|---|---|
 | `bzVolumeGuid` | `v` + 3-hex short id + a 24-character id made like an hguid (the id is made once per volume and kept) | format CONFIRMED (Windows sample `v0006207041630016326a4230111`); that the id is not derived from the disk CONFIRMED |
-| short id | the boot volume is `000`; the next volume `001`, then up; `999` is skipped and the counter wraps to `001` above `ff9` | CONFIRMED in code |
+| short id | the boot volume is `000`; the next volume `001`, then up (the official counter skips `999` and wraps to `001` above `ff9`; Glaze just counts up, an accepted difference) | CONFIRMED in code |
 | `mountPointNameHex` | hex of the mount path with a trailing separator: `2f` for `/`, hex of `/Volumes/Photos SSD/` for a drive | CONFIRMED in code. **When the user has a private encryption key (PEK) the official client sends hex(`Drive_<n>`) instead, for every volume, included or not, with `<n>` a decimal counter from 1 in list order** (CONFIRMED in code: `DoHttpPostHostTestimony` in `bztransmit.exe`, the same predicate as "user has a passphrase set"; never seen on the wire, no PEK host was captured). Reason, INFERRED: the datacenter must not see the folder or drive names of a host whose file names it cannot read. Glaze has no PEK support and does not do this (R23). Without a PEK the hex of the mount path is sent (`C:\\` on Windows, CONFIRMED on the wire) |
 | `typeOfVolumeTwoCharCode` | `gm` for every volume Glaze reports (`em` empty, `tm` Time Machine, `bc` Boot Camp are not sent) | CONFIRMED for `gm`; others not built |
 | `top_level_drive_name_hex` | testimony: hex of the boot volume's name. `sync_host_info`: the same hex, or `none` when the name is empty or `none`. macOS: `Macintosh HD` unless exactly one entry of `/Volumes` holds a `System` folder, which names it. Windows: `none` | CONFIRMED in code; Windows `none` CONFIRMED on the wire. Glaze sent `none` on every platform before |
@@ -1110,10 +1110,11 @@ CONFIRMED *in code* but ASSUMED on the wire unless marked):
 Where the ids live: the official client writes `bzdata/bzvolumes.xml`,
 `bzdata/bzvol_system_volume/bzvol_id.xml` (boot) and `<mount>/.bzvol/bzvol_id.xml` on every other
 drive. Glaze **does not write into the user's drives**. It keeps each id in its own state,
-`bzdata/glaze_volumes.json`, keyed by the volume's identity from the OS (UUID where there is one),
-and writes the two official files under `bzdata` from it. The difference: an id is not on the drive,
-so a reformatted drive, or the drive read on another computer, gets a new id. The `bzvolumes.xml`
-that goes into the extras zip is the same file. Which volume a file belongs to is its path: a file
+`bzdata/glaze_volumes.json` in Glaze's own profile, keyed by the volume's identity from the OS
+(UUID where there is one). It writes none of the official files: the server sees the ids only in
+the testimony and in the extras zip, whose `bzvolumes.xml` is built from that state. The
+difference: an id is not on the drive, so a reformatted drive, or the drive read on another
+computer, gets a new id. Which volume a file belongs to is its path: a file
 under a drive's mount point is that drive's, every other file is the boot volume's. The
 official client writes `bz_done` paths for other drives as absolute `/Volumes/<name>/...` paths
 (INFERRED). **How the client log names a volume.** Windows, CONFIRMED in logs (machine 3, 2026-12-11): by its mount path, `mountPointPath=C:\`, `mountName=C:\`, `defcon_volume_index=0`, the per-volume list file `bzfilelists/<bzVolumeGuid>_c____filelist.dat`, and "Connected and selected hard drive state: YesBackedUp_con,gm,t3u2,C:\__NotBackedUp_..." (the type code `gm` is in it). The `bz_done` paths use the same `C:\...` spelling. macOS: UNKNOWN (no macOS capture); experiment E6. Glaze's guids changed on 2026-12-11: before

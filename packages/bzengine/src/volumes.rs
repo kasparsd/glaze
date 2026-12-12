@@ -4,13 +4,14 @@
 //!
 //! * A volume guid is `v`, a 3-hex short id and a 24-character id built like an hguid. It is made
 //!   once per volume and kept: the boot volume's short id is `000`, every other volume gets the
-//!   next one (`001`..; `999` is skipped and the counter wraps above `ff9`).
+//!   next one (`001`..).
 //! * The official client keeps the ids in `bzdata/bzvolumes.xml`, in
 //!   `bzdata/bzvol_system_volume/bzvol_id.xml` for the boot volume and in `<mount>/.bzvol/`
 //!   on any other drive. **Glaze never writes into a user's drive**: every id is kept in its own
-//!   state (`bzdata/glaze_volumes.json`), keyed by the volume's identity from the OS (its UUID
-//!   where it has one), and the two official files are written beside it. A drive that is
-//!   formatted keeps no id of its own, which is the one difference.
+//!   state (`bzdata/glaze_volumes.json` in Glaze's profile, keyed by the volume's identity from
+//!   the OS, its UUID where it has one). Glaze writes none of the official files: the server
+//!   sees the ids only in the testimony and the extras zip, which are built from this state. A
+//!   drive that is formatted keeps no id of its own, which is the one difference.
 //! * A drive that is no longer attached stays listed, with the time it was last seen frozen.
 
 use crate::drives::{self, Drive};
@@ -18,7 +19,7 @@ use crate::index::Index;
 use crate::publish::Totals;
 use crate::{Error, Result};
 use bzkit::livewire;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// One volume as the testimony and the extras report it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,18 +66,11 @@ const STORE_FILE: &str = "glaze_volumes.json";
 /// The key of the boot volume in the store.
 const BOOT: &str = "boot";
 
-/// The short id after `last` (CONFIRMED in the official client's code): `0x999` is skipped to
-/// `0x99a`, and above `0xff9` the counter starts again at 1.
+/// The short id after `last`. The official counter also skips `0x999` and wraps above `0xff9`;
+/// that needs about 4,000 volumes, so Glaze just counts up (accepted difference).
 #[must_use]
 pub fn next_short_id(last: u32) -> u32 {
-    let n = last + 1;
-    if n == 0x999 {
-        0x99a
-    } else if n > 0xff9 {
-        1
-    } else {
-        n
-    }
+    last + 1
 }
 
 /// `v` + 3-hex short id + a fresh 24-character hguid-style id (CONFIRMED format).
@@ -208,22 +202,7 @@ fn load(path: &Path) -> Store {
         .unwrap_or_default()
 }
 
-fn xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-}
-
-/// `bzdata/bzvol_system_volume/bzvol_id.xml` (shape CONFIRMED by the Windows capture).
-fn system_volume_id_xml(guid: &str, hguid: &str) -> String {
-    let drive = if cfg!(windows) { "C:\\" } else { "/" };
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<contents>\n<readme txt=\"WARNING: deleting this file will stop Backblaze from backing up the System Volume ({})\" />\n<bzvolume vguid=\"{guid}\" associated_hguid=\"{hguid}\" />\n</contents>\n",
-        xml(drive)
-    )
-}
-
-/// The attribute of a `<bzvolume>` in `bzvolumes.xml` (CONFIRMED shape).
+/// The `bzvolumes.xml` entry of the extras zip (CONFIRMED shape).
 #[must_use]
 pub fn bzvolumes_xml(vols: &[Reported], now_ms: i64, now14: &str) -> String {
     let last = vols
@@ -255,7 +234,7 @@ pub fn bzvolumes_xml(vols: &[Reported], now_ms: i64, now14: &str) -> String {
 ///
 /// # Errors
 /// On a database error or when the state cannot be saved.
-pub fn collect(ix: &Index, bzdata: &Path, hguid: &str, now_ms: i64) -> Result<Vec<Reported>> {
+pub fn collect(ix: &Index, bzdata: &Path, now_ms: i64) -> Result<Vec<Reported>> {
     let store_path = bzdata.join(STORE_FILE);
     let mut store = load(&store_path);
     let stored = ix.drives()?;
@@ -380,51 +359,26 @@ pub fn collect(ix: &Index, bzdata: &Path, hguid: &str, now_ms: i64) -> Result<Ve
         v.included = v.totals.sel_files > 0 || (v.boot && others.is_empty());
     }
 
-    save(bzdata, &store_path, &store, &out, hguid, now_ms)?;
+    save(bzdata, &store_path, &store)?;
     Ok(out)
 }
 
-fn save(
-    bzdata: &Path,
-    store_path: &Path,
-    store: &Store,
-    vols: &[Reported],
-    hguid: &str,
-    now_ms: i64,
-) -> Result<()> {
+fn save(bzdata: &Path, store_path: &Path, store: &Store) -> Result<()> {
     let io = |e: std::io::Error| Error::Other(e.to_string());
     std::fs::create_dir_all(bzdata).map_err(io)?;
     let json = serde_json::to_vec_pretty(store).map_err(|e| Error::Other(e.to_string()))?;
     std::fs::write(store_path, json).map_err(io)?;
-    let now14 = chrono::DateTime::from_timestamp_millis(now_ms)
-        .map(bzkit::catalog::timestamp14)
-        .unwrap_or_default();
-    std::fs::write(
-        bzdata.join("bzvolumes.xml"),
-        bzvolumes_xml(vols, now_ms, &now14),
-    )
-    .map_err(io)?;
-    if let Some(boot) = vols.iter().find(|v| v.boot) {
-        let dir: PathBuf = bzdata.join("bzvol_system_volume");
-        std::fs::create_dir_all(&dir).map_err(io)?;
-        std::fs::write(
-            dir.join("bzvol_id.xml"),
-            system_volume_id_xml(&boot.guid, hguid),
-        )
-        .map_err(io)?;
-    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
-    fn short_ids_follow_the_official_counter() {
+    fn short_ids_count_up() {
         assert_eq!(next_short_id(0), 1);
-        assert_eq!(next_short_id(0x998), 0x99a);
-        assert_eq!(next_short_id(0xff9), 1);
         assert_eq!(next_short_id(0x10), 0x11);
     }
 
@@ -468,19 +422,15 @@ mod tests {
     fn the_boot_volume_is_000_and_its_guid_is_kept() {
         let ix = Index::open_in_memory().unwrap();
         let d = dir("boot");
-        let a = collect(&ix, &d, "0123456789abcdef01234567", 1_000).unwrap();
+        let a = collect(&ix, &d, 1_000).unwrap();
         assert_eq!(a.len(), 1);
         assert!(a[0].boot && a[0].guid.starts_with("v000") && a[0].mount == boot_mount());
-        let b = collect(&ix, &d, "0123456789abcdef01234567", 2_000).unwrap();
+        let b = collect(&ix, &d, 2_000).unwrap();
         assert_eq!(a[0].guid, b[0].guid, "made once");
-        let xml = std::fs::read_to_string(d.join("bzvolumes.xml")).unwrap();
+        let xml = bzvolumes_xml(&a, 1_000, "20261212000000");
         assert!(xml.contains("lastAssignedBzVolShortId=\"000\""), "{xml}");
         assert!(xml.contains(&a[0].guid));
-        let id = std::fs::read_to_string(d.join("bzvol_system_volume/bzvol_id.xml")).unwrap();
-        assert!(id.contains(&format!(
-            "vguid=\"{}\" associated_hguid=\"0123456789abcdef01234567\"",
-            a[0].guid
-        )));
+        assert!(!d.join("bzvolumes.xml").exists(), "no official copy on disk");
     }
 
     #[test]
@@ -503,7 +453,7 @@ mod tests {
             },
         )
         .unwrap();
-        let v = collect(&ix, &d, "0123456789abcdef01234567", 9_000_000).unwrap();
+        let v = collect(&ix, &d, 9_000_000).unwrap();
         assert_eq!(v.len(), 2);
         let ext = &v[1];
         assert!(ext.guid.starts_with("v001") && !ext.boot && !ext.attached);
@@ -517,11 +467,10 @@ mod tests {
             !v[0].included || v[0].totals.sel_files == 0,
             "the boot volume holds none of it"
         );
-        let later = collect(&ix, &d, "0123456789abcdef01234567", 99_000_000).unwrap();
+        let later = collect(&ix, &d, 99_000_000).unwrap();
         assert_eq!(later[1].guid, ext.guid);
         assert_eq!(later[1].last_seen_ms, 500_000, "still frozen");
-        assert!(std::fs::read_to_string(d.join("bzvolumes.xml"))
-            .unwrap()
+        assert!(bzvolumes_xml(&later, 1, "20261212000000")
             .contains("lastAssignedBzVolShortId=\"001\""));
     }
 }

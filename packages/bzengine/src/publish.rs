@@ -540,7 +540,7 @@ pub async fn publish_pass(
     let hguid = id.hguid.clone();
     // The volumes the testimony and the extras report; their ids are made once, under `bzdata`.
     let bzdata = dir.ancestors().nth(2).unwrap_or(dir);
-    let vols = volumes::collect(ix, bzdata, &hguid, now.timestamp_millis())?;
+    let vols = volumes::collect(ix, bzdata, now.timestamp_millis())?;
     let cluster = id.cluster_num.clone();
     let live = LiveClient::new(LiveEndpoints::default(), Some(id.clone()))?;
     live.set_progress(progress);

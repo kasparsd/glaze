@@ -95,8 +95,9 @@ verified.
   identity is stable, last seen). `status` lists the drives, and `status --check` raises `drives`
   when one has been away longer than `--max-drive-absence-days` (7 by default). A missing source
   (an unplugged drive) is recorded, warned about and not treated as deleted.
-- On Backblaze, Glaze reports its volumes the way the official client does (`bzvolumes.xml`,
-  `.bzvol/bzvol_id.xml`, the testimony), and the dashboard shows the boot volume as
+- On Backblaze, Glaze reports its volumes the way the official client does (the testimony and the
+  extras zip's `bzvolumes.xml`; it writes no `bzvol_id.xml` files, its ids live in
+  `glaze_volumes.json` in its own profile), and the dashboard shows the boot volume as
   `Macintosh HD` (P14 in [protocol-parity.md](protocol-parity.md#production-results-2026-12-11)).
 - On a self-hosted server the encrypted catalog has one segment per drive
   ([recovery.md](recovery.md)). On Backblaze the catalog is the official `bz_comb`.
