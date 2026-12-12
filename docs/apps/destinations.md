@@ -1,9 +1,10 @@
 # Destinations: one app, any backup server
 
-Glaze backs up to a **destination**: your own Glaze server (fully supported: backup, restore and recovery
-are verified end to end in CI) or Backblaze Personal Backup (restore of Glaze uploads there is
-verified). In the macOS app Backblaze is the first, preselected choice, and with the Backblaze app installed
-setup opens on taking over from it. Screens read capabilities and never assume either. This page is how that shapes every app,
+Glaze uploads to a **destination**. **Backblaze Personal Backup is the main one:** Glaze ships first as
+a replacement for the official Backblaze client. In the macOS app it is the first, preselected choice,
+and with the Backblaze app installed setup opens on taking over from it. **Your own Glaze server is an
+optional second choice,** used mostly for testing (the e2e suite runs against it) and by people who
+want to self-host. Screens read capabilities and never assume either. This page is how that shapes every app,
 above all setup and sign-in.
 
 **Source of truth.** The macOS app (`apps/glaze-macos`) and [macos-app.md](../approach/macos-app.md) define

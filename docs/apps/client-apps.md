@@ -1,7 +1,8 @@
 # Client apps: shared design
 
 Glaze is an open backup client that speaks the Backblaze Personal Backup protocol. It backs up
-to a **destination**: Backblaze Personal Backup or your own Glaze server, and no screen assumes either (see [destinations.md](destinations.md)).
+to a **destination**: Backblaze Personal Backup (the main one, first and preselected) or, optionally,
+your own Glaze server (mostly for testing). No screen assumes either (see [destinations.md](destinations.md)).
 It is not affiliated with or endorsed by Backblaze. This page is the design every client app shares.
 Per-platform specifics are in [macos.md](macos.md), [windows.md](windows.md),
 [linux.md](linux.md) and [ios.md](ios.md). The reasoning behind the shell model is recorded
