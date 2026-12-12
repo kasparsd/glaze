@@ -156,6 +156,13 @@ impl TargetPool {
         }
     }
 
+    /// Whether a slot of `epoch` still belongs to the current set (it was not dropped or replaced
+    /// since it was taken).
+    #[must_use]
+    pub fn is_current(&self, epoch: u64) -> bool {
+        epoch == self.epoch && !self.slots.is_empty()
+    }
+
     /// Whether a batch could be taken now: the pool has a set and one of its slots is free.
     #[must_use]
     pub fn has_free_slot(&self) -> bool {

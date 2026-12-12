@@ -442,17 +442,21 @@ pub(crate) async fn run_flights<W: Wire>(
                                 // Both tries failed. The official client now fetches targets once
                                 // more (no `sync_host_info`) and ends the pass; the batch waits for
                                 // the next one. With a larger `max_failures` the new set is used to
-                                // go on. Batches in flight finish on the targets they have.
-                                pool.invalidate();
-                                if !fetching {
-                                    let count = pool.policy().count;
-                                    flights.push(Box::pin(async move {
-                                        Done::Fetched(
-                                            FetchKind::Refresh { after: batch },
-                                            wire.fetch_targets(count).await,
-                                        )
-                                    }));
-                                    fetching = true;
+                                // go on. Batches in flight finish on the targets they have, and when
+                                // several of them fail on one set (all four, say) it is dropped and
+                                // refetched once, not once for each.
+                                if pool.is_current(epoch) {
+                                    pool.invalidate();
+                                    if !fetching {
+                                        let count = pool.policy().count;
+                                        flights.push(Box::pin(async move {
+                                            Done::Fetched(
+                                                FetchKind::Refresh { after: batch },
+                                                wire.fetch_targets(count).await,
+                                            )
+                                        }));
+                                        fetching = true;
+                                    }
                                 }
                                 if consecutive >= max_failures {
                                     report.stopped_early = true;
@@ -896,6 +900,20 @@ mod tests {
         let c = ix.counts().unwrap();
         assert_eq!((c.uploaded, c.rejected, c.pending), (9, 3, 24));
         assert_eq!(log_times(&ix).len(), 9);
+    }
+
+    #[test]
+    fn four_batches_failing_together_fetch_targets_once_more_not_four_times() {
+        let (_dir, ix) = indexed(36);
+        // Every send is refused: the four in flight each try twice, then the pass ends.
+        let wire = Fake::new(|_, _| 20, |_, _| true);
+        let r = pass(&ix, &wire, 4, 1, BIG, None);
+        r.result.unwrap();
+        assert_eq!(r.report.batches_refused, 4);
+        assert_eq!(wire.sent().len(), 8, "two tries each, nothing after");
+        assert_eq!(r.report.target_fetches, 2, "one fetch more, not one per batch");
+        let c = ix.counts().unwrap();
+        assert_eq!((c.uploaded, c.rejected, c.pending), (0, 12, 24));
     }
 
     #[test]
