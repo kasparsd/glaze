@@ -51,6 +51,8 @@ Windows tray and the iPhone widget. Two menus switch the state: **Scenario** (th
 the Future ones) and **Setup step** (every screen of the setup flow). The URL holds the view, scenario, setup
 step and theme (`#/macos/setup?scenario=not-set-up&step=recovery-key&theme=dark`), so links can be shared.
 
+**Full Disk Access** (`#/access`; option D Implemented, the others Future) is a lab for the Full Disk Access step: Glaze's page and a stand-in for System Settings on one simulated Mac, four guidance options, and the flows before and from macOS 27.3. Findings in [`docs/notes/2026-12-12-full-disk-access-onboarding.md`](../../docs/notes/2026-12-12-full-disk-access-onboarding.md).
+
 **Icons** (`#/icons`) shows the mark in every form: the Liquid Glass app icon in each colour, appearance and size, the
 flat logo, the monochrome glyph and the tray states. Colours live in `src/lib/model/palettes.json`. After changing
 them or the icon's shape, run `python3 scripts/render-icons.py` (needs Xcode 26+ and ImageMagick); it re-renders

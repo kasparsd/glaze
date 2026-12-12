@@ -45,7 +45,11 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
   daemon   supervise every backup that has recorded folders (event-driven, rescan every 6 h);
            one per data directory
   pause / resume   stop or allow the daemon starting new passes
-  service install | uninstall | status   the login service (LaunchAgent, systemd user unit)
+  service install | uninstall | restart | status   the login service (LaunchAgent, systemd
+           user unit). restart is a no-op ("not running") when the service isn't loaded
+  access   which places macOS protects this process can read (Mail, Messages, Safari, Photos
+           library): readable, refused (EPERM) or not there (ENOENT, inconclusive). --json prints
+           {"v":1,"full_disk_access":true|false|null,"places":[{id,name,path,readable}]}
   status   index summary, recovery state, and known drives
            --all for every prefix; --check to evaluate backup health; --json (with --all)
   remove   stop backing up --profile <name>; moves it to <data>/removed/

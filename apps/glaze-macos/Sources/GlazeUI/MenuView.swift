@@ -6,11 +6,13 @@ import GlazeCore
 /// (HIG: The menu bar). Status lines are disabled items; the rest are `Button`, `Toggle` and `Divider`.
 public struct MenuView: View {
     @ObservedObject var store: StatusStore
+    @ObservedObject var updates: UpdateController
     let actions: MenuActions
 
-    public init(store: StatusStore, actions: MenuActions) {
+    public init(store: StatusStore, actions: MenuActions, updates: UpdateController? = nil) {
         self.store = store
         self.actions = actions
+        self.updates = updates ?? .none
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
@@ -78,6 +80,14 @@ public struct MenuView: View {
         Divider()
         // Always here: an app with no Dock icon has no other obvious way in (HIG: Settings).
         Button("Settings…") { showSettings(nil) }.keyboardShortcut(",", modifiers: .command)
+        // Sparkle's alert takes it from here. Builds without an update feed have no item.
+        if updates.isAvailable {
+            Button(updates.menuItemTitle) {
+                NSApp.activate(ignoringOtherApps: true)
+                updates.checkForUpdates()
+            }
+            .disabled(!updates.canCheckForUpdates)
+        }
         Button("Quit Glaze", action: actions.quit).keyboardShortcut("q", modifiers: .command)
     }
 
@@ -156,7 +166,7 @@ public struct MenuView: View {
             Button(store.isWorking ? "Starting…" : "Start Glaze Backups", action: startOrFinish)
                 .disabled(!store.canStartService)
         } else if store.overall == .needsFullDiskAccess {
-            Button("Open Privacy Settings…", action: actions.openPrivacySettings)
+            Button(Strings.accessMenuItem) { open(.fullDiskAccess) }
         } else if store.isPaused {
             Button("Resume Backups", action: actions.togglePause).disabled(!store.canAct)
         } else {

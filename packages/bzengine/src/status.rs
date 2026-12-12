@@ -94,6 +94,10 @@ pub struct BackupReport {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
     pub v: u32,
+    /// The version of the engine that wrote this report: the `bzclient` the caller ran. Next to
+    /// `daemon.version` it shows whether the daemon runs that same binary.
+    #[serde(default)]
+    pub engine_version: Option<String>,
     pub daemon: DaemonStatus,
     pub backups: Vec<BackupReport>,
 }
@@ -112,6 +116,7 @@ pub fn report(store: &Store, limits: HealthLimits) -> Result<StatusReport> {
     }
     Ok(StatusReport {
         v: REPORT_VERSION,
+        engine_version: Some(crate::version().to_string()),
         daemon: daemon::status(store.root()),
         backups,
     })

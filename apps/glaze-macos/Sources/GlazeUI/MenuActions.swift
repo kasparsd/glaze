@@ -7,7 +7,6 @@ public struct MenuActions {
     public var togglePause: () -> Void
     public var restoreFile: () -> Void
     public var openLogs: () -> Void
-    public var openPrivacySettings: () -> Void
     /// Opens the setup window. Menu items that want something specific set `store.setupRequest` first.
     public var openSetup: () -> Void
     /// Opens Settings. Set `store.selectedBackup` first to show a particular backup.
@@ -18,16 +17,15 @@ public struct MenuActions {
 
     public init(backUpNow: @escaping () -> Void, togglePause: @escaping () -> Void,
                 restoreFile: @escaping () -> Void, openLogs: @escaping () -> Void,
-                openPrivacySettings: @escaping () -> Void = {},
                 openSetup: @escaping () -> Void, startService: @escaping () -> Void = {},
                 takeOver: @escaping (String) -> Void = { _ in }, quit: @escaping () -> Void) {
         self.backUpNow = backUpNow; self.togglePause = togglePause; self.restoreFile = restoreFile
-        self.openLogs = openLogs; self.openPrivacySettings = openPrivacySettings; self.openSetup = openSetup
+        self.openLogs = openLogs; self.openSetup = openSetup
         self.startService = startService; self.takeOver = takeOver; self.quit = quit
     }
 
     public static var none: MenuActions { MenuActions(backUpNow: {}, togglePause: {}, restoreFile: {},
-                                         openLogs: {}, openPrivacySettings: {}, openSetup: {}, quit: {}) }
+                                         openLogs: {}, openSetup: {}, quit: {}) }
 
     @MainActor
     public static func live(store: StatusStore, openSetup: @escaping () -> Void = {},
@@ -37,7 +35,6 @@ public struct MenuActions {
             togglePause: { Task { await store.togglePause() } },
             restoreFile: openRestore,
             openLogs: { openLogs(dataDirectory: store.dataDirectory) },
-            openPrivacySettings: { NSWorkspace.shared.open(Strings.privacySettingsURL) },
             openSetup: openSetup,
             startService: { Task { await store.startService() } },
             takeOver: { name in takeOverFlow(store: store, backup: name) },

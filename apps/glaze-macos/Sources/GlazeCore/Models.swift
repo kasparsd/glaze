@@ -4,11 +4,14 @@ import Foundation
 /// Lenient on purpose: unknown fields are ignored and optional fields may be missing.
 public struct StatusReport: Codable, Equatable {
     public var v: Int?
+    /// The version of the `bzclient` that wrote this report (the bundled one). Nil from older engines.
+    public var engineVersion: String?
     public var daemon: DaemonInfo?
     public var backups: [BackupStatus]
 
-    public init(v: Int? = 1, daemon: DaemonInfo? = nil, backups: [BackupStatus] = []) {
+    public init(v: Int? = 1, engineVersion: String? = nil, daemon: DaemonInfo? = nil, backups: [BackupStatus] = []) {
         self.v = v
+        self.engineVersion = engineVersion
         self.daemon = daemon
         self.backups = backups
     }
@@ -16,6 +19,7 @@ public struct StatusReport: Codable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = try c.decodeIfPresent(Int.self, forKey: .v)
+        engineVersion = try c.decodeIfPresent(String.self, forKey: .engineVersion)
         daemon = try c.decodeIfPresent(DaemonInfo.self, forKey: .daemon)
         backups = try c.decodeIfPresent([BackupStatus].self, forKey: .backups) ?? []
     }
@@ -24,6 +28,14 @@ public struct StatusReport: Codable, Equatable {
     /// ignored), but the app tells the user to update.
     public static let supportedVersion = 1
     public var isNewerThanSupported: Bool { (v ?? 1) > Self.supportedVersion }
+
+    /// A running daemon whose engine differs from the bundled one: it started before an update
+    /// replaced the binary (docs/approach/app-updates.md#daemon-handover). Unknown versions (older
+    /// engines) never count as a mismatch.
+    public var daemonRunsOtherVersion: Bool {
+        guard let daemon, !daemon.isStopped, let running = daemon.version, let bundled = engineVersion else { return false }
+        return running != bundled
+    }
 
     public static func decode(_ data: Data) throws -> StatusReport {
         let d = JSONDecoder()
@@ -40,11 +52,13 @@ public struct DaemonInfo: Codable, Equatable {
     public var paused: Bool?
     public var startedAt: Double?
     public var lastError: String?
+    /// The engine version the daemon runs (`daemon.json`). Nil from older daemons.
+    public var version: String?
 
     public init(running: Bool? = true, pid: Int? = nil, state: String? = "idle",
-                paused: Bool? = false, startedAt: Double? = nil, lastError: String? = nil) {
+                paused: Bool? = false, startedAt: Double? = nil, lastError: String? = nil, version: String? = nil) {
         self.running = running; self.pid = pid; self.state = state
-        self.paused = paused; self.startedAt = startedAt; self.lastError = lastError
+        self.paused = paused; self.startedAt = startedAt; self.lastError = lastError; self.version = version
     }
 
     public var isPaused: Bool { paused == true || state == "paused" }

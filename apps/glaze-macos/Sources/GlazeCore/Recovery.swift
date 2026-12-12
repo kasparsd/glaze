@@ -80,4 +80,6 @@ public enum SetupRequest: Equatable {
     case showRecoveryKey
     /// Another backup beside the existing ones, optionally starting with one's folders.
     case addBackup(copyingFoldersFrom: String?)
+    /// The Full Disk Access page on its own (the menu, when access is missing).
+    case fullDiskAccess
 }

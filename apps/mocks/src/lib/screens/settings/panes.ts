@@ -17,10 +17,12 @@ export const macPanes = [
   { id: 'general', label: 'General', icon: 'settings', tone: 'none' },
   { id: 'performance', label: 'Performance', icon: 'gauge', tone: 'ok' },
   { id: 'activity', label: 'Activity', icon: 'list', tone: 'error' },
+  // Built (Sparkle, docs/approach/app-updates.md); the three above are Future.
+  { id: 'updates', label: 'Updates', icon: 'download', tone: 'none' },
 ] as const;
 
-export type PaneId = (typeof panes)[number]['id'] | 'backups';
+export type PaneId = (typeof panes)[number]['id'] | 'backups' | 'updates';
 
 /** Where a pane id lands on macOS: the other platforms' account, folder and exclusion panes belong to a backup. */
 export const macPane = (id: PaneId): (typeof macPanes)[number]['id'] | 'backups' =>
-  id === 'general' || id === 'performance' || id === 'activity' ? id : 'backups';
+  id === 'general' || id === 'performance' || id === 'activity' || id === 'updates' ? id : 'backups';

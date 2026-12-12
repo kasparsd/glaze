@@ -7,6 +7,7 @@
   import GeneralPane from './GeneralPane.svelte';
   import PerformancePane from './PerformancePane.svelte';
   import RestorePane from './RestorePane.svelte';
+  import UpdatesPane from './UpdatesPane.svelte';
 
   let { pane, onopen }: { pane: PaneId; onopen?: (pane: string) => void } = $props();
 </script>
@@ -19,6 +20,7 @@
   {:else if pane === 'performance'}<PerformancePane />
   {:else if pane === 'activity'}<ActivityPane />
   {:else if pane === 'restore'}<RestorePane />
+  {:else if pane === 'updates'}<UpdatesPane />
   {/if}
 </div>
 

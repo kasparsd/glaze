@@ -3,7 +3,68 @@ import Foundation
 /// Human wording. Everything the user reads is built here so it can be tested.
 public enum Strings {
     public static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
-    public static let fullDiskAccessHint = "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications."
+    /// The menu's one-line hint, written for how this Mac's System Settings works.
+    public static var fullDiskAccessHint: String { fullDiskAccessHint(.current) }
+    public static func fullDiskAccessHint(_ flow: FullDiskAccess.Flow) -> String {
+        switch flow {
+        case .classic:
+            return "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications."
+        case .chooseOrBypass:
+            return "In Privacy & Security → Full Disk Access, click + and choose Glaze, then Bypass System Protections."
+        }
+    }
+
+    // Full Disk Access, the setup page (docs/notes/2026-12-12-full-disk-access-onboarding.md).
+    public static let accessTitle = "Allow Full Disk Access"
+    public static let accessTitleAgain = "Glaze Needs Full Disk Access Again"
+    public static let accessGrantedTitle = "Glaze Can Read All Your Files"
+    public static let accessPartialTitle = "Glaze Can Read Some of Your Files"
+    public static let accessIntroTakeover = "The Backblaze app has Full Disk Access. To read its backup and carry on uploading the same files, Glaze needs it too."
+    public static func accessIntroFolders(backblaze: Bool) -> String {
+        "Your folders include Mail, Photos and other places macOS protects. Glaze needs Full Disk Access to \(backblaze ? "upload" : "back up") them."
+    }
+    public static let accessIntroAgain = "macOS no longer lets Glaze read some of your files. This happens when the setting is turned off, or after Glaze is moved or replaced."
+    public static let accessGrantedDetail = "Full Disk Access is on. Mail, Photos and your other protected files are included."
+    public static func accessPartialDetail(_ refused: [String]) -> String {
+        "macOS lets Glaze read only the folders you chose. To include \(list(refused)), allow Full Disk Access with Bypass System Protections."
+    }
+    public static let accessCantReadHeader = "Can’t Read Yet"
+    public static let accessPlacesHeader = "Protected Places"
+    public static let accessReadable = "Readable"
+    public static let accessStepsHeader = "In System Settings"
+    public static func accessSteps(_ flow: FullDiskAccess.Flow) -> [String] {
+        switch flow {
+        case .classic:
+            return ["Click Open System Settings.",
+                    "Turn on Glaze. If it isn’t in the list, click + and choose Glaze in Applications.",
+                    "Use Touch ID or your password."]
+        case .chooseOrBypass:
+            return ["Click Open System Settings, then Full Disk Access.",
+                    "Click + and choose Glaze.",
+                    "Click Bypass System Protections, then OK for each kind of data.",
+                    "Use Touch ID or your password."]
+        }
+    }
+    public static func accessWhyBypass(takeover: Bool) -> String {
+        "Choose Folders lets Glaze read only the folders you pick, so Mail, Photos and Messages would stay out\(takeover ? ", and the Backblaze app could read them all" : "")."
+    }
+    public static let accessQuitLater = "If System Settings offers to quit Glaze, choose Later. Glaze picks up the change by itself."
+    public static let accessWaiting = "Waiting for Full Disk Access…"
+    public static let accessRestarted = "Glaze restarted its background service, so there’s nothing to quit."
+    public static let accessOpenSettings = "Open System Settings"
+    public static let accessNotNow = "Not Now"
+    /// Partly granted: carry on without the places still refused.
+    public static let accessCarryOnPartial = "Continue Without Them"
+    public static let accessMenuItem = "Allow Full Disk Access…"
+
+    /// "Mail", "Mail and Photos", "Mail, Messages and Photos".
+    public static func list(_ items: [String]) -> String {
+        switch items.count {
+        case 0: return ""
+        case 1: return items[0]
+        default: return items.dropLast().joined(separator: ", ") + " and " + items.last!
+        }
+    }
 
     /// Time zone for dates in the restore window; pinned in snapshots like the locale.
     public static var displayTimeZone: TimeZone {
@@ -95,6 +156,12 @@ public enum Strings {
     public static let newRecoveryKeyDetailFirst = "This backup has no recovery key yet. The new key is shown once, so have somewhere ready to save it."
     public static let catalogRepublishPending = "The new key works, but Glaze couldn't update your backup's catalog yet. It will try again on the next backup."
     public static let updateGlazeNote = "This Mac's backup engine is newer than Glaze. Update Glaze to see everything."
+
+    // MARK: Updates (docs/approach/app-updates.md)
+
+    public static let daemonRestartedAfterUpdate = "Backups now run the updated Glaze"
+    public static let updatesUnavailableInBuild = "This build of Glaze doesn't check for updates."
+    public static let updatesFooter = "Update checks go only to Glaze's own update server and send the app's version, nothing about your backups. After an update, backups carry on with the new version."
     public static let backupFinishedAction = "Backup finished"
     public static let uploadFinishedAction = "Upload finished"
 

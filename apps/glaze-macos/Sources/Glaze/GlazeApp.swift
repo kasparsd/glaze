@@ -2,31 +2,43 @@ import SwiftUI
 import AppKit
 import GlazeCore
 import GlazeUI
+import GlazeUpdater
 
 @main
 struct GlazeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store: StatusStore
+    @StateObject private var updates: UpdateController
     private let actions: MenuActions
 
     init() {
         NSApplication.shared.setActivationPolicy(.accessory) // LSUIElement behaviour: no Dock icon
         let s = StatusStore.live()
+        let u = SparkleUpdaterBackend.makeController()
         _store = StateObject(wrappedValue: s)
+        _updates = StateObject(wrappedValue: u)
         actions = MenuActions.live(store: s)
-        Task { @MainActor in s.start() }
+        // In a bundle, a daemon still running an older engine (it started before an update) is
+        // restarted on the bundled bzclient.
+        let build = LaunchHistory.currentBuild()
+        let updatedFrom = build.flatMap { LaunchHistory().recordLaunch(build: $0) }
+        Task { @MainActor in
+            s.start()
+            u.start()
+            if build != nil { await s.restartDaemonIfOutdated(appWasUpdated: updatedFrom != nil) }
+        }
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuHost(store: store, actions: actions)
+            MenuHost(store: store, updates: updates, actions: actions)
         } label: {
             MenuBarLabelHost(store: store)
         }
         .menuBarExtraStyle(.menu)
 
         Settings {
-            SettingsView(store: store)
+            SettingsView(store: store, updates: updates)
                 .task { await store.refresh() }
         }
 
@@ -89,12 +101,13 @@ private struct ModernSettingsOpener<Content: View>: View {
 /// The menu, with the actions that need a window.
 struct MenuHost: View {
     @ObservedObject var store: StatusStore
+    let updates: UpdateController
     let actions: MenuActions
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         SettingsOpener { openSettings in
-            MenuView(store: store, actions: windowActions(openSettings))
+            MenuView(store: store, actions: windowActions(openSettings), updates: updates)
         }
     }
 

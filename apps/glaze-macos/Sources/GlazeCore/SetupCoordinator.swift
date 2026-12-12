@@ -21,6 +21,9 @@ public final class SetupCoordinator: ObservableObject {
         case done
         /// "Create a new recovery key?": the warning before `recovery setup` runs.
         case newKeyIntro
+        /// Allow Full Disk Access: before taking over, before starting folders that include protected
+        /// places, or from the menu when access was lost.
+        case fullDiskAccess
     }
 
     /// What this run of the sheet is for.
@@ -35,6 +38,18 @@ public final class SetupCoordinator: ObservableObject {
         case recoveryKey(backup: String)
         /// Sign in to one more backup beside the existing ones.
         case addBackup
+        /// Only the Full Disk Access page, from the menu.
+        case fullDiskAccess
+    }
+
+    /// Where the Full Disk Access page goes next, whether or not access was given.
+    public enum AfterAccess: Equatable {
+        /// Back to the takeover page, and run its check.
+        case takeoverCheck
+        /// Record the folders and start (the folders page's button).
+        case finishing
+        /// Close the window.
+        case close
     }
 
     public enum DestinationChoice: Equatable { case glazeServer, backblaze }
@@ -93,6 +108,18 @@ public final class SetupCoordinator: ObservableObject {
     @Published public private(set) var registration: SigninRegistration?
     /// What the finishing step is doing, for display.
     @Published public private(set) var finishStatus = ""
+    /// The engine's last `access --json` answer, while the Full Disk Access page is up.
+    @Published public private(set) var access: FullDiskAccess.Report?
+    /// System Settings was opened from the page.
+    @Published public private(set) var openedPrivacySettings = false
+    /// The daemon was restarted so it reads with the new access.
+    @Published public private(set) var restartedService = false
+    /// How this Mac's System Settings grants access.
+    public let accessFlow: FullDiskAccess.Flow
+    public private(set) var afterAccess: AfterAccess = .close
+    public private(set) var accessTask: Task<Void, Never>?
+    /// How often the page asks the engine again.
+    var accessPollInterval: UInt64 = 1_500_000_000
 
     public let runner: BZClientRunner?
     public private(set) var finishTask: Task<Void, Never>?
@@ -117,8 +144,10 @@ public final class SetupCoordinator: ObservableObject {
 
     public init(runner: BZClientRunner?, backupName: String = SetupCoordinator.defaultBackupName(),
                 homeFolder: String = NSHomeDirectory(),
-                hasBackblazeApp: Bool = FileManager.default.fileExists(atPath: "/Library/Backblaze.bzpkg")) {
+                hasBackblazeApp: Bool = FileManager.default.fileExists(atPath: "/Library/Backblaze.bzpkg"),
+                accessFlow: FullDiskAccess.Flow = .current) {
         self.runner = runner
+        self.accessFlow = accessFlow
         self.hasBackblazeApp = hasBackblazeApp
         self.intent = hasBackblazeApp ? .takeover : .backup
         self.backupName = backupName
@@ -220,6 +249,7 @@ public final class SetupCoordinator: ObservableObject {
         switch purpose {
         case .setup, .addBackup: return registration?.backup ?? backupName
         case .finishSetup(let b), .editFolders(let b), .recoveryKey(let b): return b
+        case .fullDiskAccess: return nil
         }
     }
     public var serverDisplayName: String? {
@@ -240,14 +270,23 @@ public final class SetupCoordinator: ObservableObject {
 
     // MARK: Taking over
 
-    /// `inherit --dry-run`: reads the Backblaze app's backup and changes nothing.
-    public func checkTakeover() {
+    /// `inherit --dry-run`: reads the Backblaze app's backup and changes nothing. Glaze needs the
+    /// same access as the Backblaze app first, so without it the Full Disk Access page comes first.
+    public func checkTakeover() { checkTakeover(askingForAccess: true) }
+
+    private func checkTakeover(askingForAccess: Bool) {
         guard step == .takeover, !isBusy else { return }
         guard let runner else { takeoverProblem = Takeover.Problem("Can't find the Glaze engine (bzclient)"); return }
         takeoverProblem = nil
         isBusy = true
         let arguments = Takeover.checkArguments(backup: backupName)
         takeoverTask = Task { [weak self] in
+            if askingForAccess, let report = await self?.probeAccess(), !report.refused.isEmpty {
+                guard let self, !Task.isCancelled else { return }
+                self.isBusy = false
+                self.showAccess(report, then: .takeoverCheck)
+                return
+            }
             let outcome: Result<CommandResult, Error>
             do { outcome = .success(try await runner.run(arguments, timeout: CommandTimeout.none)) }
             catch { outcome = .failure(error) }
@@ -362,6 +401,11 @@ public final class SetupCoordinator: ObservableObject {
     /// From the code, back to editing the details (the sign-in in progress is dropped).
     /// From a first run's sign-in or takeover page, back to the welcome screen.
     public func back() {
+        if step == .fullDiskAccess, afterAccess != .close {
+            accessTask?.cancel(); accessTask = nil
+            step = afterAccess == .takeoverCheck ? .takeover : .folders
+            return
+        }
         if step == .takeover {
             guard !isTakingOver else { return }
             clearTakeover()
@@ -471,10 +515,104 @@ public final class SetupCoordinator: ObservableObject {
 
     public func addFolders(from backup: BackupStatus) { addFolders(backup.sources) }
 
+    /// Starts, unless the folders include places macOS won't let the engine read: then the Full
+    /// Disk Access page comes first. An engine that can't say (older, or no answer) never blocks.
     public func continueFromFolders() {
         guard !folders.isEmpty else { errorMessage = "Choose at least one folder to back up."; return }
+        guard !isBusy else { return }
         errorMessage = nil
-        beginFinishing()
+        guard runner != nil else { beginFinishing(); return }
+        isBusy = true
+        let chosen = folders
+        accessTask = Task { [weak self] in
+            let report = await self?.probeAccess()
+            guard let self, !Task.isCancelled, self.step == .folders else { return }
+            self.isBusy = false
+            if let report, !report.refused(within: chosen).isEmpty {
+                self.showAccess(report, then: .finishing)
+            } else {
+                self.beginFinishing()
+            }
+        }
+    }
+
+    // MARK: Full Disk Access
+
+    /// `bzclient access --json`, or nil if the engine can't say.
+    func probeAccess() async -> FullDiskAccess.Report? {
+        guard let runner else { return nil }
+        guard let r = try? await runner.run(FullDiskAccess.arguments, timeout: 30), r.succeeded else { return nil }
+        return FullDiskAccess.Report.parse(r.stdout)
+    }
+
+    private func showAccess(_ report: FullDiskAccess.Report?, then next: AfterAccess) {
+        access = report
+        afterAccess = next
+        openedPrivacySettings = false
+        restartedService = false
+        step = .fullDiskAccess
+        watchAccess()
+    }
+
+    /// The page asks the engine again every moment it is up, so the person never has to say
+    /// they're done. When access arrives the daemon is restarted: a running process may keep the
+    /// answer it started with.
+    private func watchAccess() {
+        accessTask?.cancel()
+        accessTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.step == .fullDiskAccess {
+                let wasGranted = self.access?.isGranted == true
+                if let report = await self.probeAccess(), !Task.isCancelled, self.step == .fullDiskAccess {
+                    self.access = report
+                    if report.isGranted, !wasGranted { await self.restartService() }
+                }
+                let interval = self.accessPollInterval
+                try? await Task.sleep(nanoseconds: interval)
+            }
+        }
+    }
+
+    private func restartService() async {
+        guard let runner else { return }
+        if let r = try? await runner.run(FullDiskAccess.restartArguments, timeout: 30), r.succeeded {
+            restartedService = r.stdout.contains("restarted")
+        }
+    }
+
+    /// The page's places: refused ones, plus (partly granted) the ones that already open. Places
+    /// outside the chosen folders don't matter here.
+    public var accessPlaces: [FullDiskAccess.Place] {
+        guard let access else { return [] }
+        let relevant = afterAccess == .finishing ? access.refused(within: folders) + access.readable : access.places
+        return access.places.filter { p in relevant.contains(p) && p.readable != nil }
+    }
+
+    public var accessGranted: Bool { access?.isGranted == true }
+    public var accessPartial: Bool { access?.isPartial == true && !accessGranted }
+
+    /// Open System Settings was clicked (the view opens the link).
+    public func didOpenPrivacySettings() { openedPrivacySettings = true }
+
+    /// Continue (granted) or Not Now: either way the flow goes on; the menu keeps the state.
+    public func continueFromAccess() {
+        guard step == .fullDiskAccess else { return }
+        accessTask?.cancel(); accessTask = nil
+        switch afterAccess {
+        case .takeoverCheck:
+            step = .takeover
+            checkTakeover(askingForAccess: false)
+        case .finishing:
+            beginFinishing()
+        case .close:
+            step = .done
+        }
+    }
+
+    /// Opens the page from the takeover's "can't read" problem.
+    public func allowFullDiskAccess() {
+        guard step == .takeover, !isBusy else { return }
+        takeoverProblem = nil
+        showAccess(nil, then: .takeoverCheck)
     }
 
     /// False (and no step change) until the user confirmed they saved the key.
@@ -584,6 +722,9 @@ public final class SetupCoordinator: ObservableObject {
             adopt(status(name), name: name); purpose = .editFolders(backup: name); installsService = false; step = .folders
         case .newRecoveryKey(let name)?:
             adopt(status(name), name: name); purpose = .recoveryKey(backup: name); step = .newKeyIntro
+        case .fullDiskAccess?:
+            purpose = .fullDiskAccess
+            showAccess(nil, then: .close)
         case .showRecoveryKey?, .addBackup?:
             return false // nothing pending (already confirmed); adding was handled above
         case .start?, nil:
@@ -649,6 +790,8 @@ public final class SetupCoordinator: ObservableObject {
         registration = nil; recoveryKey = nil; recoveryWarning = nil; recoveryConfirmed = false
         recoveryKeySaved = false; savedFolders = []; installsService = true
         errorMessage = nil; finishStatus = ""; finishTask = nil
+        accessTask?.cancel(); accessTask = nil
+        access = nil; openedPrivacySettings = false; restartedService = false; afterAccess = .close
     }
 
     // MARK: Fixtures (snapshots, previews)
@@ -661,9 +804,13 @@ public final class SetupCoordinator: ObservableObject {
                                displayName: String = "", existingBackups: [BackupStatus] = [],
                                hasBackblazeApp: Bool = false,
                                takeoverFindings: Takeover.Findings? = nil, takeoverProblem: Takeover.Problem? = nil,
-                               tookOver: Bool = false) -> SetupCoordinator {
+                               tookOver: Bool = false, access: FullDiskAccess.Report? = nil,
+                               afterAccess: AfterAccess = .close, accessFlow: FullDiskAccess.Flow = .classic,
+                               openedPrivacySettings: Bool = false, restartedService: Bool = false) -> SetupCoordinator {
         let c = SetupCoordinator(runner: nil, backupName: "Macbook", homeFolder: "/Users/me",
-                                 hasBackblazeApp: hasBackblazeApp)
+                                 hasBackblazeApp: hasBackblazeApp, accessFlow: accessFlow)
+        c.access = access; c.afterAccess = afterAccess
+        c.openedPrivacySettings = openedPrivacySettings; c.restartedService = restartedService
         c.step = step; c.purpose = purpose; c.choice = choice; c.serverURL = serverURL; c.email = email; c.answer = answer
         c.password = password
         c.folders = folders; c.recoveryKey = recoveryKey; c.recoveryConfirmed = recoveryConfirmed

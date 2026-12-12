@@ -13,6 +13,19 @@
 //! The core index and filesystem operations are offline. The backup pass uses bzkit for transport.
 
 pub mod app;
+
+/// This engine's version: the Cargo version, plus `+<build>` when built with `GLAZE_BUILD` set
+/// (the app's `CFBundleVersion`, `apps/glaze-macos/scripts/build-app.sh`). The daemon records it
+/// in `daemon.json` and `status --json` reports both, so the app can tell a daemon still running
+/// an older binary after an update (docs/approach/app-updates.md#daemon-handover).
+#[must_use]
+pub fn version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| match option_env!("GLAZE_BUILD") {
+        Some(b) if !b.is_empty() => format!("{}+{b}", env!("CARGO_PKG_VERSION")),
+        _ => env!("CARGO_PKG_VERSION").to_string(),
+    })
+}
 pub mod backup;
 pub mod bzdone;
 pub mod catalog;

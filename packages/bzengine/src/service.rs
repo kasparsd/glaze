@@ -203,6 +203,26 @@ pub fn install(spec: &ServiceSpec, load: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Restart the running daemon, so it starts with what macOS allows now: a process may keep the
+/// Full Disk Access answer it had when it started. Returns whether a running service was restarted.
+///
+/// # Errors
+/// On an unsupported OS, or if the init system refuses.
+pub fn restart(spec: &ServiceSpec) -> Result<bool> {
+    let st = status(spec, true)?;
+    if !st.installed || st.loaded != Some(true) {
+        return Ok(false);
+    }
+    match kind()? {
+        Kind::Launchd => run_ok(
+            "launchctl",
+            &["kickstart", "-k", &format!("gui/{}/{LAUNCHD_LABEL}", uid())],
+        )?,
+        Kind::Systemd => run_ok("systemctl", &["--user", "restart", SYSTEMD_UNIT])?,
+    }
+    Ok(true)
+}
+
 /// Unregister (if `load`) and delete the service file. Returns whether a file was removed.
 ///
 /// # Errors

@@ -86,6 +86,8 @@ daemon re-opens its own file instead.
 | `bzclient --profile <name> sources set <paths…>` | replaces the recorded sources without scanning or uploading; the recorded excludes are kept. A path that is not there is still recorded (an unplugged drive). A running daemon restarts that backup's watch |
 | `bzclient --profile <name> backup --dry-run <folders…>` | records the folders after a stat-only scan, without uploading. Without `--exclude` it now keeps the recorded excludes (it used to reset them); with `--exclude` it replaces them. The app no longer uses it (it uses `sources set`) |
 | `bzclient --profile <name> takeover` | Take Over Backup…: for a backup copied from another Mac. Re-reads the catalog, raises the next fileId by a safety gap (1,000,000) so ids never collide with the other Mac's, and records this Mac's id. Works offline for a backup without recovery |
+| `bzclient access --json` | Full Disk Access page: `{"v":1,"full_disk_access":true\|false\|null,"places":[{"id","name","path","readable":true\|false\|null}]}`. `readable: null` means the place isn't there, which says nothing either way; any `false` makes `full_disk_access` false. Ids today: `mail`, `messages`, `safari`, `photos`. The app asks before taking over (any refused place) and before starting folders that contain a refused place, then polls about every 1.5 s while the page is up. An engine without the command (non-zero exit, or no JSON) never blocks setup |
+| `bzclient service restart` | after access arrives: `launchctl kickstart -k` (or `systemctl --user restart`) so the daemon reads with the new access. Prints `restarted`, or `not running` and changes nothing |
 | `bzclient service install` / `uninstall` | LaunchAgent `~/Library/LaunchAgents/net.glaze.bzclient.plist` running `bzclient daemon` |
 
 ## Several backups
@@ -193,9 +195,35 @@ shows the full design, but Restore files and Replace a computer aren't built: Co
 4. The folders page follows, then the background service. Deletions are only detected inside the
    chosen folders, so choosing fewer than the Backblaze app had records nothing as deleted.
 
-Denied access offers Full Disk Access. **Not yet run against a real Mac install:** where the app
+Before Check Backup, the app asks `bzclient access --json`; any refused place opens the Full
+Disk Access page first (below). A check that is still refused offers the same page.
+**Not yet run against a real Mac install:** where the app
 keeps `userPub.pem` and `bzinstall.xml` on macOS is assumed (spec, "What `inherit` reads"), whether
 Full Disk Access is enough to read them is unknown, and so is the best way for a person to stop it.
+
+### Full Disk Access page
+
+Option D in [the onboarding note](../notes/2026-12-12-full-disk-access-onboarding.md). One setup
+page, three ways in: before taking over, before starting folders that contain a refused place,
+and from the menu's **Allow Full Disk Access…** when the daemon reports `full_disk_access`.
+
+- It lists the protected places (Mail, Messages, Safari, Photos library) that are there and
+  can't be read, as `LabeledContent` rows with SF Symbols. Places that aren't on this Mac are left out.
+- The numbered steps follow this Mac's System Settings: before macOS 27.3, turn on Glaze or add it
+  with +; from 27.3, + then **Bypass System Protections** (OK for each kind of data), with a line
+  on why Choose Folders isn't enough. No picture of System Settings: it would go stale.
+- **Open System Settings** opens the Full Disk Access pane (`Privacy_AllFiles`; from 27.3 it may
+  stop at Privacy & Security, so the steps say to click Full Disk Access). The page then polls
+  `access --json` and turns into "Glaze Can Read All Your Files" by itself; no "I'm done" button.
+  When access arrives the app runs `service restart`, so nobody needs System Settings' Quit & Reopen.
+- A Choose Folders grant (27.3) shows as **Glaze Can Read Some of Your Files**, with the places
+  still refused and the ones that open marked Readable.
+- **Not Now** (or **Continue Without Them** when partly granted) carries on: the backup never waits
+  for this page, and the menu keeps showing the state.
+
+Seen in snapshots only (`setup-access-*`, light and dark). Not yet tried on a real Mac: whether
+the grant reaches the LaunchAgent daemon (roadmap M3, the "responsible process" question), and the
+27.3 flow itself.
 
 Planned:
 

@@ -1,26 +1,49 @@
 import SwiftUI
 import GlazeCore
 
-/// Settings: a sidebar with each backup and the selected one beside it. Add Backup is in the toolbar;
-/// Remove Backup is in the backup's form and its row's context menu, not at the bottom of the sidebar
-/// (HIG: Settings, Sidebars). Setup opens in its own window.
+/// Settings: a sidebar with Glaze's own Updates, then each backup, and the selected one beside it.
+/// Add Backup is in the toolbar; Remove Backup is in the backup's form and its row's context menu,
+/// not at the bottom of the sidebar (HIG: Settings, Sidebars). Setup opens in its own window.
 public struct SettingsView: View {
     @ObservedObject var store: StatusStore
+    @ObservedObject var updates: UpdateController
+    let version: String
     @State private var removing: BackupStatus?
+    @State private var showsUpdates = false
     @Environment(\.openWindow) private var openWindow
 
-    public init(store: StatusStore) {
+    /// A sidebar row: one backup, or Updates.
+    enum Pane: Hashable { case backup(String), updates }
+
+    public init(store: StatusStore, updates: UpdateController? = nil, version: String = AppVersion.display(),
+                showsUpdates: Bool = false) {
         self.store = store
+        self.updates = updates ?? .none
+        self.version = version
+        _showsUpdates = State(initialValue: showsUpdates)
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
     private var selected: BackupStatus? { backups.first { $0.name == store.selectedBackup } ?? backups.first }
 
+    private var selection: Binding<Pane?> {
+        Binding(get: { showsUpdates ? .updates : selected.map { .backup($0.name) } },
+                set: { pane in
+                    switch pane {
+                    case .updates: showsUpdates = true
+                    case .backup(let name): showsUpdates = false; store.selectedBackup = name
+                    case nil: break
+                    }
+                })
+    }
+
     public var body: some View {
         NavigationSplitView {
             sidebar
         } detail: {
-            if let backup = selected {
+            if showsUpdates {
+                UpdatesPage(updates: updates, version: version, now: store.now())
+            } else if let backup = selected {
                 BackupPage(store: store, backup: backup) { removing = backup }
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) {
@@ -35,6 +58,8 @@ public struct SettingsView: View {
             }
         }
         .frame(width: 720, height: 500)
+        // The menu opens a particular backup by selecting it.
+        .onChange(of: store.selectedBackup) { _ in showsUpdates = false }
         // The buttons here ask for setup; its window takes it from there.
         .onChange(of: store.setupRequest) { request in
             if request != nil { openWindow(id: SetupWindow.id) }
@@ -56,7 +81,9 @@ public struct SettingsView: View {
     // MARK: Sidebar
 
     private var sidebar: some View {
-        List(selection: Binding(get: { selected?.name }, set: { store.selectedBackup = $0 })) {
+        List(selection: selection) {
+            // App-wide panes first, then the backups (as in the mock's Settings window).
+            Label("Updates", systemImage: "arrow.down.circle").tag(Pane.updates)
             Section("Backups") {
                 ForEach(backups) { backup in
                     HStack {
@@ -74,7 +101,7 @@ public struct SettingsView: View {
                                 .accessibilityLabel("Needs attention")
                         }
                     }
-                    .tag(backup.name)
+                    .tag(Pane.backup(backup.name))
                     .contextMenu {
                         Button("Remove Backup…", role: .destructive) { removing = backup }
                             .disabled(store.isWorking)
@@ -196,5 +223,48 @@ struct BackupPage: View {
             }
             .disabled(backup.isMoved)
         }
+    }
+}
+
+/// Glaze's own updates (docs/approach/app-updates.md): Sparkle's settings as a grouped form. The
+/// update window itself is Sparkle's.
+struct UpdatesPage: View {
+    @ObservedObject var updates: UpdateController
+    let version: String
+    let now: Date
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: version)
+                if case .unavailable(let reason) = updates.availability {
+                    Text(reason).foregroundStyle(.secondary)
+                } else {
+                    Toggle("Check for updates automatically", isOn: Binding(
+                        get: { updates.automaticallyChecksForUpdates }, set: { updates.setAutomaticallyChecks($0) }))
+                    if updates.allowsAutomaticUpdates {
+                        Toggle("Download and install updates automatically", isOn: Binding(
+                            get: { updates.automaticallyDownloadsUpdates }, set: { updates.setAutomaticallyDownloads($0) }))
+                            .disabled(!updates.automaticallyChecksForUpdates)
+                    }
+                    if let available = updates.availableUpdate {
+                        LabeledContent("Available", value: "Glaze \(available.version)")
+                    }
+                    LabeledContent("Last checked") {
+                        HStack {
+                            Text(updates.lastCheckedText(now: now))
+                            Button(updates.availableUpdate == nil ? "Check Now" : "Show Update…") { updates.checkForUpdates() }
+                                .disabled(!updates.canCheckForUpdates)
+                        }
+                    }
+                }
+            } footer: {
+                if updates.isAvailable {
+                    Text(Strings.updatesFooter).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Updates")
     }
 }

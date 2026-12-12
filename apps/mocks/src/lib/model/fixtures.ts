@@ -76,7 +76,7 @@ export const issueLibrary: Record<string, Issue> = {
     id: 'fda', severity: 'error', platforms: ['macos'],
     title: 'Glaze can’t read Mail, Messages and Safari',
     detail: 'macOS needs Full Disk Access before these folders can be backed up. 14,210 files are waiting.',
-    action: { label: 'Open Privacy Settings', kind: 'grant-access' },
+    action: { label: 'Allow Full Disk Access', kind: 'grant-access' },
   },
   drive: {
     id: 'drive', severity: 'warning',

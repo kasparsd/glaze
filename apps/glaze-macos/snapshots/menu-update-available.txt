@@ -1,0 +1,17 @@
+  Your files are backed up  (dimmed)
+  Backed up 5 minutes ago  (dimmed)
+----
+  Mum's MacBook  (dimmed)
+  Backed up 5 minutes ago  (dimmed)
+----
+  Back Up Now
+  Pause Backups
+  Restore Files…
+  Open Logs…
+----
+  Choose Folders…
+  New Recovery Key…
+----
+  Settings…  ⌘,
+  Update Available…
+  Quit Glaze  ⌘Q

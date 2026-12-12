@@ -34,8 +34,8 @@
   const quitKey = p === 'linux' ? 'Ctrl+Q' : '';
 
   function privacy() {
-    // The app opens System Settings; the mock can only say so.
-    store.message = { text: 'Opens System Settings › Privacy & Security › Full Disk Access', isError: false };
+    // The app opens the setup window at its Full Disk Access page (the #/access lab, option D).
+    store.message = { text: 'Opens the Full Disk Access page of the setup window', isError: false };
     onprivacy?.();
   }
 </script>
@@ -105,6 +105,7 @@
 
   <hr />
   {@render item('Settings…', () => onbackups?.(), false, '⌘,')}
+  {@render item('Check for Updates…')}
   {@render item(L.quit, undefined, false, '⌘Q')}
 </div>
 {:else}

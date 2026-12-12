@@ -168,6 +168,20 @@ public final class StatusStore: ObservableObject {
         await perform(["service", "install"], timeout: CommandTimeout.medium, success: "Backups started")
     }
 
+    /// Restart a running daemon that runs another engine than the bundled `bzclient`: it started
+    /// before an update replaced the binary (docs/approach/app-updates.md#daemon-handover).
+    /// Engines too old to report a version fall back to `appWasUpdated` (the first launch of a new
+    /// build). The app calls this once per launch, from a bundle only: `service install` points the
+    /// LaunchAgent at the binary that runs it. Does nothing with no daemon or unfinished setup.
+    public func restartDaemonIfOutdated(appWasUpdated: Bool) async {
+        if report == nil { await refresh() }
+        guard let r = report, let d = r.daemon, !d.isStopped, incompleteBackup == nil else { return }
+        let versionsUnknown = d.version == nil || r.engineVersion == nil
+        guard r.daemonRunsOtherVersion || (versionsUnknown && appWasUpdated) else { return }
+        Log.status.info("Restarting the daemon (\(d.version ?? "unknown", privacy: .public)) on the bundled engine (\(r.engineVersion ?? "unknown", privacy: .public))")
+        await perform(["service", "install"], timeout: CommandTimeout.medium, success: Strings.daemonRestartedAfterUpdate)
+    }
+
     public func backUpNow() async {
         await perform(["backup", "--all"], timeout: CommandTimeout.none, success: Strings.backUpNowFinished(anyBackblaze: anyBackblaze))
     }

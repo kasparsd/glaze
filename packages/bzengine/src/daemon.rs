@@ -59,6 +59,9 @@ pub struct DaemonFile {
     /// hourly). It is the daemon's access that matters, not the caller's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_disk_access: Option<bool>,
+    /// The engine version this daemon runs ([`crate::version`]). Missing from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// The daemon as `status --json` reports it.
@@ -72,6 +75,9 @@ pub struct DaemonStatus {
     pub last_error: Option<String>,
     #[serde(default)]
     pub backups: Vec<BackupActivity>,
+    /// The running daemon's engine version; `None` when stopped or from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[must_use]
@@ -176,6 +182,7 @@ pub fn status(dir: &Path) -> DaemonStatus {
             started_at: Some(f.started_at),
             last_error: f.last_error,
             backups: f.backups,
+            version: f.version,
         },
         other => DaemonStatus {
             running: false,
@@ -185,6 +192,7 @@ pub fn status(dir: &Path) -> DaemonStatus {
             started_at: None,
             last_error: other.and_then(|f| f.last_error),
             backups: Vec::new(),
+            version: None,
         },
     }
 }
@@ -364,6 +372,7 @@ impl Supervisor {
                     backups: backups.iter().map(|n| fresh(n)).collect(),
                     limits: None,
                     full_disk_access: None,
+                    version: Some(crate::version().to_string()),
                 },
                 last: None,
             }),
@@ -653,5 +662,19 @@ mod tests {
         let raw = std::fs::read_to_string(state_path(d.path())).unwrap();
         let with_extra = raw.replacen('{', "{\"future\": 1,", 1);
         assert!(serde_json::from_str::<DaemonFile>(&with_extra).is_ok());
+    }
+
+    #[test]
+    fn running_daemon_reports_its_version_and_older_files_still_read() {
+        let d = tempfile::tempdir().unwrap();
+        let _sup = Supervisor::start(d.path(), &[]).unwrap();
+        assert_eq!(status(d.path()).version.as_deref(), Some(crate::version()));
+        // A daemon.json written before the field existed.
+        let raw = std::fs::read_to_string(state_path(d.path())).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        v.as_object_mut().unwrap().remove("version");
+        std::fs::write(state_path(d.path()), v.to_string()).unwrap();
+        assert!(status(d.path()).running);
+        assert_eq!(status(d.path()).version, None);
     }
 }

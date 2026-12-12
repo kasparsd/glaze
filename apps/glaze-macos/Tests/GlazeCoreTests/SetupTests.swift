@@ -237,6 +237,7 @@ final class SetupFlowTests: XCTestCase {
         c.addFolders(["/tmp/My Docs", "/tmp/h"])
         XCTAssertEqual(c.folders, ["/tmp/h", "/tmp/My Docs"])
         c.continueFromFolders()
+        await c.accessTask?.value
         XCTAssertEqual(c.step, .finishing)
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
@@ -268,6 +269,7 @@ final class SetupFlowTests: XCTestCase {
         try await waitUntil("folders") { c.step == .folders }
         XCTAssertNil(c.recoveryKey, "Backblaze has no recovery key: registration goes straight to folders")
         c.continueFromFolders()
+        await c.accessTask?.value
         XCTAssertEqual(c.step, .finishing)
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
@@ -299,6 +301,7 @@ final class SetupFlowTests: XCTestCase {
         c.signIn()
         try await waitUntil("folders") { c.step == .folders }
         c.continueFromFolders()
+        await c.accessTask?.value
         await c.finishTask?.value
         XCTAssertEqual(c.step, .finishing)
         XCTAssertEqual(c.errorMessage, "disk problem")
@@ -504,9 +507,10 @@ final class SetupSafetyTests: XCTestCase {
         XCTAssertEqual(c.step, .folders)
         c.addFolders(["/tmp/Photos"])
         c.continueFromFolders()
+        await c.accessTask?.value
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
-        XCTAssertEqual(try lines(), ["--profile Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
+        XCTAssertEqual(try lines(), ["access --json", "--profile Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
     }
 
     func testEditFoldersUsesTheExistingCommandAndLeavesTheRunningDaemonAlone() async throws {
@@ -517,10 +521,11 @@ final class SetupSafetyTests: XCTestCase {
         XCTAssertEqual(c.folders, ["/a", "/b"])
         c.removeFolder("/a"); c.addFolders(["/c"])
         c.continueFromFolders()
+        await c.accessTask?.value
         await c.finishTask?.value
         XCTAssertEqual(c.step, .done)
         // The daemon notices recorded-source changes itself: no `service install`.
-        XCTAssertEqual(try lines(), ["--profile Mac sources set /b /c"])
+        XCTAssertEqual(try lines(), ["access --json", "--profile Mac sources set /b /c"])
     }
 
     static let newKeyJSON = #"echo '{"v":1,"recovery_key":"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567","retired_keys":1,"catalog_published":true,"warning":null,"future":1}'"#
@@ -669,7 +674,7 @@ final class TakeoverTests: XCTestCase {
         XCTAssertTrue(c.isBackblaze)
         XCTAssertEqual(c.backupInUse, "Mac")
         XCTAssertTrue(refreshed)
-        XCTAssertEqual(try lines(), ["--profile Mac inherit --dry-run --json", "--profile Mac inherit --json"])
+        XCTAssertEqual(try lines(), ["access --json", "--profile Mac inherit --dry-run --json", "--profile Mac inherit --json"])
     }
 
     func testARunningBackblazeAppIsSaidPlainlyAndCanBeRetried() async throws {
@@ -705,5 +710,145 @@ final class TakeoverTests: XCTestCase {
         XCTAssertEqual(Takeover.Problem.from("inherit refused (1 reason(s)):\n  - split log").message,
                        "inherit refused (1 reason(s)):\n  - split log")
         XCTAssertEqual(Takeover.Problem.from("error: /x: no such directory").message, Strings.takeoverNotFound)
+    }
+}
+
+
+@MainActor
+final class FullDiskAccessTests: XCTestCase {
+    var dir: URL!
+    var log: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("glaze-fda-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        log = dir.appendingPathComponent("argv.log")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// `access --json` refuses Mail and Photos until the file `granted` exists in the test folder.
+    func runner(dryRun: String = "exit 1") throws -> BZClientRunner {
+        let bin = dir.appendingPathComponent("bzclient")
+        let refused = #"{"v":1,"full_disk_access":false,"places":[{"id":"mail","name":"Mail","path":"/h/Library/Mail","readable":false},{"id":"safari","name":"Safari","path":"/h/Library/Safari/Bookmarks.plist","readable":null},{"id":"photos","name":"Photos library","path":"/h/Pictures/Photos Library.photoslibrary","readable":false}]}"#
+        let granted = refused.replacingOccurrences(of: #""readable":false"#, with: #""readable":true"#)
+            .replacingOccurrences(of: #""full_disk_access":false"#, with: #""full_disk_access":true"#)
+        try """
+        #!/bin/sh
+        echo "$*" >> "$FAKE_LOG"
+        case "$*" in
+          "access --json") if [ -f "$FAKE_DIR/granted" ]; then echo '\(granted)'; else echo '\(refused)'; fi ;;
+          "service restart") echo restarted ;;
+          *--dry-run*) \(dryRun) ;;
+        esac
+        """.write(to: bin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        return BZClientRunner(binary: bin, environment: ["FAKE_LOG": log.path, "FAKE_DIR": dir.path, "PATH": "/usr/bin:/bin"])
+    }
+    func lines() throws -> [String] { try String(contentsOf: log).split(separator: "\n").map(String.init) }
+    func grant() throws { try "".write(to: dir.appendingPathComponent("granted"), atomically: true, encoding: .utf8) }
+
+    func waitUntil(_ what: String, _ cond: @escaping () -> Bool) async throws {
+        let end = Date().addingTimeInterval(10)
+        while !cond() {
+            if Date() > end { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    func testTheReport() throws {
+        let r = try XCTUnwrap(FullDiskAccess.Report.parse(#"{"v":1,"full_disk_access":false,"places":[{"id":"mail","name":"Mail","path":"/h/Library/Mail","readable":false},{"id":"photos","name":"Photos library","path":"/h/Pictures/Photos Library.photoslibrary","readable":true}],"later":1}"#))
+        XCTAssertFalse(r.isGranted)
+        XCTAssertTrue(r.isPartial, "chosen folders on macOS 27.3")
+        XCTAssertEqual(r.refused(within: ["/h"]).map(\.id), ["mail"])
+        XCTAssertEqual(r.refused(within: ["/h/Library/"]).map(\.id), ["mail"])
+        XCTAssertEqual(r.refused(within: ["/h/Documents", "/hx"]), [], "only places inside the chosen folders matter")
+        XCTAssertTrue(FullDiskAccess.Report(fullDiskAccess: nil, places: []).isGranted, "an engine that can't say never blocks")
+        XCTAssertNil(FullDiskAccess.Report.parse("full disk access: off"))
+    }
+
+    func testFoldersThatNeedAccessAskThenCarryOnWhenItArrives() async throws {
+        let c = SetupCoordinator(runner: try runner(), backupName: "x", homeFolder: "/h")
+        c.accessPollInterval = 20_000_000
+        c.resume(report: nil, request: .finishSetup(backup: "Mac"), pending: nil)
+        c.removeFolder(NSHomeDirectory()); c.addFolders(["/h"])
+        c.continueFromFolders()
+        await c.accessTask?.value
+        XCTAssertEqual(c.step, .fullDiskAccess)
+        XCTAssertEqual(c.afterAccess, .finishing)
+        XCTAssertEqual(c.accessPlaces.map(\.id), ["mail", "photos"], "places that aren't there aren't listed")
+        XCTAssertFalse(c.accessGranted)
+        c.didOpenPrivacySettings()
+        try grant()
+        try await waitUntil("the grant") { c.accessGranted && c.restartedService }
+        XCTAssertTrue(try lines().contains("service restart"), "the daemon starts again with the new access")
+        c.continueFromAccess()
+        XCTAssertEqual(c.step, .finishing)
+        await c.finishTask?.value
+        XCTAssertEqual(c.step, .done)
+    }
+
+    func testFoldersOutsideProtectedPlacesDontAsk() async throws {
+        let c = SetupCoordinator(runner: try runner(), backupName: "x", homeFolder: "/h")
+        c.resume(report: nil, request: .finishSetup(backup: "Mac"), pending: nil)
+        c.removeFolder(NSHomeDirectory()); c.addFolders(["/h/Documents"])
+        c.continueFromFolders()
+        await c.accessTask?.value
+        XCTAssertEqual(c.step, .finishing)
+    }
+
+    func testNotNowCarriesOnAndBackReturns() async throws {
+        let c = SetupCoordinator(runner: try runner(), backupName: "x", homeFolder: "/h")
+        c.accessPollInterval = 20_000_000
+        c.resume(report: nil, request: .finishSetup(backup: "Mac"), pending: nil)
+        c.removeFolder(NSHomeDirectory()); c.addFolders(["/h"])
+        c.continueFromFolders()
+        await c.accessTask?.value
+        c.back()
+        XCTAssertEqual(c.step, .folders)
+        c.continueFromFolders()
+        await c.accessTask?.value
+        XCTAssertEqual(c.step, .fullDiskAccess)
+        c.continueFromAccess()
+        XCTAssertEqual(c.step, .finishing, "Not Now never blocks the backup")
+        XCTAssertFalse(try lines().contains("service restart"))
+    }
+
+    func testTakeoverAsksFirstThenChecks() async throws {
+        let c = SetupCoordinator(runner: try runner(dryRun: "echo '{}'"), backupName: "Mac", homeFolder: "/h", hasBackblazeApp: true)
+        c.accessPollInterval = 20_000_000
+        c.continueFromWelcome()
+        c.checkTakeover()
+        await c.takeoverTask?.value
+        XCTAssertEqual(c.step, .fullDiskAccess)
+        XCTAssertEqual(c.afterAccess, .takeoverCheck)
+        c.continueFromAccess()
+        XCTAssertEqual(c.step, .takeover)
+        await c.takeoverTask?.value
+        XCTAssertTrue(try lines().contains("--profile Mac inherit --dry-run --json"), "the check runs after Not Now")
+        XCTAssertEqual(try lines().filter { $0 == "access --json" }.count, 1, "and doesn't ask twice")
+    }
+
+    func testTheMenuOpensThePageOnItsOwn() async throws {
+        let c = SetupCoordinator(runner: try runner(), backupName: "x", homeFolder: "/h")
+        c.accessPollInterval = 20_000_000
+        XCTAssertTrue(c.resume(report: nil, request: .fullDiskAccess, pending: nil))
+        XCTAssertEqual(c.step, .fullDiskAccess)
+        XCTAssertEqual(c.purpose, .fullDiskAccess)
+        try await waitUntil("the first answer") { c.access != nil }
+        c.back()
+        XCTAssertEqual(c.step, .fullDiskAccess, "nothing to go back to")
+        try grant()
+        try await waitUntil("the grant") { c.accessGranted }
+        c.continueFromAccess()
+        XCTAssertEqual(c.step, .done)
+    }
+
+    func testStepsFollowTheMacsSystemSettings() {
+        XCTAssertEqual(Strings.accessSteps(.classic).count, 3)
+        XCTAssertTrue(Strings.accessSteps(.chooseOrBypass).joined().contains("Bypass System Protections"))
+        XCTAssertTrue(Strings.fullDiskAccessHint(.chooseOrBypass).contains("Bypass System Protections"))
+        XCTAssertFalse(Strings.fullDiskAccessHint(.classic).contains("bzclient"))
+        XCTAssertEqual(Strings.list(["Mail"]), "Mail")
+        XCTAssertEqual(Strings.list(["Mail", "Messages", "Photos library"]), "Mail, Messages and Photos library")
     }
 }

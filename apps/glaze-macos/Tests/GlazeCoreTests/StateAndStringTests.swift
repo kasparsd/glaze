@@ -179,9 +179,9 @@ final class StateAndStringTests: XCTestCase {
     }
 
     func testFullDiskAccessHintNamesGlazeOnly() {
-        XCTAssertEqual(Strings.fullDiskAccessHint,
+        XCTAssertEqual(Strings.fullDiskAccessHint(.classic),
                        "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications.")
-        XCTAssertFalse(Strings.fullDiskAccessHint.contains("bzclient"), "the daemon binary can't be picked in the FDA picker")
+        XCTAssertFalse(Strings.fullDiskAccessHint(.classic).contains("bzclient"), "the daemon binary can't be picked in the FDA picker")
     }
 
     // MARK: I4

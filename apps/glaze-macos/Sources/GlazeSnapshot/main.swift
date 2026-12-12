@@ -97,6 +97,15 @@ let fixtures: [(String, StatusReport?, String?)] = [
     ("several-backups", report(DaemonInfo(), several), nil),
 ]
 
+/// What `access --json` says, with `granted` readable and the rest refused.
+func accessReport(granted: Set<String>) -> FullDiskAccess.Report {
+    let places = [("mail", "Mail", "Library/Mail"), ("messages", "Messages", "Library/Messages"),
+                  ("safari", "Safari", "Library/Safari/Bookmarks.plist"),
+                  ("photos", "Photos library", "Pictures/Photos Library.photoslibrary")]
+        .map { FullDiskAccess.Place(id: $0.0, name: $0.1, path: "/Users/me/\($0.2)", readable: granted.contains($0.0)) }
+    return FullDiskAccess.Report(fullDiskAccess: granted.count == places.count, places: places)
+}
+
 typealias SetupFixture = (String, SetupCoordinator)
 @MainActor func setupFixtures() -> [SetupFixture] {
     let key = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"
@@ -112,6 +121,18 @@ typealias SetupFixture = (String, SetupCoordinator)
         ("setup-takeover-no-access", .fixture(step: .takeover, hasBackblazeApp: true,
                                               takeoverProblem: .init(Strings.takeoverNoAccess, needsFullDiskAccess: true))),
         ("setup-takeover-folders", .fixture(step: .folders, choice: .backblaze, tookOver: true)),
+        ("setup-access-takeover", .fixture(step: .fullDiskAccess, choice: .backblaze, hasBackblazeApp: true,
+                                           access: accessReport(granted: []), afterAccess: .takeoverCheck)),
+        ("setup-access-waiting", .fixture(step: .fullDiskAccess, choice: .backblaze, access: accessReport(granted: []),
+                                          afterAccess: .finishing, openedPrivacySettings: true)),
+        ("setup-access-27-3", .fixture(step: .fullDiskAccess, choice: .backblaze, hasBackblazeApp: true,
+                                       access: accessReport(granted: []), afterAccess: .takeoverCheck, accessFlow: .chooseOrBypass)),
+        ("setup-access-partial", .fixture(step: .fullDiskAccess, choice: .backblaze, access: accessReport(granted: ["photos"]),
+                                          afterAccess: .finishing, accessFlow: .chooseOrBypass, openedPrivacySettings: true)),
+        ("setup-access-granted", .fixture(step: .fullDiskAccess, choice: .backblaze,
+                                          access: accessReport(granted: ["mail", "messages", "safari", "photos"]),
+                                          afterAccess: .finishing, openedPrivacySettings: true, restartedService: true)),
+        ("setup-access-again", .fixture(step: .fullDiskAccess, purpose: .fullDiskAccess, access: accessReport(granted: []))),
         ("setup-signin", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com", password: "hunter22")),
         ("setup-signin-server", .fixture(step: .signIn, serverURL: "https://backup.example.com")),
         ("setup-password-error", .fixture(step: .signIn, choice: .backblaze, email: "mum@example.com",
@@ -252,12 +273,22 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
     w.orderOut(nil)
 }
 
+/// A release build's updater (docs/approach/app-updates.md), optionally with an update a scheduled check found.
+@MainActor func updater(available: String? = nil) -> UpdateController {
+    UpdateController(backend: FixtureUpdaterBackend(lastCheck: now.addingTimeInterval(-3 * 3600),
+                                                    availableUpdate: available.map(AvailableUpdate.init(version:))))
+}
+
 @MainActor func renderAll() {
     try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     for (name, rep, err) in fixtures {
         let store = StatusStore(report: rep, fetchError: err,
                                 pendingRecoveryKey: name == "recovery-key-unsaved" ? unsavedKey : nil, now: { now })
-        writeMenu(MenuView(store: store, actions: .none), name: "menu-" + name)
+        writeMenu(MenuView(store: store, actions: .none, updates: updater()), name: "menu-" + name)
+    }
+    if let backedUp = fixtures.first(where: { $0.0 == "backed-up" }) {
+        writeMenu(MenuView(store: StatusStore(report: backedUp.1, now: { now }), actions: .none,
+                           updates: updater(available: "0.2.0")), name: "menu-update-available")
     }
     for (name, selected, backups, pending) in [("settings-backups", "Home-NAS", several, false),
                                                ("settings-photos", "Photos-offsite", several, false),
@@ -273,12 +304,19 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
+    for (name, updates, dark) in [("settings-updates", updater(), false), ("settings-updates-dark", updater(), true),
+                                  ("settings-updates-available", updater(available: "0.2.0"), false),
+                                  ("settings-updates-unavailable", UpdateController.unavailable(), false)] {
+        let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
+        captureWindow(SettingsView(store: store, updates: updates, version: "0.1.0 (412)", showsUpdates: true),
+                      title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
+    }
     for (name, model) in restoreFixtures() {
         captureWindow(RestoreBrowserView(model: model, backups: restoreBackups), title: model.title,
                       size: NSSize(width: 1040, height: 600), name: name, dark: false)
     }
     for (name, coordinator) in setupFixtures() {
-        for dark in (["setup-signin", "setup-welcome-backblaze-app"].contains(name) ? [false, true] : [false]) {
+        for dark in (["setup-signin", "setup-welcome-backblaze-app"].contains(name) || name.hasPrefix("setup-access") ? [false, true] : [false]) {
             captureWindow(SetupView(setup: coordinator), title: "Set Up Glaze", size: nil,
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }

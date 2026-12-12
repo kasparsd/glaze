@@ -22,6 +22,7 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | One engine, in Rust (decision and what each language owns) | [approach/one-engine.md](approach/one-engine.md) |
 | Recovery of a self-hosted backup (recovery key, encrypted catalog) | [approach/recovery.md](approach/recovery.md) |
 | macOS app contract (JSON schemas, commands, wording rules) | [approach/macos-app.md](approach/macos-app.md) |
+| App updates outside the app stores (Sparkle on macOS; Windows and Linux options) | [approach/app-updates.md](approach/app-updates.md) |
 | Backups and drives (data model; maps Backblaze's computer/drive to prefixes) | [approach/backups-and-drives.md](approach/backups-and-drives.md) |
 | Self-hosting: server sign-in modes | [approach/self-hosting-auth.md](approach/self-hosting-auth.md) |
 | Client apps: shared design (anatomy, model, decisions) | [apps/client-apps.md](apps/client-apps.md) |

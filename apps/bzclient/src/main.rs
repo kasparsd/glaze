@@ -299,6 +299,13 @@ enum Cmd {
     Pause,
     /// Let the daemon start passes again.
     Resume,
+    /// Which protected places (Mail, Messages, Safari, Photos library) this process can read.
+    /// Exits 0 either way; the app polls it while asking for Full Disk Access.
+    Access {
+        /// Print one JSON object (`v`, `full_disk_access`, `places`) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install, remove or inspect the login service that runs the daemon.
     Service {
         #[command(subcommand)]
@@ -350,6 +357,9 @@ enum ServiceCmd {
     },
     /// Say whether the service is installed and loaded.
     Status,
+    /// Restart the running daemon (after Full Disk Access is turned on). Does nothing if it
+    /// isn't running.
+    Restart,
 }
 
 #[derive(Subcommand)]
@@ -621,6 +631,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Cmd::Service { cmd } => return service_cmd(cmd, &data_root),
+        Cmd::Access { json } => return access_cmd(*json),
         Cmd::Remove => {
             if !cli.profile_typed {
                 return Err("name the backup to remove: --profile <name>".into());
@@ -912,7 +923,8 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         | Cmd::Pause
         | Cmd::Resume
         | Cmd::Remove
-        | Cmd::Service { .. } => {
+        | Cmd::Service { .. }
+        | Cmd::Access { .. } => {
             unreachable!("handled before a backup is opened")
         }
     }
@@ -2520,7 +2532,32 @@ fn run_daemon(
     Ok(())
 }
 
-/// `service install|uninstall|status`.
+/// `access [--json]`: this process's own access to each protected place.
+fn access_cmd(json: bool) -> AnyResult<ExitCode> {
+    let home = dirs::home_dir().ok_or("cannot determine the home directory")?;
+    let report = bzengine::privacy::report(&home);
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        let overall = match report.full_disk_access {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "unknown",
+        };
+        println!("full disk access: {overall}");
+        for p in &report.places {
+            let r = match p.readable {
+                Some(true) => "readable",
+                Some(false) => "refused",
+                None => "not found",
+            };
+            println!("  {:<15} {r}  ({})", p.name, p.path.display());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `service install|uninstall|restart|status`.
 fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
     let home = dirs::home_dir().ok_or("cannot determine the home directory")?;
     let spec = ServiceSpec {
@@ -2547,6 +2584,10 @@ fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
                     "not installed"
                 }
             );
+        }
+        ServiceCmd::Restart => {
+            let restarted = service::restart(&spec)?;
+            println!("{}", if restarted { "restarted" } else { "not running" });
         }
         ServiceCmd::Status => {
             let st = service::status(&spec, true)?;

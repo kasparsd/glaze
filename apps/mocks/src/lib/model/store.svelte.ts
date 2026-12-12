@@ -20,7 +20,7 @@ export const scenarios = {
   'backing-up': { label: 'Backing up', future: false, blurb: 'The daemon is scanning or uploading; the subtitle counts the files left.' },
   paused: { label: 'Paused', future: false, blurb: 'Paused by the user (bzclient pause). One button resumes.' },
   'needs-attention': { label: 'Needs attention', future: false, blurb: 'A health condition other than “pending”; the first one is the subtitle.' },
-  'full-disk-access': { label: 'Full Disk Access', future: false, blurb: 'Files can’t be read: macOS needs Full Disk Access. Opens Privacy Settings.' },
+  'full-disk-access': { label: 'Full Disk Access', future: false, blurb: 'Files can’t be read: macOS needs Full Disk Access. Opens the Full Disk Access page.' },
   'daemon-stopped': { label: 'Daemon stopped', future: false, blurb: 'The background daemon isn’t running. “Start Glaze Backups” installs the service.' },
   'not-set-up': { label: 'Not set up', future: false, blurb: 'No registered backup yet. “Set Up Glaze…” opens setup.' },
   backblaze: { label: 'Backblaze upload', future: false, blurb: 'Destination backblaze: “Uploaded to Backblaze”, never “backed up”.' },

@@ -200,3 +200,48 @@ final class StoreBehaviourTests: XCTestCase {
         XCTAssertEqual(Strings.menuLines("one two three four", width: 9, maxLines: 2), ["one two", "three…"])
     }
 }
+
+/// A daemon left on an older engine by an update (docs/approach/app-updates.md#daemon-handover).
+extension StoreBehaviourTests {
+    func versioned(daemon: String?, engine: String?, running: Bool = true, sources: String = "[\"/h\"]") -> String {
+        let d = daemon.map { ",\"version\":\"\($0)\"" } ?? ""
+        let e = engine.map { "\"engine_version\":\"\($0)\"," } ?? ""
+        return """
+        {"v":1,\(e)"daemon":{"running":\(running),"state":"\(running ? "idle" : "stopped")"\(d)},"backups":[{"name":"Mac","registered":true,"destination":"glaze","sources":\(sources),"last_backup_at":1765203600}]}
+        """
+    }
+
+    func testRestartsADaemonOnAnotherEngine() async throws {
+        let s = try store(status: versioned(daemon: "0.1.0+900", engine: "0.1.1+901"))
+        XCTAssertTrue(s.report == nil)
+        await s.restartDaemonIfOutdated(appWasUpdated: false)
+        XCTAssertTrue(calls().contains("service install"), "\(calls())")
+        XCTAssertEqual(s.message?.text, Strings.daemonRestartedAfterUpdate)
+    }
+
+    func testLeavesADaemonOnTheSameEngineAloneEvenAfterAnUpdate() async throws {
+        let s = try store(status: versioned(daemon: "0.1.1+901", engine: "0.1.1+901"))
+        await s.restartDaemonIfOutdated(appWasUpdated: true)
+        XCTAssertFalse(calls().contains("service install"), "\(calls())")
+    }
+
+    func testOlderEnginesFallBackToTheFirstLaunchAfterAnUpdate() async throws {
+        let s = try store(status: versioned(daemon: nil, engine: nil))
+        await s.restartDaemonIfOutdated(appWasUpdated: false)
+        XCTAssertFalse(calls().contains("service install"), "\(calls())")
+        await s.restartDaemonIfOutdated(appWasUpdated: true)
+        XCTAssertTrue(calls().contains("service install"), "\(calls())")
+    }
+
+    func testLeavesAStoppedDaemonAlone() async throws {
+        let s = try store(status: versioned(daemon: nil, engine: "0.1.1+901", running: false))
+        await s.restartDaemonIfOutdated(appWasUpdated: true)
+        XCTAssertFalse(calls().contains("service install"), "\(calls())")
+    }
+
+    func testLeavesUnfinishedSetupAlone() async throws {
+        let s = try store(status: versioned(daemon: "0.1.0+900", engine: "0.1.1+901", sources: "[]"))
+        await s.restartDaemonIfOutdated(appWasUpdated: true)
+        XCTAssertFalse(calls().contains("service install"), "\(calls())")
+    }
+}

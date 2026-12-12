@@ -2,6 +2,7 @@
   import Mock, { mockSize, surfaceLabel, surfacesOf, type Surface } from '../lib/platforms/Mock.svelte';
   import Frame from './Frame.svelte';
   import Icons from './Icons.svelte';
+  import AccessLab from './AccessLab.svelte';
   import { Logo } from '../lib/ui';
   import Showcase, { showcaseSize } from '../lib/platforms/Showcase.svelte';
   import { availabilityLabel, availabilityShort, notes, platformAvailability } from './notes';
@@ -25,6 +26,7 @@
     return {
       showcase: a === 'showcase',
       icons: a === 'icons',
+      access: a === 'access',
       focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
       scenario: (params.get('scenario') ?? 'backed-up') as ScenarioId,
       dark: params.get('theme') === 'dark',
@@ -35,6 +37,7 @@
   let focus = $state(initial.focus);
   let showcase = $state(initial.showcase && !initial.focus);
   let icons = $state(initial.icons);
+  let accessLab = $state(initial.access);
   const desktopPlatforms = ['macos', 'windows', 'linux'] as const;
   let dark = $state(initial.dark);
   store.load(initial.scenario in scenarios ? initial.scenario : 'backed-up');
@@ -43,7 +46,7 @@
   $effect(() => {
     const step = setup.jumpId === 'welcome' ? '' : `&step=${setup.jumpId}`;
     const q = `?scenario=${store.scenario}${dark ? '&theme=dark' : ''}${step}`;
-    const path = focus ? `${focus.platform}/${focus.surface}` : icons ? 'icons' : showcase ? 'showcase' : 'matrix';
+    const path = focus ? `${focus.platform}/${focus.surface}` : accessLab ? 'access' : icons ? 'icons' : showcase ? 'showcase' : 'matrix';
     history.replaceState(null, '', `#/${path}${q}`);
   });
 
@@ -54,6 +57,7 @@
       focus = next.focus;
       showcase = next.showcase && !next.focus;
       icons = next.icons;
+      accessLab = next.access;
       dark = next.dark;
       if (next.scenario !== store.scenario && next.scenario in scenarios) store.load(next.scenario);
       if (next.step && next.step !== setup.jumpId && setupJumps.some((j) => j.id === next.step)) setup.jump(next.step);
@@ -88,14 +92,15 @@
 
 <div class="gallery">
   <header class="bar">
-    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; icons = false; }}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
+    <a class="brand" href="#/matrix" onclick={() => { focus = null; showcase = false; icons = false; accessLab = false; }}><Logo size={20} /><strong>Glaze</strong> <span>platform mocks</span></a>
 
     <nav class="views">
-      <button class:on={!focus && !showcase && !icons} onclick={() => { focus = null; showcase = false; icons = false; }}>All platforms</button>
-      <button class:on={!focus && showcase} onclick={() => { focus = null; showcase = true; icons = false; }}>Showcase</button>
-      <button class:on={!focus && icons} onclick={() => { focus = null; showcase = false; icons = true; }}>Icons</button>
+      <button class:on={!focus && !showcase && !icons && !accessLab} onclick={() => { focus = null; showcase = false; icons = false; accessLab = false; }}>All platforms</button>
+      <button class:on={!focus && showcase && !accessLab} onclick={() => { focus = null; showcase = true; icons = false; accessLab = false; }}>Showcase</button>
+      <button class:on={!focus && icons && !accessLab} onclick={() => { focus = null; showcase = false; icons = true; accessLab = false; }}>Icons</button>
+      <button class:on={!focus && accessLab} onclick={() => { focus = null; showcase = false; icons = false; accessLab = true; }}>Full Disk Access</button>
       {#each platforms as p (p)}
-        <button class:on={focus?.platform === p} onclick={() => { showcase = false; icons = false; focus = { platform: p, surface: focus?.surface ?? 'menubar' }; }}>{platformNames[p]}</button>
+        <button class:on={focus?.platform === p} onclick={() => { showcase = false; icons = false; accessLab = false; focus = { platform: p, surface: focus?.surface ?? 'menubar' }; }}>{platformNames[p]}</button>
       {/each}
     </nav>
 
@@ -121,14 +126,20 @@
     </div>
   </header>
 
+  {#if accessLab}
+    <p class="blurb"><strong>Full Disk Access lab.</strong> <span class="tag implemented">Implemented</span> option D, <span class="tag future">Future</span> the others. Ways to guide someone through granting Full Disk Access, tried on one simulated Mac: Glaze’s step on the left, System Settings on the right. Switch the option and the macOS version; everything is clickable. Findings: docs/notes/2026-12-12-full-disk-access-onboarding.md.</p>
+  {:else}
   <p class="blurb">
     <strong>{scenarios[store.scenario].label}.</strong>
     {#if scenarios[store.scenario].future}<span class="tag future">Future</span>{/if}
     {scenarios[store.scenario].blurb}
     <span class="hint">Everything is clickable. The mocks follow the implementation (apps/glaze-macos); <span class="tag implemented">Implemented</span> <span class="tag future">Future</span> <span class="tag pending">Not implemented yet</span> say where each one stands.</span>
   </p>
+  {/if}
 
-  {#if !focus && icons}
+  {#if !focus && accessLab}
+    <AccessLab {dark} />
+  {:else if !focus && icons}
     <Icons />
   {:else if !focus && showcase}
     <div class="showcase">

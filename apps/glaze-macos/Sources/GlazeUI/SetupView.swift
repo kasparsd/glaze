@@ -103,6 +103,17 @@ public struct SetupView: View {
         case .recoveryKey:
             if case .recoveryKey = setup.purpose { return ("key.fill", "Your new recovery key", Strings.newRecoveryKeyExplanation) }
             return ("key.fill", "Your recovery key", Strings.recoveryKeyExplanation)
+        case .fullDiskAccess:
+            if setup.accessGranted { return ("checkmark.shield.fill", Strings.accessGrantedTitle, Strings.accessGrantedDetail) }
+            if setup.accessPartial {
+                return ("exclamationmark.shield.fill", Strings.accessPartialTitle,
+                        Strings.accessPartialDetail(setup.accessPlaces.filter { $0.readable == false }.map(\.name)))
+            }
+            switch setup.afterAccess {
+            case .takeoverCheck: return ("lock.shield.fill", Strings.accessTitle, Strings.accessIntroTakeover)
+            case .finishing: return ("lock.shield.fill", Strings.accessTitle, Strings.accessIntroFolders(backblaze: setup.isBackblaze))
+            case .close: return ("lock.shield.fill", Strings.accessTitleAgain, Strings.accessIntroAgain)
+            }
         case .newKeyIntro:
             return ("key.fill", Strings.newRecoveryKeyTitle,
                     setup.registration?.recovery == "not_set_up" ? Strings.newRecoveryKeyDetailFirst : Strings.newRecoveryKeyDetail)
@@ -178,6 +189,7 @@ public struct SetupView: View {
         case .signIn, .code: signInContent
         case .folders, .finishing, .done: foldersContent
         case .recoveryKey: recoveryContent.padding(.horizontal, formMargin)
+        case .fullDiskAccess: accessContent
         case .newKeyIntro:
             VStack(alignment: .leading, spacing: 8) {
                 if let e = setup.errorMessage { ProblemLine(text: e) }
@@ -234,9 +246,7 @@ public struct SetupView: View {
                 Section {
                     ProblemLine(text: problem.message)
                     if problem.needsFullDiskAccess {
-                        Text(Strings.fullDiskAccessHint).font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Link("Open Privacy & Security", destination: Strings.privacySettingsURL)
+                        Button(Strings.accessMenuItem, action: setup.allowFullDiskAccess)
                     }
                 }
             }
@@ -246,12 +256,14 @@ public struct SetupView: View {
         }
     }
 
-    private func takeoverStep(_ number: Int, _ title: String, _ detail: String, done: Bool = false) -> some View {
+    private func takeoverStep(_ number: Int, _ title: String, _ detail: String?, done: Bool = false) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } icon: {
             Image(systemName: done ? "checkmark.circle.fill" : "\(number).circle")
@@ -259,6 +271,67 @@ public struct SetupView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityValue(done ? "Done" : "")
+    }
+
+    // MARK: Full Disk Access
+
+    /// What can't be read, the steps for this Mac's System Settings, and a waiting line: Glaze
+    /// notices the grant by itself (HIG: Privacy, explain before the system asks). Rows and labels
+    /// only; no picture of System Settings, which would go stale with each macOS.
+    private var accessContent: some View {
+        form {
+            let places = setup.accessPlaces
+            if !places.isEmpty {
+                Section {
+                    ForEach(places) { place in
+                        LabeledContent {
+                            if place.readable == true {
+                                Label(Strings.accessReadable, systemImage: "checkmark")
+                                    .foregroundStyle(.green)
+                            }
+                        } label: {
+                            Label(place.name, systemImage: place.symbolName)
+                        }
+                    }
+                } header: {
+                    if !setup.accessGranted {
+                        Text(setup.accessPartial ? Strings.accessPlacesHeader : Strings.accessCantReadHeader)
+                    }
+                }
+            }
+            if !setup.accessGranted {
+                Section {
+                    ForEach(Array(Strings.accessSteps(setup.accessFlow).enumerated()), id: \.offset) { i, text in
+                        takeoverStep(i + 1, text, nil, done: i == 0 && setup.openedPrivacySettings)
+                    }
+                } header: {
+                    Text(Strings.accessStepsHeader)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if setup.accessFlow == .chooseOrBypass {
+                            Text(Strings.accessWhyBypass(takeover: setup.afterAccess == .takeoverCheck))
+                        }
+                        Text(Strings.accessQuitLater)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if setup.openedPrivacySettings {
+                    Section { BusyLine(text: Strings.accessWaiting) }
+                }
+            } else if setup.restartedService {
+                Section {
+                    Text(Strings.accessRestarted).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func openPrivacySettings() {
+        NSWorkspace.shared.open(Strings.privacySettingsURL)
+        setup.didOpenPrivacySettings()
     }
 
     // MARK: Signing in
@@ -463,6 +536,20 @@ public struct SetupView: View {
                 }
             case .recoveryKey:
                 SetupButton(title: "Continue", kind: .primary, enabled: setup.canContinueRecovery) { setup.continueFromRecoveryKey() }
+            case .fullDiskAccess:
+                if setup.afterAccess != .close && !setup.accessGranted {
+                    SetupButton(title: "Back", kind: .secondary, action: setup.back)
+                }
+                if setup.accessGranted {
+                    SetupButton(title: "Continue", kind: .primary, action: setup.continueFromAccess)
+                } else {
+                    // From the menu, Cancel already does what Not Now would.
+                    if setup.afterAccess != .close {
+                        SetupButton(title: setup.accessPartial ? Strings.accessCarryOnPartial : Strings.accessNotNow,
+                                    kind: .secondary, action: setup.continueFromAccess)
+                    }
+                    SetupButton(title: Strings.accessOpenSettings, kind: .primary, action: openPrivacySettings)
+                }
             case .newKeyIntro:
                 // Stops the old key working at once, so it is neither prominent nor what Return does
                 // (HIG: Buttons).

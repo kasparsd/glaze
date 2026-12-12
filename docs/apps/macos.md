@@ -104,5 +104,6 @@ Kept as design. The Settings window is partly built (a sidebar of backups with D
 - **Full Disk Access** (TCC): needed for protected folders and for the iPhone backups Finder writes to
   `~/Library/Application Support/MobileSync/Backup`. The app opens the Privacy pane; it does not toggle it.
 - **LaunchAgent** `~/Library/LaunchAgents/net.glaze.bzclient.plist` via `bzclient service install`.
+- **Updates:** Sparkle 2 (Check for Updates… in the menu, Settings › Updates); after an update the app restarts the LaunchAgent on the new `bzclient` ([app-updates.md](../approach/app-updates.md)).
 - **Menu bar:** `MenuBarExtra` with the window style. Handle the item being hidden by macOS 26 (Future).
 - **Login Items** via SMAppService, **iCloud**, **Keychain**, **APFS snapshots**: Future.

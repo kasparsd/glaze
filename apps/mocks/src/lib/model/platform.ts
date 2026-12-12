@@ -97,7 +97,7 @@ export interface MenuLabels {
 }
 
 const titleCase: MenuLabels = {
-  setUp: 'Set Up Glaze…', start: 'Start Glaze Backups', starting: 'Starting…', openPrivacy: 'Open Privacy Settings…',
+  setUp: 'Set Up Glaze…', start: 'Start Glaze Backups', starting: 'Starting…', openPrivacy: 'Allow Full Disk Access…',
   resume: 'Resume Backups', backUpNow: 'Back Up Now', working: 'Working…', pause: 'Pause Backups',
   restore: 'Restore Files…', logs: 'Open Logs…', quit: 'Quit Glaze',
   finishSetup: 'Finish Setting Up Glaze…', takeOver: 'Take Over Backup…', chooseFolders: 'Choose Folders…',

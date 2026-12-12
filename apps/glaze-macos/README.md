@@ -10,6 +10,7 @@ Contract (JSON schema, daemon state, commands): [docs/approach/macos-app.md](../
 
 - `GlazeCore`: models, `BZClientRunner`, `StatusStore`, wording. No UI, unit tested.
 - `GlazeUI`: SwiftUI menu, settings, setup and restore views built from standard components, plus actions (open panels, logs, quit) and availability gates.
+- `GlazeUpdater`: Sparkle 2 behind `GlazeCore`'s `AppUpdaterBackend`. Only the app links it ([app updates](../../docs/approach/app-updates.md)).
 - `Glaze`: the `MenuBarExtra` app (accessory app, no Dock icon).
 - `GlazeSnapshot`: hosts each window fixture offscreen and writes `snapshots/*.png`, and each menu state as `snapshots/menu-*.txt` (`GLAZE_SNAPSHOT_LEGACY=1` for `snapshots/legacy`).
 
@@ -23,7 +24,12 @@ swift build && swift test            # library + tests
 swift run Glaze                      # from source (finds ../../target/{release,debug}/bzclient)
 swift run GlazeSnapshot              # refresh snapshots/
 ./scripts/build-app.sh               # build/Glaze.app: universal (arm64 + x86_64, macOS 13+), bundles bzclient, ad-hoc signed
+./scripts/release-update.sh <dir>    # zip build/Glaze.app into <dir> and write its Sparkle appcast.xml
 ```
+
+Updates: a build checks for updates only when built with `GLAZE_FEED_URL` and
+`GLAZE_SPARKLE_PUBLIC_KEY`; `GLAZE_VERSION` and `GLAZE_BUILD` set its version. See
+[docs/approach/app-updates.md](../../docs/approach/app-updates.md).
 
 `bzclient` is found via `GLAZE_BZCLIENT`, then `Contents/Resources/bzclient`, then
 `target/release|debug/bzclient` above the working dir, then `/usr/local/bin/bzclient`.
