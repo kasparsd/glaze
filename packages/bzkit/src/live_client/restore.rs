@@ -144,10 +144,13 @@ impl LiveClient {
         if let (Some(c), true) = (cookie, url.contains("user_b1_build_file_tree")) {
             req = req.header("Cookie", c);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| BzError::Api(format!("POST {url} failed: {}", super::why(&e))))?;
+        let resp = req.send().await.map_err(|e| {
+            BzError::Api(format!(
+                "POST {} failed: {}",
+                crate::redact::url(url),
+                super::why(&e)
+            ))
+        })?;
         let status = resp.status().as_u16();
         if let Some(c) = resp
             .headers()
@@ -166,11 +169,18 @@ impl LiveClient {
         let data = resp
             .bytes()
             .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", super::why(&e))))?
+            .map_err(|e| {
+                BzError::Api(format!(
+                    "read body from {} failed: {}",
+                    crate::redact::url(url),
+                    super::why(&e)
+                ))
+            })?
             .to_vec();
         if status != 200 {
-            let what = url.rsplit('/').next().unwrap_or(url);
-            let detail: String = String::from_utf8_lossy(&data).chars().take(200).collect();
+            let clean = crate::redact::url(url);
+            let what = clean.rsplit('/').next().unwrap_or(&clean);
+            let detail = crate::redact::body(&data, 200);
             return Err(BzError::Api(format!("{what} HTTP {status}: {detail}")));
         }
         Ok(data)
@@ -193,13 +203,14 @@ impl LiveClient {
         let _ = s;
         if status != 200 {
             return Err(BzError::Api(format!(
-                "b2_present_credentials HTTP {status}: {text}"
+                "b2_present_credentials HTTP {status}: {}",
+                crate::redact::body_str(&text, 200)
             )));
         }
         if !j["credentialProblem"].is_null() {
             return Err(BzError::Api(format!(
                 "credential problem: {}",
-                j["credentialProblem"]
+                crate::redact::body_str(&j["credentialProblem"].to_string(), 200)
             )));
         }
         if let Some(t) = j["authToken"].as_str() {
@@ -247,7 +258,8 @@ impl LiveClient {
         let (status, j, text) = first;
         if status != 200 {
             return Err(BzError::Api(format!(
-                "b2_create_session HTTP {status}: {text}"
+                "b2_create_session HTTP {status}: {}",
+                crate::redact::body_str(&text, 200)
             )));
         }
         let mut st = SignIn {
@@ -539,14 +551,23 @@ impl LiveClient {
             .timeout(super::transfer_timeout(super::MAX_RESPONSE_BYTES))
             .send()
             .await
-            .map_err(|e| BzError::Api(format!("GET hunk failed: {}", super::why(&e))))?;
+            .map_err(|e| {
+                BzError::Api(format!(
+                    "GET {} failed: {}",
+                    crate::redact::url(url),
+                    super::why(&e)
+                ))
+            })?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| BzError::Api(format!("read hunk: {}", super::why(&e))))?;
         if status != 200 {
-            return Err(BzError::Api(format!("hunk download HTTP {status}")));
+            return Err(BzError::Api(format!(
+                "hunk download HTTP {status} ({})",
+                crate::redact::url(url)
+            )));
         }
         parse_candidates(&decode_hunk(&bytes)?)
     }

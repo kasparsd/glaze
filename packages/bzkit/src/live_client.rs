@@ -166,20 +166,43 @@ pub struct HostSession {
 
 impl std::fmt::Debug for HostSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The reply attributes carry the write token and the upload URL: print the rest.
+        let attributes: std::collections::BTreeMap<&str, String> = self
+            .attributes
+            .iter()
+            .map(|(k, v)| {
+                let v = if crate::redact::is_secret_key(k) {
+                    crate::redact::MASK.to_string()
+                } else {
+                    crate::redact::text(v)
+                };
+                (k.as_str(), v)
+            })
+            .collect();
         f.debug_struct("HostSession")
             .field("bz_auth_token", &"<redacted>")
-            .field("bz_upload_url", &self.bz_upload_url)
+            .field("bz_upload_url", &crate::redact::url(&self.bz_upload_url))
             .field("bz_cvt", &"<redacted>")
             .field("license_status", &self.license_status)
-            .field("attributes", &self.attributes)
+            .field("attributes", &attributes)
             .finish()
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct UploadTarget {
     pub cvt: String,
     pub url: String,
+}
+
+/// `cvt` is a vault credential and a URL may carry userinfo or a query: neither is printed.
+impl std::fmt::Debug for UploadTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadTarget")
+            .field("cvt", &crate::redact::MASK)
+            .field("url", &crate::redact::url(&self.url))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -311,7 +334,8 @@ fn why(e: &reqwest::Error) -> String {
     if e.is_timeout() && !text.contains("timed out") {
         text.push_str(" (timed out)");
     }
-    text
+    // reqwest names the request URL, and a signed one carries its authorization in the query.
+    crate::redact::text(&text)
 }
 
 fn join(base: &str, path: &str) -> String {
@@ -386,15 +410,21 @@ impl LiveClient {
         for (k, v) in headers {
             req = req.header(*k, v);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| BzError::Api(format!("POST {url} failed: {}", why(&e))))?;
+        let resp = req.send().await.map_err(|e| {
+            BzError::Api(format!(
+                "POST {} failed: {}",
+                crate::redact::url(url),
+                why(&e)
+            ))
+        })?;
         let status = resp.status().as_u16();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", why(&e))))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            BzError::Api(format!(
+                "read body from {} failed: {}",
+                crate::redact::url(url),
+                why(&e)
+            ))
+        })?;
         Ok((status, bytes.to_vec()))
     }
 
@@ -453,7 +483,8 @@ impl LiveClient {
             .await?;
         if status != 200 {
             return Err(BzError::Api(format!(
-                "b2_create_session HTTP {status}: {text}"
+                "b2_create_session HTTP {status}: {}",
+                crate::redact::body_str(&text, 200)
             )));
         }
         Ok(B2Session {
@@ -488,13 +519,14 @@ impl LiveClient {
             .await?;
         if status != 200 {
             return Err(BzError::Api(format!(
-                "b2_present_credentials HTTP {status}: {text}"
+                "b2_present_credentials HTTP {status}: {}",
+                crate::redact::body_str(&text, 200)
             )));
         }
         if !j["credentialProblem"].is_null() {
             return Err(BzError::Api(format!(
                 "credential problem: {}",
-                j["credentialProblem"]
+                crate::redact::body_str(&j["credentialProblem"].to_string(), 200)
             )));
         }
         let mut out = s.clone();
@@ -650,7 +682,7 @@ impl LiveClient {
         if status != 200 || lic_error {
             return Err(BzError::Api(format!(
                 "at_install_time_add_host HTTP {status}: {}",
-                String::from_utf8_lossy(&data)
+                crate::redact::body(&data, 200)
             )));
         }
         let id = LiveIdentity {
@@ -800,9 +832,10 @@ impl LiveClient {
             }),
             _ => Err(BzError::Api(format!(
                 "sync_host_info failed ({status}): {}",
-                a.get("reason")
-                    .cloned()
-                    .unwrap_or_else(|| text.chars().take(200).collect())
+                a.get("reason").map_or_else(
+                    || crate::redact::body_str(&text, 200),
+                    |r| crate::redact::body_str(r, 200),
+                )
             ))),
         }
     }
@@ -848,9 +881,10 @@ impl LiveClient {
         } else {
             Err(BzError::Api(format!(
                 "{what} failed ({status}): {}",
-                a.get("reason")
-                    .cloned()
-                    .unwrap_or_else(|| text.chars().take(200).collect())
+                a.get("reason").map_or_else(
+                    || crate::redact::body_str(&text, 200),
+                    |r| crate::redact::body_str(r, 200),
+                )
             )))
         }
     }
@@ -881,10 +915,7 @@ impl LiveClient {
             .ok_or_else(|| {
                 BzError::Api(format!(
                     "bz_comb_inventory HTTP {status}: {}",
-                    String::from_utf8_lossy(&data)
-                        .chars()
-                        .take(200)
-                        .collect::<String>()
+                    crate::redact::body(&data, 200)
                 ))
             })?;
         Ok(files
@@ -981,7 +1012,7 @@ impl LiveClient {
         } else {
             Err(BzError::Api(format!(
                 "clientversion.xml failed ({status}): {}",
-                text.chars().take(200).collect::<String>()
+                crate::redact::body_str(&text, 200)
             )))
         }
     }
@@ -1070,7 +1101,12 @@ impl LiveClient {
         let arr = j["uploadTargets"]
             .as_array()
             .filter(|_| status == 200)
-            .ok_or_else(|| BzError::Api(format!("get_b1_upload_urls HTTP {status}: {text}")))?;
+            .ok_or_else(|| {
+                BzError::Api(format!(
+                    "get_b1_upload_urls HTTP {status}: {}",
+                    crate::redact::body_str(&text, 200)
+                ))
+            })?;
         Ok(arr
             .iter()
             .filter_map(|d| {
@@ -1122,10 +1158,7 @@ impl LiveClient {
         if status != 200 {
             return Err(BzError::Api(format!(
                 "get_chunk {file_id:x} {stamp} HTTP {status}: {}",
-                String::from_utf8_lossy(&data)
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
+                crate::redact::body(&data, 200)
             )));
         }
         Ok(data)
@@ -1153,20 +1186,26 @@ impl LiveClient {
                 .header("Content-Type", "application/octet-stream")
                 .body(b);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| BzError::Api(format!("{method} {url} failed: {}", why(&e))))?;
+        let resp = req.send().await.map_err(|e| {
+            BzError::Api(format!(
+                "{method} {} failed: {}",
+                crate::redact::url(url),
+                why(&e)
+            ))
+        })?;
         let status = resp.status().as_u16();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", why(&e))))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            BzError::Api(format!(
+                "read body from {} failed: {}",
+                crate::redact::url(url),
+                why(&e)
+            ))
+        })?;
         Ok((status, bytes.to_vec()))
     }
 
     fn glaze_error(what: &str, status: u16, data: &[u8]) -> BzError {
-        let detail: String = String::from_utf8_lossy(data).chars().take(200).collect();
+        let detail = crate::redact::body(data, 200);
         if status == 404 && Self::no_endpoint(data) {
             return BzError::Api(format!(
                 "{what}: this server has no glaze extension API (recovery needs a glaze server)"
@@ -1359,7 +1398,11 @@ impl LiveClient {
             let (path, b, extra) = match request(t) {
                 Ok(r) => r,
                 Err(e) => {
-                    errors.push(format!("{}: {e}", t.url));
+                    errors.push(format!(
+                        "{}: {}",
+                        crate::redact::url(&t.url),
+                        crate::redact::text(&e.to_string())
+                    ));
                     continue;
                 }
             };
@@ -1374,26 +1417,33 @@ impl LiveClient {
                         what,
                         &t.url,
                         sent_bytes,
-                        &format!("status={status} body={}", redact(&text)),
+                        &format!(
+                            "status={status} body={}",
+                            crate::redact::body_str(&text, 400)
+                        ),
                     );
                     let a = livewire::response_attributes(&text);
                     if status == 200 && a.get("result").map(String::as_str) == Some("true") {
                         return Ok(t.clone());
                     }
-                    let reason = a
-                        .get("reason")
-                        .cloned()
-                        .unwrap_or_else(|| text.chars().take(120).collect());
+                    let reason = a.get("reason").map_or_else(
+                        || crate::redact::body_str(&text, 120),
+                        |r| crate::redact::body_str(r, 120),
+                    );
                     // A glaze server names the failed check; Backblaze's pod doesn't.
                     let detail = a
                         .get("glaze_detail")
-                        .map(|d| format!(" ({d})"))
+                        .map(|d| format!(" ({})", crate::redact::body_str(d, 200)))
                         .unwrap_or_default();
-                    errors.push(format!("{}: HTTP {status} {reason}{detail}", t.url));
+                    errors.push(format!(
+                        "{}: HTTP {status} {reason}{detail}",
+                        crate::redact::url(&t.url)
+                    ));
                 }
                 Err(e) => {
+                    let e = crate::redact::text(&e.to_string());
                     upload_trace(what, &t.url, sent_bytes, &format!("transport error: {e}"));
-                    errors.push(format!("{}: {e}", t.url));
+                    errors.push(format!("{}: {e}", crate::redact::url(&t.url)));
                 }
             }
         }
@@ -1406,42 +1456,25 @@ impl LiveClient {
 }
 
 /// With `BZCLIENT_UPLOAD_TRACE=1`, one stderr line per pod request: the call, the target's host
-/// (no path or query), the request size and the pod's status and answer.
+/// (no userinfo, path or query), the request size and the pod's status and answer.
 fn upload_trace(what: &str, url: &str, bytes: usize, outcome: &str) {
     if std::env::var_os("BZCLIENT_UPLOAD_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
-        let host = url
-            .split_once("://")
-            .map_or(url, |(_, r)| r)
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("");
-        eprintln!("upload-trace: reply call={what} host={host} request_bytes={bytes} {outcome}");
+        eprintln!("{}", upload_trace_line(what, url, bytes, outcome));
     }
 }
 
-/// A pod's answer for a log: at most 400 characters, with every run of 24 or more token-like
-/// characters (a token, a key, a hash) replaced.
-fn redact(text: &str) -> String {
-    let mut out = String::new();
-    let mut run = String::new();
-    let flush = |run: &mut String, out: &mut String| {
-        if run.len() >= 24 {
-            out.push_str("<redacted>");
-        } else {
-            out.push_str(run);
-        }
-        run.clear();
-    };
-    for ch in text.chars().take(400) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '/' | '=') {
-            run.push(ch);
-        } else {
-            flush(&mut run, &mut out);
-            out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
-        }
-    }
-    flush(&mut run, &mut out);
-    out
+/// The text of one trace line. `outcome` is redacted here as well, so no caller can leave a
+/// URL query, a token field or a long token-like run in a trace.
+fn upload_trace_line(what: &str, url: &str, bytes: usize, outcome: &str) -> String {
+    let clean = crate::redact::url(url);
+    let host = clean
+        .split_once("://")
+        .map_or(clean.as_str(), |(_, r)| r)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let outcome = crate::redact::body_str(outcome, 400);
+    format!("upload-trace: reply call={what} host={host} request_bytes={bytes} {outcome}")
 }
 
 #[cfg(test)]
@@ -1452,7 +1485,7 @@ mod tests {
     fn trace_answers_hide_tokens() {
         let body =
             r#"<response result="false" reason="interrupted" tok="1_abcdefghijklmnopqrstuvwx"/>"#;
-        let r = redact(body);
+        let r = crate::redact::body_str(body, 400);
         assert!(
             r.contains("reason=\"interrupted\"")
                 && r.contains("<redacted>")
@@ -1490,6 +1523,33 @@ mod tests {
             .await
             .unwrap_err();
         assert!(why(&dns).contains("dns error"), "{}", why(&dns));
+    }
+
+    /// The trace names a host and a size; a marker in the URL (userinfo, path query) or in the
+    /// pod's answer never reaches the line.
+    #[test]
+    fn trace_lines_never_carry_secrets() {
+        const M: &str = "SYNTH-SECRET-MARKER";
+        let line = upload_trace_line(
+            "upload_to_vault",
+            &format!("https://u:{M}@pod-1.example:8443/api/x?sig={M}#{M}"),
+            1234,
+            &format!(
+                r#"status=200 body=<response result="false" bz_auth_token="{M}" tok="{M}"/> https://dl.example/f?Authorization={M}"#
+            ),
+        );
+        assert!(!line.contains("SYNTH"), "{line}");
+        assert!(
+            line.contains("host=pod-1.example:8443") && line.contains("request_bytes=1234"),
+            "{line}"
+        );
+        let e = upload_trace_line(
+            "x",
+            "https://h/",
+            1,
+            &format!("transport error: connect to http://a:{M}@h/?k={M} refused"),
+        );
+        assert!(!e.contains("SYNTH") && e.contains("refused"), "{e}");
     }
 
     #[test]
