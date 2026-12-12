@@ -240,8 +240,9 @@ impl ApplyReport {
         let _ = writeln!(s, "Next:");
         let _ = writeln!(
             s,
-            "  1. Keep the official client stopped and disabled (do not start it again, or both \
-             write one backup)."
+            "  1. WARNING: never run two writers on this computer. Keep the official client stopped \
+             and disabled; if it runs again, both write one backup, and what that does to your \
+             recoverable history is not known."
         );
         let _ = writeln!(
             s,
@@ -919,8 +920,8 @@ pub fn inherit_apply(req: &ApplyRequest<'_>) -> Result<ApplyReport, ApplyError> 
     let created_profiles = !store.root().join("profiles").exists();
     let store = Store::open(req.data_root)?;
     let profile = store.profile(req.profile)?;
-    std::fs::write(
-        profile.root.join(PARTIAL_MARKER),
+    crate::perm::write(
+        &profile.root.join(PARTIAL_MARKER),
         b"an inherit run was interrupted\n",
     )?;
     match write_all(req, &plan, &profile, endpoints) {
@@ -946,8 +947,8 @@ fn write_all(
     endpoints: LiveEndpoints,
 ) -> Result<ApplyReport, ApplyError> {
     let log_dir = crate::bzdone::log_dir(&profile.root);
-    std::fs::create_dir_all(&log_dir)?;
-    std::fs::write(profile.public_key_path(), &plan.key_pem)?;
+    crate::perm::create_dir_all(&log_dir)?;
+    crate::perm::write(&profile.public_key_path(), plan.key_pem.as_ref())?;
     let ix = profile.index()?;
     let mut days_out = Vec::new();
     let mut files = FilesImported::default();
@@ -1059,9 +1060,9 @@ fn write_all(
         "last_assigned_file": plan.last_assigned,
         "note": "the official log files were copied byte for byte (sha1 above); never edit them",
     });
-    std::fs::write(
-        profile.root.join("inherited.json"),
-        serde_json::to_vec_pretty(&record).map_err(|e| ApplyError::Failed(e.to_string()))?,
+    crate::perm::write(
+        &profile.root.join("inherited.json"),
+        &serde_json::to_vec_pretty(&record).map_err(|e| ApplyError::Failed(e.to_string()))?,
     )?;
     profile.save_identity(&id, req.server)?;
     let unreadable_lines = plan.logs.folded.unparsed.count;
@@ -1099,7 +1100,7 @@ fn copy_day(
     let src = std::fs::File::open(&file.path)
         .map_err(|e| ApplyError::Failed(format!("{}: {e}", file.path.display())))?;
     let dest_path = log_dir.join(&file.name);
-    let mut dest = std::fs::OpenOptions::new()
+    let mut dest = crate::perm::options()
         .write(true)
         .create_new(true)
         .open(&dest_path)?;

@@ -106,8 +106,8 @@ pub fn is_paused(dir: &Path) -> bool {
 /// If the file can't be created or removed.
 pub fn set_paused(dir: &Path, paused: bool) -> Result<()> {
     if paused {
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(paused_path(dir), b"")?;
+        crate::perm::create_dir_all(dir)?;
+        crate::perm::write(&paused_path(dir), b"")?;
     } else if let Err(e) = std::fs::remove_file(paused_path(dir)) {
         if e.kind() != std::io::ErrorKind::NotFound {
             return Err(e.into());
@@ -219,7 +219,7 @@ pub fn full_disk_access(dir: &Path) -> Option<bool> {
 /// On an I/O error.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
+    crate::perm::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -235,8 +235,8 @@ pub struct DaemonLock {
 /// # Errors
 /// If another daemon holds the lock (naming its pid when known), or on an I/O error.
 pub fn acquire_lock(dir: &Path) -> Result<DaemonLock> {
-    std::fs::create_dir_all(dir)?;
-    let file = std::fs::OpenOptions::new()
+    crate::perm::create_dir_all(dir)?;
+    let file = crate::perm::options()
         .create(true)
         .truncate(false)
         .write(true)

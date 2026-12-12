@@ -179,7 +179,7 @@ pub fn install(spec: &ServiceSpec, load: bool) -> Result<PathBuf> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir_all(spec.data.join("logs"))?;
+    crate::perm::create_dir_all(&spec.data.join("logs"))?;
     let text = match kind {
         Kind::Launchd => plist(spec),
         Kind::Systemd => unit(spec),

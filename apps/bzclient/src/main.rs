@@ -85,10 +85,15 @@ enum Cmd {
         /// What to call this backup, spaces and all ("Home NAS"). `--profile` stays its id.
         #[arg(long)]
         label: Option<String>,
-        /// Password (prefer the prompt; the env var avoids shell history).
+        /// Password. DISCOURAGED as a flag: it shows in `ps` and in shell history. Prefer the
+        /// prompt, --password-stdin or the BZ_PASSWORD environment variable.
         #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
         password: Option<String>,
-        /// Second-factor code (else prompted).
+        /// Read the password from the first line of stdin (the code, if asked for, is the next).
+        #[arg(long, conflicts_with_all = ["password", "json"])]
+        password_stdin: bool,
+        /// Second-factor code (else prompted). DISCOURAGED as a flag, like --password; the
+        /// environment variable is BZ_CODE.
         #[arg(long, env = "BZ_CODE", hide_env_values = true)]
         code: Option<String>,
         /// Speak JSON lines on stdout and read each answer as one line on stdin; nothing is
@@ -162,9 +167,15 @@ enum Cmd {
         server: String,
         #[arg(long, env = "BZ_EMAIL")]
         email: String,
+        /// Password. DISCOURAGED as a flag: it shows in `ps` and in shell history. Prefer the
+        /// prompt, --password-stdin or the BZ_PASSWORD environment variable.
         #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
         password: Option<String>,
-        /// Second-factor code (else prompted).
+        /// Read the password from the first line of stdin (the code, if asked for, is the next).
+        #[arg(long, conflicts_with = "password")]
+        password_stdin: bool,
+        /// Second-factor code (else prompted). DISCOURAGED as a flag, like --password; the
+        /// environment variable is BZ_CODE.
         #[arg(long, env = "BZ_CODE", hide_env_values = true)]
         code: Option<String>,
         /// The computer to restore from: its hguid or part of its name.
@@ -219,11 +230,20 @@ enum Cmd {
         /// Omit when the account has only one recoverable backup.
         #[arg(long)]
         backup: Option<String>,
+        /// Password. DISCOURAGED as a flag: it shows in `ps` and in shell history. Prefer the
+        /// prompt, --password-stdin or the BZ_PASSWORD environment variable.
         #[arg(long, env = "BZ_PASSWORD", hide_env_values = true)]
         password: Option<String>,
+        /// Read the password from the first line of stdin (the code, if asked for, is the next).
+        #[arg(long, conflicts_with = "password")]
+        password_stdin: bool,
+        /// Second-factor code (else prompted). DISCOURAGED as a flag; the environment variable
+        /// is BZ_CODE.
         #[arg(long, env = "BZ_CODE", hide_env_values = true)]
         code: Option<String>,
-        /// The recovery key (else prompted).
+        /// The recovery key (else prompted). DISCOURAGED as a flag: it shows in `ps` and in
+        /// shell history, and it opens the whole backup. The environment variable is
+        /// BZ_RECOVERY_KEY.
         #[arg(long, env = "BZ_RECOVERY_KEY", hide_env_values = true)]
         recovery_key: Option<String>,
     },
@@ -600,6 +620,7 @@ macro_rules! warn {
 fn main() -> ExitCode {
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    warn_secret_flags(&matches);
     let source = matches.value_source("profile");
     cli.profile_explicit = source != Some(clap::parser::ValueSource::DefaultValue);
     cli.profile_typed = source == Some(clap::parser::ValueSource::CommandLine);
@@ -666,7 +687,8 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
     if let Cmd::RestoreAccount {
         server,
         email,
-        password,
+        mut password,
+        password_stdin,
         code,
         computer,
         browse,
@@ -674,6 +696,9 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         paths,
     } = cli.cmd
     {
+        if password_stdin {
+            password = Some(read_password_stdin()?);
+        }
         return restore_account::run(restore_account::Args {
             server,
             email,
@@ -806,7 +831,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             let path = daemon_log_in_data(store.root());
             if let Some(dir) = path.parent() {
                 // A failure shows up when the daemon opens the log, with the path in the message.
-                let _ = std::fs::create_dir_all(dir);
+                let _ = bzengine::perm::create_dir_all(dir);
             }
             path
         });
@@ -845,12 +870,16 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             email,
             host,
             label,
-            password,
+            mut password,
+            password_stdin,
             code,
             json,
             force,
         } => {
             let label = label.as_deref();
+            if password_stdin {
+                password = Some(read_password_stdin()?);
+            }
             if json {
                 return Ok(signin_json(&ctx, server, &email, host, label, force));
             }
@@ -870,17 +899,23 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             server,
             email,
             backup,
-            password,
+            mut password,
+            password_stdin,
             code,
             recovery_key,
-        } => recover(
-            &ctx,
-            &server,
-            &email,
-            backup.as_deref(),
-            &Answers { password, code },
-            recovery_key,
-        )?,
+        } => {
+            if password_stdin {
+                password = Some(read_password_stdin()?);
+            }
+            recover(
+                &ctx,
+                &server,
+                &email,
+                backup.as_deref(),
+                &Answers { password, code },
+                recovery_key,
+            )?
+        }
         Cmd::Scan { sources, filters } => {
             let plan = ctx.plan(&sources.paths, &filters, false, false)?;
             run_scan(&ctx, &plan)?;
@@ -1158,6 +1193,7 @@ fn inherit_dry_run(
         ),
         other => other.to_string(),
     })?;
+    eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -1200,6 +1236,7 @@ fn inherit_apply(data: &Path, profile: &str, a: &InheritArgs<'_>) -> AnyResult<E
         skip_running_check: a.skip_running_check,
         processes: &processes,
     };
+    eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
     match inherit::inherit_apply(&req) {
         Ok(report) => {
             if a.json {
@@ -1510,6 +1547,53 @@ fn signin_json(
     }
 }
 
+/// `--password-stdin`: the first line of stdin, without its line ending (a password may start or
+/// end with spaces). The password never appears in `ps` or the shell history.
+fn read_password_stdin() -> AnyResult<String> {
+    Ok(read_answer_line()?)
+}
+
+/// Warn, without echoing a value, when a secret came in as a command-line flag: argv is readable
+/// by other users through `ps` and is kept in shell history. The environment variable
+/// (BZ_PASSWORD, BZ_CODE, BZ_RECOVERY_KEY), `--password-stdin` and the prompts are not.
+fn warn_secret_flags(matches: &clap::ArgMatches) {
+    let Some((_, sub)) = matches.subcommand() else {
+        return;
+    };
+    let typed: Vec<&str> = SECRET_FLAGS
+        .iter()
+        .copied()
+        .filter(|id| {
+            sub.try_contains_id(id).unwrap_or(false)
+                && sub.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .collect();
+    if !typed.is_empty() {
+        eprintln!(
+            "warning: {} on the command line {} visible to other users (ps) and kept in shell \
+             history. Use the prompt, --password-stdin or the {} environment variable instead.",
+            typed
+                .iter()
+                .map(|f| format!("--{}", f.replace('_', "-")))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if typed.len() == 1 { "is" } else { "are" },
+            typed
+                .iter()
+                .map(|f| match *f {
+                    "password" => "BZ_PASSWORD",
+                    "code" => "BZ_CODE",
+                    _ => "BZ_RECOVERY_KEY",
+                })
+                .collect::<Vec<_>>()
+                .join("/"),
+        );
+    }
+}
+
+/// Argument ids of the flags that carry a secret.
+const SECRET_FLAGS: [&str; 3] = ["password", "code", "recovery_key"];
+
 fn read_answer_line() -> bzkit::Result<String> {
     let mut line = String::new();
     let n = std::io::stdin()
@@ -1702,6 +1786,7 @@ fn sources_set(ctx: &Ctx, paths: &[PathBuf]) -> AnyResult<()> {
 /// `takeover`: move a backup copied from another Mac to this one.
 fn takeover(ctx: &Ctx) -> AnyResult<()> {
     let _profile_lock = ctx.profile.lock()?;
+    warn!(ctx, "warning: {}", bzengine::profile::ONE_WRITER_WARNING);
     let t = ctx.rt.block_on(profile::takeover(&ctx.profile))?;
     if t.catalog_read {
         say!(
@@ -2625,9 +2710,16 @@ fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
             let st = service::status(&spec, true)?;
             if st.managed_by_app {
                 // No file: the app registered its agent from the plist inside its bundle.
-                println!("service: registered by the Glaze app ({})", service::APP_AGENT_LABEL);
+                println!(
+                    "service: registered by the Glaze app ({})",
+                    service::APP_AGENT_LABEL
+                );
             } else {
-                let state = if st.installed { "installed" } else { "not installed" };
+                let state = if st.installed {
+                    "installed"
+                } else {
+                    "not installed"
+                };
                 println!("service: {state} ({})", st.path.display());
             }
             if let Some(loaded) = st.loaded {

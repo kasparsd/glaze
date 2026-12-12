@@ -55,9 +55,9 @@ pub fn rotate_files(path: &Path, max: u64) -> std::io::Result<bool> {
 /// If the file can't be opened or the descriptors can't be replaced.
 pub fn redirect(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        crate::perm::create_dir_all(dir)?;
     }
-    let file = std::fs::OpenOptions::new()
+    let file = crate::perm::options()
         .create(true)
         .append(true)
         .open(path)
