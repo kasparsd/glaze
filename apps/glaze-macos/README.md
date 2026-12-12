@@ -42,6 +42,6 @@ is the same; only the renderer is limited. Menu states are text, not images.
 ## Backblaze destinations
 
 Restore of Glaze uploads from Backblaze is verified
-([contract doc](../../docs/approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)). The
-app hasn't caught up: for a `backblaze` destination it still says "Running alongside Backblaze
-(verification pending)".
+([contract doc](../../docs/approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)). On a
+`backblaze` destination the app says "Uploaded to Backblaze" and never "backed up". Taking over from the Backblaze
+app is the usual way in; a new backup beside it is the other.

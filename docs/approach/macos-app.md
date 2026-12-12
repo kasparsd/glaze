@@ -225,7 +225,7 @@ separate codebase.
 
 ## Honesty rule for mixed setups
 
-Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and setting up a Backblaze upload says it runs alongside the Backblaze app. A Glaze backup that has never completed is "First backup in progress", never green.
+Green "Your files are backed up" requires **every** registered backup to be a Glaze destination and healthy. A Glaze server plus a Backblaze upload reads "Backed up to your server · Uploaded to Backblaze" with a blue badge. Back Up Now says "Upload finished" when any backup is Backblaze, and the app carries no other caveat for Backblaze: a Backblaze upload is "uploaded", never "backed up", and that is the whole rule. A Glaze backup that has never completed is "First backup in progress", never green.
 
 ## Polling
 
@@ -238,10 +238,11 @@ restores byte for byte through Backblaze's web restore (P10) and the official Re
 Glaze takes over an official install (P12, on Windows), and the official client inherits it back
 (P13). The record is in [backblaze-takeover-verification.md](backblaze-takeover-verification.md).
 
-- Glaze may replace the Backblaze app, and taking over from it may ask the person to quit it.
+- Glaze replaces the Backblaze app. With it installed, setup opens on Take over from the Backblaze app: the person quits
+  it, and Glaze uploads. Starting a new backup beside the app stays available as the other choice.
 - Accounts with a private encryption key aren't covered.
-- The app doesn't reflect this yet: on a `backblaze` destination it still shows "Running alongside
-  Backblaze (verification pending)".
+- On a `backblaze` destination the app says "Uploaded to Backblaze" and the time, with no note about verification
+  or the Backblaze app.
 - A glaze-server destination is fully supported: backup, restore, recovery, all verified
   end to end in CI.
 

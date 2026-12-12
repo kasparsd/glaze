@@ -51,7 +51,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
         'Twelve states (plus a calm unplugged-drive line), derived from `bzclient status --all --json`: backed up, backing up, first backup, paused, uploaded to Backblaze, server + Backblaze (never green), needs Full Disk Access, moved to another Mac, needs attention, daemon stopped, finish setup, not set up. Switch between them with the Scenario menu. Green requires every registered backup to be a Glaze server and healthy.',
         'Order: status lines, one group per backup (last upload, files waiting, problems), a hint (Full Disk Access only), the one command the state calls for, Pause Backups, Restore Files…, Open Logs…, the backup commands, Settings…, Quit Glaze.',
         'Primary button by state: Set Up Glaze… (not set up), Finish Setting Up Glaze… (registered, no folders), Take Over Backup… (moved), Start Glaze Backups (daemon stopped; never for a backup with no folders), Open Privacy Settings… (Full Disk Access), Resume Backups (paused), otherwise Back Up Now. A secondary section holds Show Recovery Key… (only while a key is unconfirmed), Choose Folders… and New Recovery Key…. It is a system menu: status lines are dimmed items, Pause Backups has a checkmark, and Settings… (⌘,) sits above Quit.',
-        'Backblaze safety rule: a Backblaze destination reads “Uploaded to Backblaze … Backblaze app still protects this Mac”, never “backed up”, as the app does today. Restore of Glaze uploads there is verified, so takeover asks to quit the Backblaze app.',
+        'Backblaze safety rule: a Backblaze destination reads “Uploaded to Backblaze”, never “backed up”. Takeover is the usual way in: it asks to quit the Backblaze app, then Glaze uploads. Starting a new backup beside the app is the other way.',
         'With several backups, each row shows where it goes and opens it in Settings, and Add Backup… and Manage Backups… replace Choose Folders… and New Recovery Key….',
         'Not in the app yet, so removed from this mock: progress bar, CPU sparkline, “Pause for 1 hour” durations, Open Glaze, a “Review issues” button.',
       ],
@@ -85,7 +85,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
         'Deleted files (gone from the Mac, still in the backup) are greyed with a “Deleted” tag. A file the engine hasn’t uploaded yet says “Not backed up yet” and can’t be restored.',
         'Choosing a file lists its versions, newest first (`restore --version <uploaded_at>`). The latest is chosen by default.',
         'Restore copies into ~/Downloads/Restored from Glaze by default (Change… picks another folder). It never overwrites: a name that is taken gets a number, and an older version is named by its date. bzclient’s own error text is shown if a restore fails; on success, Show in Finder.',
-        'Backups that upload to Backblaze are not offered: restoring from them is unverified.',
+        'Backups that upload to Backblaze are not offered here yet.',
       ],
     },
     settings: {

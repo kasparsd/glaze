@@ -270,8 +270,8 @@ public struct SetupView: View {
     private var signInContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             destination(.backblaze, Strings.backblazeChoiceTitle,
-                        setup.purpose == .addBackup || setup.hasBackblazeApp
-                            ? "\(Strings.backblazeChoiceDetail) \(Strings.backblazeAddDetail)"
+                        setup.purpose != .addBackup && setup.hasBackblazeApp
+                            ? "\(Strings.backblazeChoiceDetail) \(Strings.backblazeBesideDetail)"
                             : Strings.backblazeChoiceDetail,
                         link: Strings.backblazeLink)
             destination(.glazeServer, Strings.glazeChoiceTitle, Strings.glazeChoiceDetail, link: Strings.glazeLink)

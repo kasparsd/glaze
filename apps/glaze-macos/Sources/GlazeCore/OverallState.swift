@@ -8,9 +8,9 @@ public enum OverallState: Equatable {
     /// Nothing has finished uploading yet; the first pass is under way.
     case firstBackup(filesLeft: Int)
     case paused
-    /// Every upload is to Backblaze, where restore is unverified: never show the green state.
+    /// Every upload is to Backblaze: shown as uploaded, never as backed up, and never green.
     case uploadedToBackblaze(lastUploadAt: Date?)
-    /// A Glaze server backup is healthy, and a Backblaze upload runs alongside. Never green.
+    /// A Glaze server backup is healthy, and a Backblaze upload goes alongside it. Never green.
     case backedUpAndUploaded(lastBackupAt: Date?, lastUploadAt: Date?)
     case needsFullDiskAccess
     /// The backup was registered by another Mac.
@@ -68,7 +68,7 @@ public enum OverallState: Equatable {
         }
         // A Glaze backup that has never completed isn't "backed up", whatever sits beside it.
         if glaze.contains(where: { $0.lastProtectedAt == nil }) { return .firstBackup(filesLeft: pending) }
-        // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
+        // Green only when every registered backup is a Glaze destination (a Backblaze upload is "uploaded", never "backed up").
         if backblaze.isEmpty { return .backedUp(lastBackupAt: latest(glaze)) }
         if glaze.isEmpty { return .uploadedToBackblaze(lastUploadAt: latest(backblaze)) }
         return .backedUpAndUploaded(lastBackupAt: latest(glaze), lastUploadAt: latest(backblaze))

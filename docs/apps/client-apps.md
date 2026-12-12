@@ -1,8 +1,7 @@
 # Client apps: shared design
 
 Glaze is an open backup client that speaks the Backblaze Personal Backup protocol. It backs up
-to a **destination**: your own Glaze server (fully supported) or Backblaze (experimental, running
-alongside the Backblaze app), and no screen assumes either (see [destinations.md](destinations.md)).
+to a **destination**: Backblaze Personal Backup or your own Glaze server, and no screen assumes either (see [destinations.md](destinations.md)).
 It is not affiliated with or endorsed by Backblaze. This page is the design every client app shares.
 Per-platform specifics are in [macos.md](macos.md), [windows.md](windows.md),
 [linux.md](linux.md) and [ios.md](ios.md). The reasoning behind the shell model is recorded
@@ -46,8 +45,8 @@ and that they can trust. Their jobs, in order of importance:
 
 ## Principles
 
-- **Destination-agnostic, with one safety rule.** A Glaze server is the supported destination;
-  Backblaze is another, experimental one. Screens read the destination's capabilities (restore
+- **Destination-agnostic, with one safety rule.** Backblaze Personal Backup is the first destination;
+  a Glaze server is another. Screens read the destination's capabilities (restore
   method, licences, second factors, account links) and never check the brand, with one exception
   that the implementation makes: a `backblaze` destination never reads "backed up" (see
   [Backblaze safety rule](#backblaze-safety-rule)). See [destinations.md](destinations.md).
@@ -122,12 +121,12 @@ app's own words:
 | Full Disk Access | shield | warn | Glaze needs Full Disk Access | Some of your files can't be read yet |
 | Daemon stopped | cloud-off | muted | Glaze backups are stopped | Backups are not running. |
 | Not set up | help-circle | muted | Glaze isn't set up yet | Sign in to start your first backup |
-| Backblaze alongside | info | busy | Uploaded to Backblaze | Uploaded 25 minutes ago · Backblaze app still protects this Mac |
+| Backblaze upload | info | busy | Uploaded to Backblaze | Uploaded 25 minutes ago |
 
 Precedence, first match wins (`OverallState.derive`): a failed status read, then no registered
 backup (Not set up), daemon stopped, paused, unreadable files (Full Disk Access), any health
 condition other than `pending` (Needs attention), a daemon error, scanning or uploading (Backing
-up), a Backblaze-only destination (Backblaze alongside), otherwise Backed up. `pending` is progress,
+up), a Backblaze-only destination (Backblaze upload), otherwise Backed up. `pending` is progress,
 not a problem.
 
 Two states from earlier designs have no counterpart in the app and are **Future**: *First backup*
@@ -152,9 +151,8 @@ Restore of Glaze uploads from Backblaze was verified on 2026-12-11
 ([macos-app.md](../approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)), so Glaze may
 ask the person to quit the Backblaze app when it takes over.
 
-The app's wording predates that: on a `backblaze` destination it shows "Uploaded to Backblaze" with
-"Backblaze app still protects this Mac", and a note on the backup row: "Running alongside Backblaze
-(verification pending)". It doesn't say "backed up".
+On a `backblaze` destination the app shows "Uploaded to Backblaze" and the time of the last upload. It doesn't
+say "backed up".
 
 ### Actions
 
@@ -314,7 +312,7 @@ Also explored: a glazed document, floppy disk, jar, shield and stacked coats of 
 | 2026-12-08 | App window with an Overview on all desktops; Restore and Activity move there; Settings keeps five panes | The glance surface is optional on every OS, so the window people launch must answer the status question. Settings is for rarely changed options. **Future:** the macOS app has neither yet |
 | 2026-12-08 | No push service for now | iOS says it checks a few times a day and shows data freshness. Timely "computer went quiet" alerts are a separate backend project |
 | 2026-12-08 | Linux packaging: native first (rpm/deb plus a systemd user service), Flatpak later | The cgroup enforces the CPU promise with `CPUWeight`/`Nice`/idle IO. Flatpak follows with `~/.var/app` and removable-drive caveats documented |
-| 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should Glaze keep your backups?" | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens. **Superseded in part by the implementation:** "My Glaze server" is first and preselected, and Backblaze is "experimental — runs alongside the Backblaze app" |
+| 2026-12-08 | The apps are destination-agnostic; setup starts with "Where should Glaze keep your backups?" | The official self-hosted server makes Backblaze one destination among others. Capabilities drive the UI, so a new destination needs no new screens. **Superseded in part by the implementation:** Backblaze is first and preselected, and with the Backblaze app installed setup opens on taking over from it |
 | 2026-12 | The implementation is the source of truth; mocks and docs follow it | `apps/glaze-macos` ships. Guidance written before it is kept as Future, and what contradicts it is changed |
 | 2026-12-08 | Brand: a glazed doughnut seen from above, blue glaze, mono ring for status items | The ring suggests a backup loop and survives 16 px; the blue harmonises with the UI accent and keeps clear of familiar pink-and-sprinkles doughnut imagery |
 | 2026-12-11 | Brand: a glazed muffin replaces the doughnut; the mono glyph keeps the shine arc | A muffin with dripping glaze reads better and says what the name means |

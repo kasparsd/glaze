@@ -2,10 +2,8 @@ import Foundation
 
 /// Human wording. Everything the user reads is built here so it can be tested.
 public enum Strings {
-    public static let backblazeNote = "Running alongside Backblaze (verification pending)"
     public static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
     public static let fullDiskAccessHint = "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications."
-    public static let backblazeStillProtects = "Backblaze app still protects this Mac"
 
     /// Time zone for dates in the restore window; pinned in snapshots like the locale.
     public static var displayTimeZone: TimeZone {
@@ -68,8 +66,9 @@ public enum Strings {
     }
 
     public static let backblazeChoiceTitle = "Backblaze"
-    public static let backblazeChoiceDetail = "Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed."
-    public static let backblazeAddDetail = "Each backup counts as a separate computer, which may need its own license."
+    public static let backblazeChoiceDetail = "Upload to your Backblaze Personal Backup account."
+    /// Shown when the Backblaze app is installed: taking over is the usual way, this is the other one.
+    public static let backblazeBesideDetail = "This starts a new backup beside the Backblaze app. To replace the app, go back and choose Take over."
     public static let backblazeLink = (title: "About Backblaze", url: URL(string: "https://www.backblaze.com/")!)
     public static let glazeChoiceDetail = "Back up to a server you or someone you trust runs. Only you hold the key to your files."
     public static let glazeLink = (title: "How to set one up", url: URL(string: "https://github.com/kasparsd/glaze/blob/main/docs/apps/server.md")!)
@@ -133,7 +132,7 @@ public enum Strings {
     public static let takeoverNothingThere = "The Backblaze app hasn’t uploaded anything yet, so there’s nothing to take over. Go back and start a new backup."
     public static let takeoverFailed = "Glaze couldn’t take over this backup."
     public static let takeoverFoldersDetail = "Files Backblaze already has aren’t sent again. Your whole home folder is a good start."
-    public static let takeoverDoneDetail = "Glaze has taken over from the Backblaze app. Don’t start that app again: two apps would damage the backup."
+    public static let takeoverDoneDetail = "Glaze has taken over from the Backblaze app and uploads this backup now. Keep that app closed."
 
     /// "12,345 files, 4 GB".
     public static func filesAndSize(_ files: Int, _ bytes: Int64) -> String {
@@ -141,7 +140,7 @@ public enum Strings {
         return files == 0 ? n : "\(n), \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
     }
 
-    public static let setupDoneDetailBackblaze = "Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work."
+    public static let setupDoneDetailBackblaze = "Glaze uploads these folders to your Backblaze account."
 
     public static func challengePrompt(_ type: String) -> String {
         switch type {
@@ -295,7 +294,7 @@ public extension OverallState {
         case .paused: return "Resume to keep your files protected"
         case .uploadedToBackblaze(let d):
             let when = d.map { "Uploaded \(Strings.relativeTime(from: $0, now: now))" } ?? "Nothing uploaded yet"
-            return "\(when) · \(Strings.backblazeStillProtects)"
+            return when
         case .backedUpAndUploaded(let server, let bb):
             let s = Strings.lastBackup(server, now: now)
             let u = bb.map { "Uploaded to Backblaze \(Strings.relativeTime(from: $0, now: now))" } ?? "Uploaded to Backblaze"
@@ -351,5 +350,4 @@ public extension BackupStatus {
     }
 
     /// Shown only for Backblaze destinations. Never suggests quitting Backblaze.
-    var destinationNote: String? { isBackblaze ? Strings.backblazeNote : nil }
 }

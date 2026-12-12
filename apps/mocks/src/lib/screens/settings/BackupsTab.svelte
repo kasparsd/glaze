@@ -69,7 +69,6 @@
             {/if}
             <div><button class="btn" onclick={() => onadd?.(b.name)}>{platform === 'windows' ? 'Copy to another destination' : 'Copy to Another Destination…'}</button></div>
           </dl>
-          {#if bb}<p class="foot">Running alongside Backblaze (verification pending)</p>{/if}
 
           <dl class="gap">
             <div>

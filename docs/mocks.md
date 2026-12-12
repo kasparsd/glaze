@@ -78,7 +78,7 @@ The glance surface, in every scenario the app derives from `bzclient status --al
 | ![Backed up](mocks/macos/menubar/backed-up.png)<br>Backed up | ![Backing up](mocks/macos/menubar/backing-up.png)<br>Backing up | ![First backup](mocks/macos/menubar/first-backup.png)<br>First backup |
 | ![Paused](mocks/macos/menubar/paused.png)<br>Paused | ![Needs attention](mocks/macos/menubar/needs-attention.png)<br>Needs attention | ![Full Disk Access](mocks/macos/menubar/full-disk-access.png)<br>Full Disk Access |
 | ![Daemon stopped](mocks/macos/menubar/daemon-stopped.png)<br>Daemon stopped | ![Not set up](mocks/macos/menubar/not-set-up.png)<br>Not set up | ![Finish setup](mocks/macos/menubar/finish-setup.png)<br>Finish setup |
-| ![Moved to another Mac](mocks/macos/menubar/moved.png)<br>Moved to another Mac | ![Drive not connected](mocks/macos/menubar/drive-absent.png)<br>Drive not connected | ![Backblaze alongside](mocks/macos/menubar/backblaze.png)<br>Backblaze alongside |
+| ![Moved to another Mac](mocks/macos/menubar/moved.png)<br>Moved to another Mac | ![Drive not connected](mocks/macos/menubar/drive-absent.png)<br>Drive not connected | ![Backblaze upload](mocks/macos/menubar/backblaze.png)<br>Backblaze upload |
 | ![Server + Backblaze](mocks/macos/menubar/mixed.png)<br>Server + Backblaze | ![First backup with ETA (Future)](mocks/macos/menubar/seeding.png)<br>First backup with ETA (Future) | ![Offline (Future)](mocks/macos/menubar/offline.png)<br>Offline (Future) |
 
 ### Setup window · Implemented
@@ -134,7 +134,7 @@ Not built yet: the engine and CLI run on Windows; native UI pending.
 
 |  |  |  |  |
 |---|---|---|---|
-| ![Backing up](mocks/windows/tray/backing-up.png)<br>Backing up | ![Needs attention](mocks/windows/tray/needs-attention.png)<br>Needs attention | ![Not set up](mocks/windows/tray/not-set-up.png)<br>Not set up | ![Backblaze alongside](mocks/windows/tray/backblaze.png)<br>Backblaze alongside |
+| ![Backing up](mocks/windows/tray/backing-up.png)<br>Backing up | ![Needs attention](mocks/windows/tray/needs-attention.png)<br>Needs attention | ![Not set up](mocks/windows/tray/not-set-up.png)<br>Not set up | ![Backblaze upload](mocks/windows/tray/backblaze.png)<br>Backblaze upload |
 
 ### Settings window · Not built yet
 
@@ -162,7 +162,7 @@ Not built yet: the engine and CLI run on Linux; native UI pending.
 
 |  |  |  |  |
 |---|---|---|---|
-| ![Backing up](mocks/linux/tray/backing-up.png)<br>Backing up | ![Needs attention](mocks/linux/tray/needs-attention.png)<br>Needs attention | ![Not set up](mocks/linux/tray/not-set-up.png)<br>Not set up | ![Backblaze alongside](mocks/linux/tray/backblaze.png)<br>Backblaze alongside |
+| ![Backing up](mocks/linux/tray/backing-up.png)<br>Backing up | ![Needs attention](mocks/linux/tray/needs-attention.png)<br>Needs attention | ![Not set up](mocks/linux/tray/not-set-up.png)<br>Not set up | ![Backblaze upload](mocks/linux/tray/backblaze.png)<br>Backblaze upload |
 
 ### Preferences window · Not built yet
 

@@ -172,11 +172,6 @@ struct BackupPage: View {
                 .disabled(backup.hasNoSources)
         } header: {
             Text("Destination")
-        } footer: {
-            if let note = backup.destinationNote {
-                Text(note).font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
     }
 

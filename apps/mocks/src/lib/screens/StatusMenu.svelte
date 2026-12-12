@@ -11,7 +11,7 @@
   import { status } from '../model/status';
   import { menuLabels, thisComputer, usePlatform } from '../model/platform';
   import {
-    absentDriveTexts, backblazeNote, destinationName, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
+    absentDriveTexts, destinationName, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
   } from '../model/contract';
 
   let { onsetup, onprivacy, onrestore, onbackups, onadd }: {
@@ -65,7 +65,6 @@
     {#if working && b.pending > 0 && b.files > 0}{@render info(`${Math.floor(((b.files - b.pending) * 100) / b.files)}% done`)}{/if}
     {#each backupProblems(b, working) as t (t)}{@render info(t, 'alert-triangle')}{/each}
     {#each absentDriveTexts(b) as t (t)}{@render info(t, 'hard-drive')}{/each}
-    {#if b.destination === 'backblaze' && !several}{@render info(backblazeNote, 'info')}{/if}
   {/each}
 
   {#if kind === 'needs-full-disk-access'}<hr />{@render info(fullDiskAccessHint)}{/if}
@@ -134,9 +133,6 @@
           {#each absentDriveTexts(b) as t (t)}
             <span class="note quiet"><Icon name="hard-drive" size={11} />{t}</span>
           {/each}
-          {#if b.destination === 'backblaze'}
-            <span class="note quiet"><Icon name="info" size={11} />{backblazeNote}</span>
-          {/if}
         </div>
       {/each}
     </div>
