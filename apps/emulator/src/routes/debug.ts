@@ -21,6 +21,12 @@ import { accountForInstall } from '../auth/sessions.ts';
 import * as authStore from '../auth/store.ts';
 import { publicUrl } from '../lib/http.ts';
 
+/** `delays`: every request to `path` (on `pod`, when given) waits `ms` before it is handled. */
+interface Delay { path: string; pod?: number; ms: number }
+let delays: Delay[] = [];
+/** Requests being handled now, and the most at once since the last reset. */
+let inflight = 0;
+let peakInflight = 0;
 interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string }
 let faults: Fault[] = [];
 let podCount = 1;
@@ -38,6 +44,8 @@ let targetSerial = 0;
 const podCvts = new Map<number, string>();
 interface Entry {
   seq: number; at: number; method: string; path: string; pod: number | null; status: number | null; fault: boolean;
+  /** Milliseconds from arrival to the end of the response, and requests being handled when this one arrived (itself included). */
+  ms: number | null; inflight: number;
   headers: { names: string[]; contentType: string; userAgent: string; authorization: 'none' | 'present'; accountId: boolean };
   query: string[];
   body: { kind: 'empty' | 'json' | 'text' | 'multipart' | 'binary'; len: number; json?: unknown; text?: string; parts?: Array<{ name: string; filename: string | null; contentType: string | null; size: number; value?: string }> };
@@ -115,6 +123,7 @@ function record(req: Request, res: Response, next: NextFunction): void {
   }
   const e: Entry = {
     seq: ++seq, at: Date.now(), method: req.method, path: req.path, pod: (req as Request & { pod?: number }).pod ?? null, status: null, fault: false,
+    ms: null, inflight: 0,
     headers: {
       names: Object.keys(req.headers), contentType: ct, userAgent: req.get('user-agent') ?? '',
       authorization: req.get('authorization') ? 'present' : 'none', accountId: !!req.get('account-id'),
@@ -123,8 +132,13 @@ function record(req: Request, res: Response, next: NextFunction): void {
   };
   journal.push(e);
   if (journal.length > MAX_JOURNAL) journal.shift();
+  e.inflight = ++inflight;
+  peakInflight = Math.max(peakInflight, inflight);
+  let counted = true;
+  res.on('close', () => { if (counted) { counted = false; inflight--; } });
   res.on('finish', () => {
     e.status = res.statusCode;
+    e.ms = Date.now() - e.at;
     if (journalFile) appendFileSync(journalFile, JSON.stringify(e) + '\n');
   });
   (res as Response & { journalEntry?: Entry }).journalEntry = e;
@@ -133,6 +147,12 @@ function record(req: Request, res: Response, next: NextFunction): void {
 
 function inject(req: Request, res: Response, next: NextFunction): void {
   const pod = (req as Request & { pod?: number }).pod ?? null;
+  const delay = delays.find((d) => d.path === req.path && (d.pod === undefined || d.pod === pod));
+  if (delay) { setTimeout(() => fault(req, res, next, pod), delay.ms); return; }
+  fault(req, res, next, pod);
+}
+
+function fault(req: Request, res: Response, next: NextFunction, pod: number | null): void {
   const f = faults.find((x) => x.path === req.path && (x.pod === undefined || x.pod === pod) && x.times > 0);
   if (!f) return next();
   if (f.skip > 0) { f.skip--; return next(); }
@@ -151,18 +171,23 @@ export const debugMiddleware: Router = Router();
 debugMiddleware.use(record, inject);
 
 r.get('/debug/requests', (_req: Request, res: Response) => res.json(journal));
+/** The most requests handled at once since the last reset (a slow `delays` entry makes them overlap). */
+r.get('/debug/accepted-fguids', (_req: Request, res: Response) => res.json(live.acceptedFguidList()));
+r.get('/debug/concurrency', (_req: Request, res: Response) => res.json({ inflight, peak: peakInflight }));
 r.post('/debug/reset', (_req: Request, res: Response) => {
-  faults = []; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
+  faults = []; delays = []; inflight = 0; peakInflight = 0; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
 });
 
 /**
- * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], uploadTargets?: n, distinctTargets?: bool}`.
+ * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], delays?: [{path, pod?, ms}], uploadTargets?: n, distinctTargets?: bool}`.
+ * `delays` makes every request to `path` (on one `pod`) wait `ms` first: a slow target.
  * The next `times` requests to `path` (after `skip` good ones) get `status`. `type` defaults to xml for
  * `/api/` paths (the pods and control plane answer XML) and json otherwise.
  */
 r.post('/debug/faults', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
-  if (b.replace !== false) faults = [];
+  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; delays?: Delay[]; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
+  if (b.replace !== false) { faults = []; delays = []; }
+  for (const d of b.delays ?? []) if (d.path && Number.isFinite(d.ms)) delays.push({ path: d.path, pod: d.pod, ms: d.ms });
   for (const f of b.faults ?? []) {
     if (typeof f.path !== 'string' || typeof f.status !== 'number') return void res.status(400).json({ error: 'path and status are required' });
     faults.push({ path: f.path, pod: f.pod, status: f.status, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export interface Journal {
-  seq: number; method: string; path: string; pod: number | null; status: number | null; fault: boolean;
+  seq: number; at?: number; ms?: number | null; inflight?: number; method: string; path: string; pod: number | null; status: number | null; fault: boolean;
   headers: { names: string[]; contentType: string; userAgent: string; authorization: string; accountId: boolean };
   query: string[];
   body: { kind: string; len: number; json?: unknown; text?: string; parts?: Array<{ name: string; filename: string | null; contentType: string | null; size: number; value?: string }> };
