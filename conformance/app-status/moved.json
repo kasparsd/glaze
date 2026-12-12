@@ -1,0 +1,64 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": true,
+      "pid": 4242,
+      "state": "idle",
+      "paused": false,
+      "started_at": 1765120800,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "ALEX-LAPTOP",
+        "registered": true,
+        "server": null,
+        "label": null,
+        "account": null,
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex"
+        ],
+        "files": 120345,
+        "uploaded": 120345,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1764429600,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": [
+          {
+            "condition": "moved",
+            "detail": "registered by host ABC123",
+            "kind": "problem"
+          }
+        ]
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "moved",
+    "headline": "This backup belongs to another computer",
+    "detail": "Take over this backup to back up this computer",
+    "rows": [
+      {
+        "id": "ALEX-LAPTOP",
+        "title": "ALEX-LAPTOP · Backed up 9 days ago",
+        "problems": [],
+        "absentDrives": []
+      }
+    ],
+    "primary": "take-over",
+    "primaryLabel": "Take over backup…",
+    "tone": "warning",
+    "showsPause": false,
+    "canRestore": true
+  }
+}

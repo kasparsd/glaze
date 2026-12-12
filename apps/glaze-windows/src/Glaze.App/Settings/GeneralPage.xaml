@@ -1,0 +1,55 @@
+<Page
+    x:Class="Glaze.App.Settings.GeneralPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <TextBlock Text="Startup" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,8,0,4" />
+            <controls:SettingsCard Header="Start Glaze when I sign in" Description="Backups only run while Glaze is running.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7E8;" /></controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="True" AutomationProperties.Name="Start Glaze when I sign in" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Show in the notification area" Description="Status at a glance, without opening a window.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE946;" /></controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="True" AutomationProperties.Name="Show in the notification area" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Schedule" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="Back up" Description="Glaze watches for changes and uploads them within a few minutes. It costs almost nothing while idle.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE121;" /></controls:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="160" SelectedIndex="0" AutomationProperties.Name="Back up">
+                    <ComboBoxItem Content="Continuously" />
+                    <ComboBoxItem Content="Once a day" />
+                    <ComboBoxItem Content="Manually" />
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsExpander Header="Notifications" Description="Choose when Glaze tells you something." IsExpanded="True">
+                <controls:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xEA8F;" /></controls:SettingsExpander.HeaderIcon>
+                <controls:SettingsExpander.Items>
+                    <controls:SettingsCard Header="When something needs my attention" Description="Permissions, drives about to age out, unreadable files.">
+                        <ToggleSwitch IsOn="True" AutomationProperties.Name="When something needs my attention" />
+                    </controls:SettingsCard>
+                    <controls:SettingsCard Header="If a backup hasn’t finished in 3 days">
+                        <ToggleSwitch IsOn="True" AutomationProperties.Name="If a backup hasn’t finished in 3 days" />
+                    </controls:SettingsCard>
+                    <controls:SettingsCard Header="Every time a backup finishes">
+                        <ToggleSwitch IsOn="False" AutomationProperties.Name="Every time a backup finishes" />
+                    </controls:SettingsCard>
+                </controls:SettingsExpander.Items>
+            </controls:SettingsExpander>
+
+            <TextBlock Text="Icon colour" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="Colour" Description="Changes the colour of the Glaze icon. (Future)">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE790;" /></controls:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="160" SelectedIndex="0" AutomationProperties.Name="Icon colour">
+                    <ComboBoxItem Content="Caramel" />
+                    <ComboBoxItem Content="Graphite" />
+                </ComboBox>
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

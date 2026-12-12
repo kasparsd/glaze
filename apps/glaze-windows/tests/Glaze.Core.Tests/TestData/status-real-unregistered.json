@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "engine_version": "0.1.0",
+  "daemon": {
+    "running": false,
+    "pid": null,
+    "state": "stopped",
+    "paused": false,
+    "started_at": null,
+    "last_error": null,
+    "backups": []
+  },
+  "backups": [
+    {
+      "name": "x",
+      "registered": false,
+      "server": null,
+      "label": null,
+      "account": null,
+      "destination": "glaze",
+      "recovery": "unregistered",
+      "sources": [],
+      "files": 0,
+      "uploaded": 0,
+      "pending": 0,
+      "rejected": 0,
+      "deleted": 0,
+      "last_backup_at": null,
+      "last_complete_pass_at": null,
+      "absent_sources": [],
+      "catalog_pending": false,
+      "catalog_pending_since": null,
+      "health": [
+        {
+          "condition": "unregistered",
+          "detail": "host not registered",
+          "kind": "problem"
+        },
+        {
+          "condition": "stale",
+          "detail": "no completed backup recorded",
+          "kind": "problem"
+        }
+      ]
+    }
+  ]
+}

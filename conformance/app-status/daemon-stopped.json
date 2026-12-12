@@ -1,0 +1,58 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": false,
+      "pid": null,
+      "state": "stopped",
+      "paused": false,
+      "started_at": null,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "ALEX-LAPTOP",
+        "registered": true,
+        "server": null,
+        "label": null,
+        "account": null,
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex"
+        ],
+        "files": 120345,
+        "uploaded": 120345,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1765189200,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": []
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "daemon-stopped",
+    "headline": "Glaze backups are stopped",
+    "detail": null,
+    "rows": [
+      {
+        "id": "ALEX-LAPTOP",
+        "title": "ALEX-LAPTOP · Backed up 5 hours ago",
+        "problems": [],
+        "absentDrives": []
+      }
+    ],
+    "primary": "start",
+    "primaryLabel": "Start Glaze backups",
+    "tone": "neutral",
+    "showsPause": false,
+    "canRestore": true
+  }
+}

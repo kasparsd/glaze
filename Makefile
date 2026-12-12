@@ -1,4 +1,4 @@
-.PHONY: help mac-build mac-identities mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision license-test license-dev
+.PHONY: help mac-build mac-identities mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision win-app license-test license-dev
 
 MAC := apps/glaze-macos
 APP := $(MAC)/build/Glaze.app
@@ -52,3 +52,6 @@ win-sync: ## Copy this checkout to C:\glaze in the Windows dev VM
 
 win-provision: ## Install Git, Rust, MSVC build tools and .NET 10 in the Windows dev VM
 	$(WINVM) provision
+
+win-app: ## Build the Windows app (Glaze.App, Debug, ARM64) in the Windows dev VM
+	$(WINVM) run 'cmd /c "cd apps\glaze-windows\src\Glaze.App && dotnet build -p:Platform=ARM64 2>&1"'

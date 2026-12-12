@@ -1,0 +1,54 @@
+<Window
+    x:Class="Glaze.App.Settings.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Glaze settings">
+
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- The Windows App SDK title bar control, not a drawn one: caption buttons, drag region, back and pane toggle. -->
+        <TitleBar x:Name="AppTitleBar" Title="Glaze settings" IsPaneToggleButtonVisible="True" PaneToggleRequested="OnPaneToggle">
+            <TitleBar.IconSource>
+                <FontIconSource Glyph="&#xE753;" />
+            </TitleBar.IconSource>
+        </TitleBar>
+
+        <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="280"
+                        IsSettingsVisible="False" IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
+                        SelectionChanged="OnSelectionChanged">
+            <NavigationView.Resources>
+                <!-- Line the page title up with the page's content (36 px), as in Windows Settings. -->
+                <Thickness x:Key="NavigationViewHeaderMargin">36,16,36,8</Thickness>
+            </NavigationView.Resources>
+            <NavigationView.HeaderTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" Style="{StaticResource TitleTextBlockStyle}" />
+                </DataTemplate>
+            </NavigationView.HeaderTemplate>
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="General" Tag="general">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Performance" Tag="performance">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="ActivityItem" Content="Activity" Tag="activity">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Restore" Tag="restore">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE777;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItemSeparator />
+                <NavigationViewItemHeader Content="Backups" />
+                <NavigationViewItem x:Name="AddItem" Content="Add backup" Tag="add">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+            <Frame x:Name="ContentFrame" />
+        </NavigationView>
+    </Grid>
+</Window>

@@ -1,0 +1,28 @@
+<Page
+    x:Class="Glaze.App.Settings.ActivityPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="Issues" Spacing="8" />
+            <InfoBar x:Name="AllClear" IsOpen="True" IsClosable="False" Severity="Success"
+                     Title="Nothing needs your attention" Message="Glaze will let you know if something does." />
+
+            <TextBlock Text="Recent" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="Uploaded 120 files" Description="ALEX-LAPTOP">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE898;" /></controls:SettingsCard.HeaderIcon>
+                <TextBlock Text="5 minutes ago" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Restored novel — chapter 12.docx" Description="To Downloads\Glaze restores">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE896;" /></controls:SettingsCard.HeaderIcon>
+                <TextBlock Text="Yesterday" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Photos SSD disconnected" Description="Will back up when plugged in">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;" /></controls:SettingsCard.HeaderIcon>
+                <TextBlock Text="2 days ago" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

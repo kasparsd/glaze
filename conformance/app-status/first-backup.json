@@ -1,0 +1,64 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": true,
+      "pid": 4242,
+      "state": "uploading",
+      "paused": false,
+      "started_at": 1765120800,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "ALEX-LAPTOP",
+        "registered": true,
+        "server": null,
+        "label": null,
+        "account": null,
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex"
+        ],
+        "files": 120345,
+        "uploaded": 75000,
+        "pending": 45345,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": null,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": [
+          {
+            "condition": "pending",
+            "detail": "first backup in progress: 45,345 files waiting",
+            "kind": "progress"
+          }
+        ]
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "first-backup",
+    "headline": "First backup in progress",
+    "detail": null,
+    "rows": [
+      {
+        "id": "ALEX-LAPTOP",
+        "title": "ALEX-LAPTOP · Not backed up yet · 62% done",
+        "problems": [],
+        "absentDrives": []
+      }
+    ],
+    "primary": "back-up-now",
+    "primaryLabel": "Back up now",
+    "tone": "working",
+    "showsPause": true,
+    "canRestore": true
+  }
+}

@@ -7,6 +7,8 @@
 #   tools/windows-vm/win.sh run <cmd…>    sync, then run a command in C:\glaze
 #   tools/windows-vm/win.sh fetch <remote> <local>   copy a file or folder back from the VM
 #   tools/windows-vm/win.sh provision     install the developer tools (provision.ps1); safe to repeat
+#   tools/windows-vm/win.sh desktop <cmd…>   run a command in the signed-in desktop session (GUI apps)
+#   tools/windows-vm/win.sh screenshot <local.png>   capture the VM's screen
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +17,7 @@ build="$here/.build"
 name="${GLAZE_VM_NAME:-Glaze Windows}"
 user="${GLAZE_VM_USER:-glaze}"
 key="$HOME/.ssh/glaze-win-vm"
-remote_dir='C:\glaze'
+remote_dir="${GLAZE_VM_DIR:-C:\\glaze}"   # GLAZE_VM_DIR gives a parallel agent its own copy
 
 vm_ip() {
     local ip
@@ -54,9 +56,21 @@ case "${1:-}" in
     ssh) shift; vm_ssh "$@" ;;
     sync) vm_sync; echo "Synced to $remote_dir" ;;
     run) shift; vm_sync; vm_ssh "Set-Location '$remote_dir'; $*" ;;
+    desktop)
+        shift
+        scp -q "${ssh_opts[@]}" "$here/desktop.ps1" "$user@$(vm_ip):glaze-desktop.ps1"
+        cmd="$*"
+        vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File \$HOME\glaze-desktop.ps1 -Command '${cmd//\'/\'\'}'" ;;
+    screenshot)
+        out="${2:?usage: win.sh screenshot <local.png>}"
+        shot="glaze-shot-$$.png"
+        scp -q "${ssh_opts[@]}" "$here/desktop.ps1" "$user@$(vm_ip):glaze-desktop.ps1"
+        vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File \$HOME\glaze-desktop.ps1 -Screenshot \$HOME\\$shot"
+        scp -q "${ssh_opts[@]}" "$user@$(vm_ip):$shot" "$out"
+        vm_ssh "Remove-Item \$HOME\\$shot" ;;
     provision)
         scp -q "${ssh_opts[@]}" "$here/provision.ps1" "$user@$(vm_ip):glaze-provision.ps1"
         vm_ssh 'powershell -NoProfile -ExecutionPolicy Bypass -File $HOME\glaze-provision.ps1' ;;
     fetch) scp -r -q "${ssh_opts[@]}" "$user@$(vm_ip):${2:?remote path}" "${3:?local path}" ;;
-    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

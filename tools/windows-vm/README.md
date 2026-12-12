@@ -62,6 +62,20 @@ first `cargo` run in `C:\glaze`. About 10 GB.
 UI tests will need to run in the signed-in desktop session, not the SSH session; the runner for that
 comes with `Glaze.App.UITests`.
 
+## GUI apps and screenshots
+
+SSH sessions have no desktop, so a GUI app started from one never appears. `desktop` runs a
+PowerShell command in the session of the user signed in at the console (a one-shot scheduled task
+with an interactive logon), and `screenshot` captures that screen to a PNG on the Mac:
+
+```sh
+tools/windows-vm/win.sh desktop "Start-Process notepad"
+tools/windows-vm/win.sh screenshot shot.png
+```
+
+`GLAZE_VM_DIR='C:\glaze-other'` gives `sync` and `run` a separate copy of the checkout, so two
+agents can build at once without sharing `obj` folders.
+
 ## Files
 
 | File | What |
@@ -71,4 +85,5 @@ comes with `Glaze.App.UITests`.
 | `make-unattend-iso.sh` | Renders the above into `.build/glaze-unattend.iso` with the SSH public key and the guest tools installer |
 | `create-vm.sh` | Creates the VM through UTM's AppleScript interface and presses the "boot from CD" key |
 | `provision.ps1` | Developer tools (above) |
-| `win.sh` | `ip`, `ssh`, `sync`, `run`, `fetch`, `provision` |
+| `desktop.ps1` | Runs a command or takes a screenshot in the signed-in desktop session |
+| `win.sh` | `ip`, `ssh`, `sync`, `run`, `fetch`, `provision`, `desktop`, `screenshot` |

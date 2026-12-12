@@ -1,0 +1,17 @@
+<Page
+    x:Class="Glaze.App.Settings.AddBackupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <controls:SettingsCard Header="Upload to Backblaze" Description="Use your Backblaze account." IsClickEnabled="True">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE753;" /></controls:SettingsCard.HeaderIcon>
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Back up to my Glaze server" Description="A server you run yourself." IsClickEnabled="True">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;" /></controls:SettingsCard.HeaderIcon>
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

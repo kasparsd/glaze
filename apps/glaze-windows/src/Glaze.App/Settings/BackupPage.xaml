@@ -1,0 +1,57 @@
+<Page
+    x:Class="Glaze.App.Settings.BackupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="Problems" Spacing="8" Margin="0,0,0,8" />
+
+            <TextBlock Text="Destination" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,8,0,4" />
+            <controls:SettingsCard x:Name="TypeCard" Header="Type">
+                <TextBlock x:Name="TypeText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Account">
+                <TextBlock x:Name="AccountText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="LastCard" Header="Last upload">
+                <TextBlock x:Name="LastText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Logs">
+                <Button Content="Open logs…" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Copy to another destination" Description="Back up the same folders somewhere else too.">
+                <Button Content="Copy…" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Schedule" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="Back up">
+                <ComboBox MinWidth="160" SelectedIndex="0" AutomationProperties.Name="Back up">
+                    <ComboBoxItem Content="Continuously" />
+                    <ComboBoxItem Content="Once a day" />
+                    <ComboBoxItem Content="Manually" />
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Pause this backup">
+                <ToggleSwitch AutomationProperties.Name="Pause this backup" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Folders" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsExpander x:Name="FoldersExpander" Header="Folders in this backup" IsExpanded="True">
+                <controls:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8B7;" /></controls:SettingsExpander.HeaderIcon>
+                <Button Content="Add folder…" />
+            </controls:SettingsExpander>
+
+            <TextBlock Text="Exclusions" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="Exclusions" Description="These apply to this backup only." IsClickEnabled="True">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xED1A;" /></controls:SettingsCard.HeaderIcon>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Remove this backup" Description="Files already uploaded stay where they are." Margin="0,24,0,0">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE74D;" /></controls:SettingsCard.HeaderIcon>
+                <Button Content="Remove backup" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

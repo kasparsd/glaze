@@ -1,0 +1,73 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": true,
+      "pid": 4242,
+      "state": "idle",
+      "paused": false,
+      "started_at": 1765120800,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "ALEX-LAPTOP",
+        "registered": true,
+        "server": null,
+        "label": null,
+        "account": null,
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex",
+          "E:\\Photos SSD"
+        ],
+        "files": 120345,
+        "uploaded": 120345,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1765120800,
+        "last_complete_pass_at": 1765206600,
+        "absent_sources": [
+          {
+            "path": "E:\\Photos SSD",
+            "label": "Photos SSD",
+            "since": 1764948000
+          }
+        ],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": [
+          {
+            "condition": "drive_absent",
+            "detail": "Photos SSD not connected for 3d0h",
+            "kind": "info"
+          }
+        ]
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "backed-up",
+    "headline": "Your files are backed up",
+    "detail": null,
+    "rows": [
+      {
+        "id": "ALEX-LAPTOP",
+        "title": "ALEX-LAPTOP · Backed up 10 minutes ago",
+        "problems": [],
+        "absentDrives": [
+          "Photos SSD not connected — will back up when plugged in"
+        ]
+      }
+    ],
+    "primary": "back-up-now",
+    "primaryLabel": "Back up now",
+    "tone": "ok",
+    "showsPause": true,
+    "canRestore": true
+  }
+}

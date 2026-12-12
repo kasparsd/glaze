@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Glaze.Core/Glaze.Core.csproj" />
+    <Project Path="src/Glaze.App/Glaze.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Glaze.Core.Tests/Glaze.Core.Tests.csproj" />
+  </Folder>
+</Solution>
