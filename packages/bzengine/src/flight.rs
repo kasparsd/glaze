@@ -625,6 +625,8 @@ mod tests {
         attempts: std::collections::HashMap<usize, usize>,
     }
 
+    type Hold = Box<dyn Fn(usize, &Inner) -> bool + Send + Sync>;
+
     /// A pod stand-in: a delay and a verdict per (batch, attempt), and a count of what overlapped.
     struct Fake {
         inner: Mutex<Inner>,
@@ -632,7 +634,7 @@ mod tests {
         refuse: Box<dyn Fn(usize, usize) -> bool + Send + Sync>,
         /// A send of this batch does not start its delay until this says so: it makes the tests
         /// depend on what happened, not on how long sealing took.
-        wait_for: Box<dyn Fn(usize, &Inner) -> bool + Send + Sync>,
+        wait_for: Hold,
     }
 
     impl Fake {
