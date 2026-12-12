@@ -854,8 +854,9 @@ mod tests {
     #[test]
     fn one_slow_slot_does_not_hold_the_others_back() {
         let (_dir, ix) = indexed(36);
-        // Batch 0 takes far longer than all of the rest together.
-        let wire = Fake::new(|b, _| if b == 0 { 500 } else { 5 }, |_, _| false);
+        // Batch 0 does not answer until all eleven others have.
+        let wire =
+            Fake::new(|_, _| 3, |_, _| false).holding(|b, i| b != 0 || i.finished.len() >= 11);
         let r = pass(&ix, &wire, 4, 1, BIG, None);
         r.result.unwrap();
         let finished = wire.inner.lock().unwrap().finished.clone();
@@ -1078,7 +1079,7 @@ mod tests {
             .unwrap();
         let one = job.planned_len(0);
         drop(job);
-        let wire = Fake::new(|_, _| 15, |_, _| false);
+        let wire = Fake::new(|_, _| 15, |_, _| false).holding(|_, i| i.attempts.len() >= 2);
         // Room for two batches: never more than two on the wire, though four slots exist.
         let r = pass(&ix, &wire, 4, 1, one * 2 + one / 2, None);
         r.result.unwrap();
