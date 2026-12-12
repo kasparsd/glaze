@@ -50,10 +50,10 @@ internal sealed class ContextMenuHost : Window
 
         if (status.Primary != PrimaryAction.None) Add(status.PrimaryLabel, status.PrimaryGlyph, () => { }, !status.IsWorking);
         if (status.ShowsPause || status.IsPaused) Add(status.PauseLabel, status.PauseGlyph, () => { });
-        Add(Strings.RestoreFiles, "", () => { }, status.CanRestore);
+        Add(Strings.Restore, "", () => { }, status.CanRestore);
         _menu.Items.Add(new MenuFlyoutSeparator());
         Add(Strings.Settings, "", openSettings);
-        Add(Strings.ExitGlaze, "", exit);
+        Add(Strings.Exit, "", exit);
         _menu.Opened += (_, _) => Diag.Log("menu opened");
         _menu.Closed += (_, _) => { Diag.Log("menu closed"); AppWindow.Hide(); };
         Activated += (_, e) => Diag.Log($"menu host activation {e.WindowActivationState}");

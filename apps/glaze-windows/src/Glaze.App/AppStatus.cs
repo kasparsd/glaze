@@ -3,7 +3,8 @@ using Glaze.Core;
 namespace Glaze.App;
 
 /// <summary>One backup block in the flyout.</summary>
-public sealed record RowModel(string Id, string Name, string? Destination, string Line, IReadOnlyList<string> Problems, IReadOnlyList<string> Absent)
+public sealed record RowModel(string Id, string Name, string? Destination, string Line, IReadOnlyList<string> Problems, IReadOnlyList<string> Absent,
+    string? Account, string? Server, IReadOnlyList<string> Sources)
 {
     /// <summary>What a screen reader says for the whole block.</summary>
     public string Description => string.Join(". ", new[] { Name, Destination, Line }.Where(s => !string.IsNullOrEmpty(s))
@@ -26,16 +27,7 @@ public sealed class AppStatus
     public required bool IsWorking { get; init; }
     public required IReadOnlyList<RowModel> Rows { get; init; }
 
-    public string PrimaryLabel => Primary switch
-    {
-        PrimaryAction.SetUp => Strings.SetUp,
-        PrimaryAction.FinishSetup => Strings.FinishSetup,
-        PrimaryAction.TakeOver => Strings.TakeOver,
-        PrimaryAction.Start => Strings.Start,
-        PrimaryAction.Resume => Strings.ResumeBackups,
-        PrimaryAction.BackUpNow => IsWorking ? Strings.Working : Strings.BackUpNow,
-        _ => "",
-    };
+    public string PrimaryLabel => Strings.PrimaryLabel(Primary, IsWorking);
 
     /// <summary>Segoe Fluent Icons code point of the primary command.</summary>
     public string PrimaryGlyph => Primary switch
@@ -46,7 +38,7 @@ public sealed class AppStatus
         _ => "",                                             // Contact (set up)
     };
 
-    public string PauseLabel => IsPaused ? Strings.ResumeBackups : Strings.PauseBackups;
+    public string PauseLabel => IsPaused ? Strings.Resume : Strings.Pause;
     public string PauseGlyph => IsPaused ? "" : "";    // Play / Pause
 
     /// <summary>Segoe Fluent Icons code point of the status header.</summary>
@@ -61,7 +53,10 @@ public sealed class AppStatus
 
     public static AppStatus ForFixture(string name)
     {
-        var s = Fixtures.Get(name);
+        Strings.DisplayCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US"); // fixtures read the same on every PC
+        var (_, report, _) = Fixtures.Get(name);
+        var backups = (report?.RegisteredBackups ?? []).ToDictionary(b => b.Name);
+        var s = Fixtures.Menu(name);
         return new AppStatus
         {
             Headline = s.Headline,
@@ -72,15 +67,15 @@ public sealed class AppStatus
             IsPaused = s.IsPaused,
             CanRestore = s.CanRestore,
             IsWorking = s.IsWorking,
-            Rows = [.. s.Rows.Select(Convert)],
+            Rows = [.. s.Rows.Select(r => Convert(r, backups.GetValueOrDefault(r.Id)))],
         };
     }
 
     // Core's MenuRow.Title is "Name · line"; the flyout shows the name apart from the line.
-    static RowModel Convert(MenuRow r)
+    static RowModel Convert(MenuRow r, BackupStatus? b)
     {
         var parts = r.Title.Split(" · ", 2);
-        return new RowModel(r.Id, parts[0], Fixtures.IsBackblaze(r.Id) ? "Backblaze" : null,
-            parts.Length > 1 ? parts[1] : "", r.Problems, r.AbsentDrives);
+        return new RowModel(r.Id, parts[0], b?.IsBackblaze == true ? "Backblaze" : null,
+            parts.Length > 1 ? parts[1] : "", r.Problems, r.AbsentDrives, b?.Account, b?.Server, b?.Sources ?? []);
     }
 }

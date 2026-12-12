@@ -8,9 +8,15 @@
 
     <Grid x:Name="Root">
         <Grid.Resources>
+          <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <!-- Accent as text colour: the darker shade on light, the lighter on dark (what Windows uses for accent text). -->
+                <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="ToneWorking" Color="{StaticResource SystemAccentColorDark1}" /></ResourceDictionary>
+                <ResourceDictionary x:Key="Dark"><SolidColorBrush x:Key="ToneWorking" Color="{StaticResource SystemAccentColorLight2}" /></ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="ToneWorking" Color="{StaticResource SystemColorHighlightColor}" /></ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
             <!-- Tone colours resolve against the root's theme, so the theme option and the system theme both work. -->
             <SolidColorBrush x:Key="ToneOk" Color="{ThemeResource SystemFillColorSuccess}" />
-            <SolidColorBrush x:Key="ToneWorking" Color="{ThemeResource AccentTextFillColorPrimary}" />
             <SolidColorBrush x:Key="ToneWarning" Color="{ThemeResource SystemFillColorCaution}" />
             <SolidColorBrush x:Key="ToneError" Color="{ThemeResource SystemFillColorCritical}" />
             <SolidColorBrush x:Key="ToneNeutral" Color="{ThemeResource TextFillColorSecondary}" />
@@ -71,13 +77,14 @@
                     <ItemsControl ItemsSource="{x:Bind Absent}" ItemTemplate="{StaticResource AbsentText}" Margin="0,4,0,0" Visibility="{x:Bind flyout:FlyoutWindow.ShowAny(Absent)}" />
                 </StackPanel>
             </DataTemplate>
+          </ResourceDictionary>
         </Grid.Resources>
 
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="OnEscape" />
         </Grid.KeyboardAccelerators>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto" IsTabStop="False">
             <StackPanel x:Name="Stack" Width="360">
                 <!-- Status header -->
                 <Grid x:Name="Header" Padding="16,16,16,12" ColumnSpacing="12">

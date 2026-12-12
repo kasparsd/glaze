@@ -15,11 +15,12 @@ public sealed partial class BackupPage : Page
         var row = (RowModel)e.Parameter;
         var backblaze = row.Destination == "Backblaze";
         TypeText.Text = backblaze ? "Backblaze" : "Glaze server";
-        AccountText.Text = backblaze ? "alex@example.com" : "backup.example.com";
+        AccountText.Text = row.Account ?? "—";
+        if (row.Server is { Length: > 0 } server && !backblaze) TypeText.Text = $"Glaze server · {server}";
         LastCard.Header = backblaze ? "Last upload" : "Last backup";
         LastText.Text = row.Line.Replace("Backed up ", "").Replace("Uploaded ", "");
         FoldersExpander.Description = backblaze ? "Glaze uploads these folders. Changes apply to the next upload." : "Glaze backs up these folders. Changes apply to your next backup.";
-        foreach (var path in new[] { @"C:\Users\alex\Documents", @"C:\Users\alex\Pictures", @"E:\Photos SSD\Archive" })
+        foreach (var path in row.Sources)
             FoldersExpander.Items.Add(new SettingsCard { Header = path, Content = new Button { Content = "Remove" } });
 
         // A page-level condition: InfoBar, as Fluent describes in-page status.

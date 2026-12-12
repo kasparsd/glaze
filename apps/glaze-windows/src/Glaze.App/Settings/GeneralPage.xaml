@@ -26,8 +26,7 @@
                 </ComboBox>
             </controls:SettingsCard>
 
-            <TextBlock Text="Notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
-            <controls:SettingsExpander Header="Notifications" Description="Choose when Glaze tells you something." IsExpanded="True">
+            <controls:SettingsExpander Header="Notifications" Description="Choose when Glaze tells you something." IsExpanded="True" Margin="0,20,0,0">
                 <controls:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xEA8F;" /></controls:SettingsExpander.HeaderIcon>
                 <controls:SettingsExpander.Items>
                     <controls:SettingsCard Header="When something needs my attention" Description="Permissions, drives about to age out, unreadable files.">
