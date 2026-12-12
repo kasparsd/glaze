@@ -112,7 +112,7 @@ On a Backblaze destination Glaze uploads what the official client uploads: the s
 envelope, batch and part sizing, fileIds and `bz_done` / `bz_comb` catalog. Checked on production
 with a test account (2026-12-11): the uploads are accepted, Backblaze's web restore lists the files
 and returns them byte for byte, so does the official Restore App, and so does `bzclient
-restore-account`. An official install can inherit a computer Glaze backed up, and Glaze can take
+restore-account`. An official install can inherit a computer whose files Glaze uploaded, and Glaze can take
 over an official install. Gaps that remain are in
 [protocol-parity.md](docs/approach/protocol-parity.md); the wire rules are in the
 [spec](docs/protocol/spec.md) and the scoreboard in [coverage](docs/protocol/coverage.md). The wire

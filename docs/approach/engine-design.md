@@ -62,7 +62,7 @@ Backblaze is verified ([production results](protocol-parity.md#production-result
   large file's parts each keep their own id. The self-hosted server keys a stored chunk
   by fileId plus the upload's timestamp, so a new version of a path does not clash.
 - Files are planned as the official client does: small files whole and batched, medium
-  files whole, large files in 10 MiB parts (`pack::plan_official`). The sealer's memory
+  files whole, large files in 10 MiB parts (`pack::plan_official_records`). The sealer's memory
   is at most queue depth times the largest batch (about 700 MiB at worst); the depth is
   2, or 1 when a batch could pass 16 MiB.
 - Chunks are planned, sealed and batched into `bz_many_files_2`; sealing is

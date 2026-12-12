@@ -9,7 +9,7 @@ scoreboard; the rules are in [spec.md](spec.md), the evidence in
 Glaze registers a computer, uploads small-file batches, medium files and 10 MiB parts, and
 publishes the `bz_done` log as `bz_comb`. The dashboard lists the computer, the web restore tree
 lists its files, and a file restores byte for byte from the web restore, from the official Restore
-App and through `bzclient restore-account`. An official install can inherit a computer Glaze backed up, and
+App and through `bzclient restore-account`. An official install can inherit a computer whose files Glaze uploaded, and
 Glaze can take over an official install. The official-client fixture also restored through a
 prepared ZIP. Not yet checked: accounts with a private encryption key, and the 30-day re-check
 (due 2027-01-10).
