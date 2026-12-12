@@ -54,30 +54,39 @@ struct GlazeApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Settings {
+        // A `Window`, not the `Settings` scene: that one forces the preference-tabs title bar (centred
+        // title, toolbar items on a row of their own) onto a sidebar window. A `Window` gets the system's
+        // full-height sidebar. `SettingsCommands` keeps Settings… and ⌘, (HIG: Settings).
+        Window("Glaze Settings", id: SettingsView.windowID) {
             SettingsView(store: store, updates: updates, license: license)
                 .task { await store.refresh() }
                 .showsInDock()
         }
+        .windowResizability(.contentSize)
+        .commands { SettingsCommands() }
 
+        // Neither window takes a glaze:// link: without this SwiftUI opens the first window scene
+        // (setup) to receive one. The AppDelegate hands links to the license controller instead.
         Window("Set Up Glaze", id: SetupWindow.id) {
             SetupWindow(store: store) { SetupCoordinator.live(store: store) }
                 .showsInDock()
         }
         .windowResizability(.contentSize)
+        .handlesExternalEvents(matching: [])
 
         Window("Restore Files", id: "restore") {
             RestoreWindow(store: store)
                 .showsInDock()
         }
         .defaultSize(width: 860, height: 560)
+        .handlesExternalEvents(matching: [])
     }
 }
 
 /// Opening Glaze again while it runs shows Settings: there is no Dock icon, and the menu bar extra
 /// may be hidden for lack of room (HIG: The menu bar).
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Set by the menu bar label, which has SwiftUI's way to open Settings. A request made before
+    /// Set by the menu bar label, which has SwiftUI's way to open a window. A request made before
     /// then (a link that launched the app) waits in `settingsWaiting` and runs once it is set.
     @MainActor static var openSettings: (() -> Void)? {
         didSet {
@@ -118,32 +127,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Hands `open` an action that shows Settings, which macOS 14 only offers through the environment.
-struct SettingsOpener<Content: View>: View {
-    @ViewBuilder let content: (_ openSettings: @escaping () -> Void) -> Content
+/// The app menu's Settings… item, which the `Settings` scene would otherwise provide.
+struct SettingsCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
 
-    var body: some View {
-        if #available(macOS 14.0, *) {
-            ModernSettingsOpener(content: content)
-        } else {
-            // macOS 13 has no `openSettings`; this is the action the app menu's Settings item sends.
-            content {
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            }
-        }
-    }
-}
-
-@available(macOS 14.0, *)
-private struct ModernSettingsOpener<Content: View>: View {
-    let content: (_ openSettings: @escaping () -> Void) -> Content
-    @Environment(\.openSettings) private var openSettings
-
-    var body: some View {
-        content {
-            NSApp.activate(ignoringOtherApps: true)
-            openSettings()
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { openWindow(id: SettingsView.windowID) }
+                .keyboardShortcut(",")
         }
     }
 }
@@ -157,14 +148,15 @@ struct MenuHost: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        SettingsOpener { openSettings in
-            MenuView(store: store, actions: windowActions(openSettings), updates: updates, license: license)
-        }
+        MenuView(store: store, actions: windowActions(), updates: updates, license: license)
     }
 
-    private func windowActions(_ openSettings: @escaping () -> Void) -> MenuActions {
+    private func windowActions() -> MenuActions {
         var a = actions
-        a.openSettings = openSettings
+        a.openSettings = {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: SettingsView.windowID)
+        }
         a.openSetup = {
             if store.setupRequest == nil { store.requestSetup(.start) }
             NSApp.activate(ignoringOtherApps: true)
@@ -203,17 +195,20 @@ struct MenuBarLabelHost: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        SettingsOpener { openSettings in
-            MenuBarLabel(store: store, openSettings: openSettings) {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: SetupWindow.id)
-            }
-            // Settings › Updates is where updates are shown: the menu's update items and a
-            // critical update ask for it, and the pane selects itself.
-            .onChange(of: updates.focusRequests) { _ in openSettings() }
-            // Settings › License: the menu's Unregistered item asks for it.
-            .onChange(of: license.focusRequests) { _ in openSettings() }
+        MenuBarLabel(store: store, openSettings: openSettings) {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: SetupWindow.id)
         }
+        // Settings › Updates is where updates are shown: the menu's update items and a
+        // critical update ask for it, and the pane selects itself.
+        .onChange(of: updates.focusRequests) { _ in openSettings() }
+        // Settings › License: the menu's Unregistered item asks for it.
+        .onChange(of: license.focusRequests) { _ in openSettings() }
+    }
+
+    private func openSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: SettingsView.windowID)
     }
 }
 
