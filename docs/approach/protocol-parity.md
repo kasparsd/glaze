@@ -440,6 +440,18 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      "official" state is inherited against the emulator in `backblaze` mode, and the next backup
      uploads only the new and the changed file with continued ids, sealed to the official key).
 
+## Accepted differences
+
+Differences from the official client that Glaze keeps on purpose, under the rule in
+[AGENTS.md](../../AGENTS.md#protocol-on-backblaze-upload-exactly-what-the-official-client-uploads) ("Match where it matters"): no
+effect on correctness, data safety or what the user sees, so not copied. The protocol items the
+[relaxation review](parity-relaxation-review.md#g-accepted-differences-to-record-in-protocol-paritymd)
+lists are still to be moved here.
+
+| Difference | Why it is accepted | Evidence | Reopen if |
+|---|---|---|---|
+| **macOS: the daemon runs as the signed-in user, not as root.** The official Mac client's `bzserv` runs as root and can read every account's home folder. Glaze's LaunchAgent, even with Full Disk Access, can't read other users' homes (decided 2026-12-12) | Most Macs Glaze replaces the client on have one user, whose files Full Disk Access covers. A file Glaze can't read is never published as deleted (`scan.rs`, "unreadable is not deleted"), so the server keeps every version the official client uploaded; it shows as "Needs attention" instead. Windows does **not** take this difference: its daemon is a LocalSystem service ([windows-app.md](windows-app.md#the-daemon-a-windows-service-decided-2026-12-12)) | The engine rule in `scan.rs`. Still to add: an e2e scenario (roadmap E21). That the official client backs up other users' homes by default is ASSUMED; confirm on a two-account Mac | A takeover finds inherited paths under another user's home (roadmap E22 warns), or users report it |
+
 ## What is not a gap
 
 These are client-side and stay Glaze's own: the SQLite index (in place of `bzfileids.dat` and the
