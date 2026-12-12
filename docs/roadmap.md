@@ -1,7 +1,8 @@
 # Roadmap
 
-> Tracked in Git. Updated 2026-12-10 from the lead engineering review:
-> https://claude.ai/artifact/JmauW4C6HXe11TFqMbsj9a
+> Tracked in Git. Written 2026-12-10 from the lead engineering review
+> (https://claude.ai/artifact/JmauW4C6HXe11TFqMbsj9a); statuses brought up to date 2026-12-12.
+> The sections from "Earlier" down are history (all implemented).
 
 ## Direction (decided 2026-12-10)
 
@@ -10,8 +11,9 @@
 - **Legacy crypto only on Backblaze.** The official envelope (AES-128-CBC, RSA PKCS#1 v1.5,
   SHA-1) is used for Backblaze connections only. Self-hosted destinations get a modern,
   authenticated envelope chosen per destination ([AGENTS.md](../AGENTS.md)).
-- So the critical path is the Backblaze side: the captures that unblock `bz_comb` upload and
-  inherit, then the takeover verification on a real account, then a signed app.
+- So the critical path is the Backblaze side. The `bz_comb` upload, inherit, takeover and restore
+  checks passed on a test account (2026-12-11). What is left is the 30-day re-check, a signed
+  app (M1) and the real-hardware checks (M3, M18).
 
 **Priority:** P0 blocks shipping the Backblaze replacement to one Mac · P1 needed before people
 rely on it unattended · P2 quality, proof and polish · P3 later or secondary.
@@ -25,7 +27,7 @@ outside work (captures, accounts, Apple enrolment).
 
 | # | Item | Priority | Complexity | Status | Notes |
 |---|---|---|---|---|---|
-| B1 | Capture sprint: E1 `bz_comb`, E5 inherit, F1/F3 vault download, F7 `list_b1_computers`, E6 real `bz_done` census | P0 | XL | Mostly done 2026-12-11 | Done on Docker Wine with a test account: `bz_comb`, inherit, the `bz_done` census, sizing and dedup ([results](approach/protocol-parity.md#production-results-2026-12-11)). Still open: F1/F3 vault download, F7 |
+| B1 | Capture sprint: E1 `bz_comb`, E5 inherit, F1/F3 vault download, F7 `list_b1_computers`, E6 real `bz_done` census | P0 | XL | Mostly done 2026-12-11 | Done on Docker Wine with a test account: `bz_comb`, inherit, the `bz_done` census, sizing and dedup ([results](approach/protocol-parity.md#production-results-2026-12-11)). F1/F3 (vault download) and F7 (`list_b1_computers`) were captured with the Restore App flow (P16, P17). Still open: private-encryption-key accounts |
 | B2 | Upload `bz_comb` (build the container; `record_published`) | P0 | L | Done `8a91054` | Production accepted it; the web restore lists Glaze's files and restored one byte-exact |
 | B3 | Takeover verification, Stage 1 then Stage 2 (+30-day version-ageing check) | P0 | M | Stage 1 passed 2026-12-11 | Outcome A on a test account; stage 2 and the 30-day re-check (2027-01-10) remain ([backblaze-takeover-verification.md](approach/backblaze-takeover-verification.md)) |
 | B4 | `inherit` Stage 2: continue an official backup (hguid, fileIds, `bz_done` byte for byte) | P0 | L | Done `e98dd26`, `1e588e9` | Passed on production (Windows, machine 2): every inherited path matched, 0 refused |
@@ -35,7 +37,8 @@ outside work (captures, accounts, Apple enrolment).
 | B8 | Restore through Glaze the way the Restore App does (`download_b1_files_from_vault`) | P1 | L | Done 2026-12-11 (P17) | Captured 2026-12-11 (P16). Backblaze decrypts on its side for accounts without a private encryption key, as for web restores, so this is not local decryption; private-key accounts are refused until captured |
 | B9 | Rolled-back state detection (Safety Freeze equivalent) | P1 | M | Open | Refuse to publish an index older than the published catalog |
 | B10 | Round trip back to the official client: a fresh official install inherits a computer Glaze backs up | P0 | M | Done 2026-12-11 | P13 in [protocol-parity.md](approach/protocol-parity.md#production-results-2026-12-11): the official client continued without uploading anything again |
-| B11 | Dashboard details from Glaze: drive name, progress after a takeover, `onlinename` format, `clientversion.xml` | P1 | M | In progress | Drive name done (P14: `Macintosh HD`); R4 to R6 open in the parity results |
+| B11 | Dashboard details from Glaze: drive name, progress after a takeover, `onlinename` format, `clientversion.xml` | P1 | M | In progress | Done: drive name (P14), computer name (P19), `clientversion.xml` (P18). Open: progress after a takeover (R4); the official `bzpostinfo` form (R27) |
+| B12 | Official upload target and retry policy, one timestamp per batch (R26, R9) | P0 | M | Done `17beec0`, `8dd1c57` | A pass that leaves files waiting prints `NOT FINISHED` and exits 1; the daemon retries after 120 s. Passed on production (P20) |
 
 ### Engine (Rust)
 
@@ -48,8 +51,8 @@ outside work (captures, accounts, Apple enrolment).
 | E5 | Torn reads: re-stat after reading a file's chunks | P1 | S | Done `e636ef0` | |
 | E6 | Back Up Now as a daemon trigger (app sends intent, daemon works) | P0 | M | Open | Today the app runs `backup --all` as its own child, normal priority |
 | E7 | Self-hosted modern envelope: AEAD + modern key wrap, chosen per destination; official envelope kept readable; emulator keeps the official path testable | P1 | L | Open | New direction; document as Glaze's own format |
-| E8 | Index retention and tombstones (#1), wiring the `-` line | P1 | L | Open | Drive-absence defaults from Backblaze's timing |
-| E9 | Resumable 10 MiB parts (#2) | P1 | L | Open | Re-hash before send; mark volatile on mismatch |
+| E8 | Index retention and tombstones (#1), wiring the `-` line | P1 | L | Partly done | Tombstones and the daily `-` line are built ([engine-design.md](approach/engine-design.md#deleted-files)); retention and pruning are open |
+| E9 | Resumable 10 MiB parts (#2) | P1 | L | Done `cc3ccdf` | Accepted parts survive a crash or a refusal; the skipped prefix is re-hashed ([engine-design.md](approach/engine-design.md#resumable-large-file-uploads)). Production P7 passed |
 | E10 | Watcher drops FSEvents overflow / must-scan-subdirs; only the 6 h rescan catches it | P1 | M | Open | `notify-debouncer-full`, subtree rescan |
 | E11 | Status counts: stop `COUNT`/`SUM` over all rows per poll | P1 | M | Open | Keep counts in `meta` or publish in `daemon.json` |
 | E12 | Large trees: chunked settle, cursor-based planning, capped error list | P1 | M | Open | First scan holds every candidate in memory |
@@ -74,7 +77,7 @@ outside work (captures, accounts, Apple enrolment).
 | M6 | Open Logs… opens the folder, not `logs/daemon.log` | P2 | S | Done `5c31f77` | |
 | M7 | Strict-concurrency warnings (17), then Swift 6 tools | P2 | S + S | Warnings done `5c31f77`; Swift 6 tools open | |
 | M8 | Sparkle 2 updates, one appcast for app and `bzclient` | P1 | M | Open | |
-| M9 | Settings window: Open at Login, Folders & Exclusions with a "what is excluded" view, pause durations | P1 | M | Open | Top community ask |
+| M9 | Settings window: Open at Login, Folders & Exclusions with a "what is excluded" view, pause durations | P1 | M | Partly done | A Settings window with a sidebar of backups, folders, recovery key and Remove Backup is built; Open at Login, the exclusions view and pause durations are open. Top community ask |
 | M10 | Notifications: no backup in N days, Full Disk Access lost | P1 | S | Open | |
 | M11 | Restore from another computer (read-only recovered backup) | P1 | M | Open | |
 | M12 | Status polling → watch `daemon.json` with `DispatchSource` | P2 | S | Open | Cuts idle wakeups |
@@ -95,7 +98,7 @@ outside work (captures, accounts, Apple enrolment).
 | P3 | Track this roadmap in GitHub issues with milestones | P2 | S | Open | This file moved to `docs/roadmap.md` and is tracked |
 | P4 | Releases: version tags, changelog, signed artifacts from CI | P1 | M | Open | |
 | P5 | Repo hygiene: 7.8 GB of worktrees, stray `backend/` and `client-ts/`, duplicate `docs/plans/` | P3 | S | Open | |
-| P6 | Pin the toolchain (`rust-toolchain.toml`) | P3 | S | Open | Local rustc is Homebrew |
+| P6 | Pin the toolchain (`rust-toolchain.toml`) | P3 | S | Done `15da14b` | |
 
 ### Self-hosted server (secondary)
 
@@ -118,7 +121,7 @@ outside work (captures, accounts, Apple enrolment).
 | Issue | State | Roadmap |
 |---|---|---|
 | [#1](https://github.com/kasparsd/glaze/issues/1) Index retention | open | E8 |
-| [#2](https://github.com/kasparsd/glaze/issues/2) Resumable uploads | open | E9 |
+| [#2](https://github.com/kasparsd/glaze/issues/2) Resumable uploads | built (`cc3ccdf`); close when confirmed | E9 |
 | #3–#8 | closed, not planned | #4 "show what's excluded" is now M9 |
 
 ---
