@@ -251,6 +251,9 @@ Linux, apt/rpm on Linux, winget on Windows. A `bzclient self-update` is not plan
 
 ## Open
 
+0. The user-facing page on update checks, what they send and how updates are verified:
+   [docs/website/updates.md](../website/updates.md) (draft). Keep it in step with this plan.
+
 1. Developer ID signing and notarization (M1): blocks shipping updates (Full Disk Access).
 2. Generate the production EdDSA key, keep a backup, add it to CI as a secret.
 3. CI job on a `v*` tag: build, sign, notarize, `release-update.sh --github`, `gh release
