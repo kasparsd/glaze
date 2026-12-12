@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Glaze">
+  <!-- The Glaze app icon (apps/glaze-macos/Resources/AppIcon.icon), flattened to one SVG. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFB347"/><stop offset="1" stop-color="#F26A21"/>
+    </linearGradient>
+    <linearGradient id="glaze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFAF0"/><stop offset="1" stop-color="#FFE6BD"/>
+    </linearGradient>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8A4A24"/><stop offset="1" stop-color="#5A2A10"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <g transform="translate(81.2 98.0) scale(13.462)">
+    <path d="M12.5 35L16.8 50Q17.8 53.5 21.8 53.5H42.2Q46.2 53.5 47.2 50L51.5 35Z" fill="url(#cup)"/>
+    <path d="M6 33C6 18 18 8 32 8S58 18 58 33C58 38 55 40.5 51.5 40.5C48 40.5 47.5 36.5 44 36.5C40 36.5 41.5 47 36.5 47C31.5 47 33 36.5 29 36.5C25 36.5 24.5 42.5 20 42.5C16 42.5 16.5 37.5 12.5 37.5C9 37.5 6 36.5 6 33Z" fill="url(#glaze)"/>
+    <path d="M14.5 27C16 20.5 20.5 16 26.5 14.5" fill="none" stroke="#FFB347" stroke-width="4.2" stroke-linecap="round"/>
+  </g>
+</svg>
