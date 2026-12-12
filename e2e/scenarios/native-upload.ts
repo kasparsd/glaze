@@ -57,7 +57,7 @@ async function checkNativeUpload(): Promise<void> {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ hguid, fileId, authToken: token }),
     });
-    check(noStamp.status === 404, 'a request without the timestamp finds no chunk stored under one', `HTTP ${noStamp.status}`);
+    check(noStamp.status === 400, 'a request without the timestamp is a bad request', `HTTP ${noStamp.status}`);
     if (!response.ok) return;
     const chunk = Buffer.from(await response.arrayBuffer());
     check(chunk.subarray(-10, -4).toString('ascii') === 'qbzend'
