@@ -1,5 +1,5 @@
 // Psss license tokens (format v1), shared by every Psss app. Specified in
-// docs/approach/licensing.md#the-token; every verifier (Worker, apps) must pass
+// docs/protocol/license-v1.md (rationale: docs/approach/licensing.md); every verifier (Worker, apps) must pass
 // conformance/license/v1.json.
 //
 //   PSS1 + base58(payload JSON ‖ Ed25519 signature over "PSS1" ‖ payload JSON)
@@ -25,7 +25,7 @@ export type Plan = string;
 /** A stable app id such as "backups", never a display name. "*" means every Psss app. */
 export type Product = string;
 export const ALL_PRODUCTS = '*';
-/** The pattern for plan, app and key ids. */
+/** The pattern for plan and app ids, and for the key ids in a refresh request (a token's own kid is any string). */
 export const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export interface LicensePayload {
@@ -51,7 +51,7 @@ export type VerifyResult = { ok: true; payload: LicensePayload } | { ok: false; 
 export type PublicKeys = Record<string, string>;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** The display name as it may appear in a token: trimmed, no control characters, ≤ 64 characters. */
 export function cleanDisplayName(name: string): string {
@@ -120,6 +120,23 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/** A non-negative integer a double holds exactly (seats, iat). Swift's verifier applies the same rule. */
+function isCount(x: unknown): boolean {
+  return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+}
+
+/** `YYYY-MM-DD` (ASCII digits) naming a real calendar day. */
+function isRealDay(x: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(x)) return false;
+  const y = Number(x.slice(0, 4));
+  const m = Number(x.slice(5, 7));
+  const d = Number(x.slice(8, 10));
+  if (m < 1 || m > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]!;
+  return d <= days;
+}
+
 /** The known fields of a checked payload, or null. Unknown fields are dropped; optional ones only when present. */
 function readPayload(value: unknown): LicensePayload | null {
   if (typeof value !== 'object' || value === null) return null;
@@ -133,13 +150,13 @@ function readPayload(value: unknown): LicensePayload | null {
     p.products.length <= 16 &&
     p.products.every((x) => typeof x === 'string' && (x === ALL_PRODUCTS || ID.test(x))) &&
     typeof p.pt === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(p.pt);
+    isRealDay(p.pt);
   const optional =
     (p.plan === undefined || (typeof p.plan === 'string' && ID.test(p.plan))) &&
-    (p.seats === undefined || Number.isInteger(p.seats)) &&
+    (p.seats === undefined || isCount(p.seats)) &&
     (p.to === undefined || typeof p.to === 'string') &&
     (p.email === undefined || (typeof p.email === 'string' && p.email.length >= 3 && p.email.length <= 254 && p.email.includes('@'))) &&
-    (p.iat === undefined || Number.isInteger(p.iat));
+    (p.iat === undefined || isCount(p.iat));
   if (!required || !optional) return null;
   const out: LicensePayload = { v: p.v as number, kid: p.kid as string, lid: p.lid as string, products: p.products as string[], pt: p.pt as string };
   if (p.plan !== undefined) out.plan = p.plan as string;
@@ -171,7 +188,9 @@ export async function verifyToken(token: string, keys: PublicKeys): Promise<Veri
     if (body === '') return { ok: false, reason: 'malformed' };
     data = decodeBase58(body);
     if (data.length <= SIGNATURE_BYTES) return { ok: false, reason: 'malformed' };
-    raw = JSON.parse(decoder.decode(data.subarray(0, data.length - SIGNATURE_BYTES)));
+    const text8 = decoder.decode(data.subarray(0, data.length - SIGNATURE_BYTES));
+    if (text8.startsWith('\uFEFF')) return { ok: false, reason: 'malformed' };
+    raw = JSON.parse(text8);
   } catch {
     return { ok: false, reason: 'malformed' };
   }

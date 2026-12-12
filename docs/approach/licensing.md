@@ -101,25 +101,21 @@ One word of letters and digits that people can paste, put in a URL and keep in a
 PSS1<base58(payload ‖ signature)>
 ```
 
-- base58 is the Bitcoin alphabet: no `0 O I l`, and no punctuation, so a double-click on macOS
-  selects the whole license (a `.` or `-` would stop it there; decided 2026-12-12, before any
-  release).
-- The signature is Ed25519 over `PSS1` ‖ payload bytes, and is always the last 64 bytes, so no
-  separator is needed.
-- Readers drop all whitespace first (a license broken across lines in an email still works),
-  refuse anything over 4096 characters, and decode strictly. `PSS2`–`PSS9` read as a newer
-  format ("Update Glaze"), not as damage.
-- Readers require only `v`, `kid`, `lid`, `products` and `pt`. `plan`, `seats`, `to`, `email` and `iat` are
-  optional display fields, checked only when present (same rules as when required), and a
-  reader shows what it has. **Unknown fields are ignored**, and the signature covers the raw
-  payload bytes as signed. Format v1 had shipped nowhere when this was decided, so it was
-  redefined rather than versioned. The server still writes every field.
-- A typical license is about 310 characters.
+Byte-level rules (encoding, size limits, whitespace, payload validation, the order of checks,
+`PSS2`-`PSS9` as a newer format) are in the spec: [docs/protocol/license-v1.md](../protocol/license-v1.md).
+The decisions behind them:
 
-Payload, compact JSON:
+- base58 (Bitcoin alphabet) means letters and digits only, so a double-click on macOS selects the
+  whole license (a `.` or `-` would stop it there; decided 2026-12-12, before any release).
+- Readers require only `v`, `kid`, `lid`, `products` and `pt`; the other fields are optional
+  display fields, and unknown fields are ignored. Format v1 had shipped nowhere when this was
+  decided, so it was redefined rather than versioned. The server still writes every field.
+- A typical license is about 310 characters, or about 340 with an email.
+
+Payload, compact JSON (field rules in the spec):
 
 ```json
-{"v":1,"kid":"2026a","lid":"01JF…","plan":"family","products":["backups"],"seats":6,"to":"The Bērziņš family","iat":1765500000,"pt":"2027-12-20"}
+{"v":1,"kid":"2026a","lid":"01JF…","plan":"family","products":["backups"],"seats":6,"to":"The Bērziņš family","email":"jane@example.com","iat":1765500000,"pt":"2027-12-20"}
 ```
 
 | Field | Meaning |
@@ -130,7 +126,7 @@ Payload, compact JSON:
 | `products` | The apps it covers: stable product ids such as `backups`, never display names, or `["*"]` for every Psss app, including later ones |
 | `seats` | Optional. Shown in the app; not enforced |
 | `to` | Optional. Display name: the Stripe customer name (cleaned, "Supporter" when there is none) |
-| `email` | Optional. The buyer's full email address (3–254 characters, contains `@`), from the license's stored email. It is the login for Find My License and Manage Subscription, so the apps show it to remind people which address they bought with. It travels wherever the license text does (pasted into bug reports, forwarded emails); accepted, because it is the buyer's own address and the buyer chooses where the license goes. It also discourages posting a license publicly: doing so publishes the buyer's address, which fits an honor system better than any check would (decided 2026-12-12). A reader refuses a present `email` that breaks these rules, like any other bad optional field |
+| `email` | Optional. The buyer's full email address, from the license's stored email. It is the login for Find My License and Manage Subscription, so the apps show it to remind people which address they bought with. It travels wherever the license text does (pasted into bug reports, forwarded emails); accepted, because it is the buyer's own address and the buyer chooses where the license goes. It also discourages posting a license publicly: doing so publishes the buyer's address, which fits an honor system better than any check would (decided 2026-12-12). The validation rule is in the spec |
 | `iat` | Optional. Issued at |
 | `pt` | Paid through (end of the paid year). The app adds the grace period, not the server |
 
@@ -142,10 +138,8 @@ Payload, compact JSON:
 - One signing key for every Psss app; each app has the same public key table.
 - Each app has a fixed product id (Glaze: `backups`). Renaming an app changes its display name
   in `PRODUCTS`, never its id.
-- Test vectors (valid, with and without `email`, a payload with only the required fields, an unknown extra field, bad
-  signature, unknown `kid`, future `v`, missing or bad `products` and `pt`, bad optional fields, and
-  the states below for one-app and all-apps licenses) live in `conformance/license/v1.json`, and
-  every verifier runs them.
+- Test vectors live in `conformance/license/v1.json`, and every verifier runs them
+  ([spec, Conformance](../protocol/license-v1.md#9-conformance)).
 
 ### App states
 
@@ -155,7 +149,7 @@ Payload, compact JSON:
 | Supporter | Valid token, today ≤ `pt` + 30 days | "Supporter license", "Family, through 20 December 2027 · The Bērziņš family" (a token without a plan or name reads "Supporter license, through 20 December 2027"). No marking |
 | Ended | Valid token, today > `pt` + 30 days | "Supporter license ended", "It ran until 20 December 2027"; same quiet marking as Unregistered, and the Support Glaze buy buttons show again (there is no separate Renew… button) |
 | Other app | Valid token whose `products` has neither this app's id nor `"*"` | "This license is for another app"; treated as Unregistered |
-| Not valid | Bad signature, unknown `kid` or `v` | "This license can't be read" with the reason; treated as Unregistered |
+| Not valid | Unreadable, bad signature, unknown `kid`, or a newer `v` ([spec](../protocol/license-v1.md#4-verification-algorithm)) | "This license can't be read" with the reason; treated as Unregistered |
 
 Nothing else changes in any state.
 
@@ -196,7 +190,7 @@ that now covers more apps. Add a new plan id rather than changing what an existi
 | `GET /license?apps=<ids>#<token>` | The page emails link to. The token stays in the URL fragment, so it never reaches the server; `apps` lists the covered app ids (`*` for all, unknown ids ignored, none means every app in the catalog) and picks the **Add to <app>** buttons, so the page doesn't decode the token |
 | `POST /webhooks/stripe` | Verifies, records the event, normalizes it, applies it |
 | `POST /webhooks/polar` | Same for Polar; only if the fallback is ever used |
-| `POST /v1/refresh` | Body: `{"token": …, "kids": [...]}`. Verifies the token and returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a different signing key, a new name or email, or a changed plan or apps). `kids` (optional, at most 16 key ids) lists the keys the app can verify: the answer is signed with the newest configured key among them, with the current key when `kids` is absent, and a `kids` that names no configured key gets 204. A malformed `kids` is 400. "Different signing key" is measured against that chosen key |
+| `POST /v1/refresh` | Body `{"token": …, "kids": [...]}`: returns the newest token for that `lid`, or 204. Request, answers and client behaviour: [spec, Refresh](../protocol/license-v1.md#7-refresh-post-v1refresh). "Newer" means a later `pt`, a different signing key (measured against the key chosen from `kids`), a new name or email, or a changed plan or apps |
 | `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour, and no `mail_log` row for an address without a license |
 | `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal; one link per billing account when the address has several (bought twice, or another buyer typed this address at checkout), each labelled with its licenses |
 | `GET`/`POST /manage/open` | GET only shows a button (mail scanners fetch links); POST uses the link up and redirects to the portal |
@@ -316,8 +310,8 @@ with it, and the next refresh (with `kids` no longer naming it) signs with a key
   License refuses a token that can't be read or that covers other apps only, so a wrong paste
   isn't saved; a valid license whose year has ended is accepted. Check License says what
   happened: "Up to date. Paid through …", "License renewed through …", or an error ("Couldn’t
-  reach the license server", or, for a 4xx answer such as 404, "The license server doesn’t know
-  this license"; the license is unchanged either way). The state is worked out again
+  reach the license server", or, for a 4xx answer other than 408 and 429, such as 404, "The license
+  server doesn’t know this license"; the license is unchanged either way). The state is worked out again
   about once a day, so a Mac that stays on moves from supporter to ended without a relaunch.
 - Test servers: `LicenseLocalServer` (a `*.localhost` server, or the staging Worker with its
   built-in key) is compiled only when `GLAZE_TEST_LICENSES` is defined: debug builds (`swift run`,
@@ -330,15 +324,18 @@ with it, and the next refresh (with `kids` no longer naming it) signs with a key
   secret, so no Keychain.
 - `glaze://license?token=…` URL scheme, opened by the button on the `/license` page. A valid
   token for this app is **added at once** when no license is stored or the stored one doesn't
-  count (unreadable, for another app), and the pane says "License added from the link you
-  opened." When a supporter or ended license is stored under a different token, nothing is
+  count (unreadable, for another app), or when it is the same license (same `lid`, `pt` the
+  same or later) as the stored supporter or ended one, since every visit to the thanks page signs
+  a fresh copy; the pane says "License added from the link you opened." When a supporter or ended
+  license is stored under a different license, nothing is
   replaced: the field is filled and a note asks "Add it to replace the current license?" until
   Add License is pressed. A link that can't be read, or is for another app, fills the field with
   the reason.
 - Refresh: only when there is a token and today is within 14 days of `pt` or after it, at most
   once a day, up to `pt` + 90 days; also on **Check License**. The request carries the token and
   `kids`, the sorted key ids the app's verifier trusts (so the server signs with a key the app can
-  read), and nothing else. Any failure keeps the current state.
+  read), and nothing else. Any failure keeps the current state. Answers and what the app does with
+  each: [spec, Refresh](../protocol/license-v1.md#7-refresh-post-v1refresh).
 - **Settings › License** pane (`Form`, `.formStyle(.grouped)`):
   - status: a headline and detail text row (not `LabeledContent`) with Check License at its
     trailing edge, and the result of Check License or of a link added at once as a line below

@@ -276,7 +276,10 @@ public final class LicenseController: ObservableObject {
         guard let newer = try await refresher.refresh(current) else { return .upToDate }
         let trimmed = newer.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == current { return .upToDate }
-        guard case .valid(let payload) = verifier.verify(trimmed), payload.covers(product) else { return .unusable }
+        // Accept only the same license (same `lid`), not paid through earlier than the stored one.
+        guard case .valid(let payload) = verifier.verify(trimmed), payload.covers(product),
+              case .valid(let stored) = verifier.verify(current),
+              payload.lid == stored.lid, payload.pt >= stored.pt else { return .unusable }
         try? storage.save(trimmed)
         apply(trimmed)
         return .renewed

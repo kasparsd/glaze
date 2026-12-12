@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// Supporter licenses (docs/approach/licensing.md). A license is voluntary and enforces nothing: it
+// Supporter licenses (format: docs/protocol/license-v1.md; design: docs/approach/licensing.md). A license is voluntary and enforces nothing: it
 // only removes the "Unregistered" marking. Tokens are signed by the license server and checked
 // offline here. The reference verifier is apps/license-server/src/token.ts; this file must give the
 // same answer for every case in conformance/license/v1.json.
@@ -123,9 +123,9 @@ public struct LicenseVerifier {
         return n.doubleValue
     }
 
-    /// `Number.isInteger`, within the range a double holds exactly.
+    /// A non-negative integer within the range a double holds exactly (2^53 - 1), as the server's `isCount`.
     private static func integer(_ value: Any?) -> Int? {
-        guard let d = number(value), d.isFinite, d == d.rounded(), abs(d) <= 9_007_199_254_740_991 else { return nil }
+        guard let d = number(value), d.isFinite, d == d.rounded(), d >= 0, d <= 9_007_199_254_740_991 else { return nil }
         return Int(d)
     }
 
@@ -138,11 +138,12 @@ public struct LicenseVerifier {
         }
     }
 
-    /// `^\d{4}-\d{2}-\d{2}$`
+    /// `^\d{4}-\d{2}-\d{2}$` (ASCII digits) naming a real calendar day.
     private static func isDay(_ s: String) -> Bool {
         let b = Array(s.utf8)
         guard b.count == 10 else { return false }
-        return b.enumerated().allSatisfy { i, c in (i == 4 || i == 7) ? c == 0x2D : (c >= 0x30 && c <= 0x39) }
+        guard b.enumerated().allSatisfy({ i, c in (i == 4 || i == 7) ? c == 0x2D : (c >= 0x30 && c <= 0x39) }) else { return false }
+        return LicenseDay.date(from: s) != nil
     }
 
     private static func payload(from o: [String: Any]) -> LicensePayload? {

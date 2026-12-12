@@ -60,7 +60,7 @@ means. A broken catalog makes `/buy` fail rather than sell the wrong thing.
 
 ## Tokens
 
-`src/token.ts`, format in [the plan](../../docs/approach/licensing.md#the-token). A token is
+`src/token.ts`, format in [the spec](../../docs/protocol/license-v1.md) (rationale in [the plan](../../docs/approach/licensing.md#the-token)). A token is
 `PSS1` followed by the base58 (Bitcoin alphabet) of the payload JSON and its 64-byte Ed25519
 signature over `PSS1` and the payload: letters and digits only, so a double-click selects all of
 it. Readers ignore all whitespace and refuse anything over 4096 characters. Public keys in the

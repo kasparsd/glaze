@@ -10,6 +10,7 @@ clients are ports held to it by the vectors in [`../conformance`](../conformance
 | Roadmap: every open item with priority and complexity | [roadmap.md](roadmap.md) |
 | Protocol coverage / state of the reverse | [protocol/coverage.md](protocol/coverage.md) |
 | Normative wire spec | [protocol/spec.md](protocol/spec.md) |
+| Glaze supporter license format v1 (Glaze's own, not Backblaze) | [protocol/license-v1.md](protocol/license-v1.md) |
 | Raw capture log (evidence behind the spec) | [protocol/capture-log.md](protocol/capture-log.md) |
 | Capture plan (experiments still to run) | [protocol/capture-plan.md](protocol/capture-plan.md) |
 | Live API verification report | [protocol/api-verification.md](protocol/api-verification.md) |

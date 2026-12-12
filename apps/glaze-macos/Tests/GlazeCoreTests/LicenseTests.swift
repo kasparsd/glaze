@@ -434,6 +434,50 @@ final class LicenseControllerTests: XCTestCase {
         }
     }
 
+    func testRefreshAcceptsOnlyTheSameLicenseNotPaidEarlier() async throws {
+        let old = mint(pt: "2027-12-12", lid: "01A")
+        let c = controller()
+        try c.enter(old)
+        let rejected = [
+            mint(pt: "2028-12-12", lid: "01B"),   // another license
+            mint(pt: "2027-12-11", lid: "01A"),   // paid through earlier
+        ]
+        for bad in rejected {
+            refresher.result = .success(bad)
+            defaults.removeObject(forKey: LicenseController.lastAttemptKey)
+            await c.checkNow()
+            XCTAssertEqual(c.token, old)
+            XCTAssertEqual(storage.token, old)
+            XCTAssertNotNil(c.lastError)
+        }
+        // Same lid and the same pt: a re-signed copy is fine.
+        let same = mint(pt: "2027-12-12", lid: "01A", iat: 2)
+        refresher.result = .success(same)
+        await c.checkNow()
+        XCTAssertEqual(c.token, same)
+        let later = mint(pt: "2028-12-12", lid: "01A")
+        refresher.result = .success(later)
+        await c.checkNow()
+        XCTAssertEqual(c.token, later)
+        XCTAssertEqual(storage.token, later)
+    }
+
+    func testVerifierRejectsBOMHugeIntegersAndImpossibleDays() {
+        func sign(_ json: String) -> String {
+            let payload = Data(json.utf8)
+            return "PSS1" + Base58.encode(payload + (try! signer.signature(for: Data("PSS1".utf8) + payload)))
+        }
+        let base = #"{"v":1,"kid":"test","lid":"x","products":["backups"],"pt":"2027-12-12"}"#
+        XCTAssertNotNil(verifier.verify(sign(base)).payload)
+        XCTAssertEqual(verifier.verify(sign("\u{FEFF}" + base)), .invalid(.malformed))
+        XCTAssertEqual(verifier.verify(sign(#"{"v":1,"kid":"test","lid":"x","products":["backups"],"seats":9007199254740993,"pt":"2027-12-12"}"#)), .invalid(.malformed))
+        XCTAssertEqual(verifier.verify(sign(#"{"v":1,"kid":"test","lid":"x","products":["backups"],"iat":-1,"pt":"2027-12-12"}"#)), .invalid(.malformed))
+        for day in ["2027-13-45", "2027-02-30", "2027-02-29", "2027-12-00"] {
+            XCTAssertEqual(verifier.verify(sign(base.replacingOccurrences(of: "2027-12-12", with: day))), .invalid(.malformed), day)
+        }
+        XCTAssertNotNil(verifier.verify(sign(base.replacingOccurrences(of: "2027-12-12", with: "2028-02-29"))).payload)
+    }
+
     func testNetworkErrorKeepsState() async throws {
         let c = controller()
         try c.enter(mint(pt: "2027-12-12"))

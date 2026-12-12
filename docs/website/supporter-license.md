@@ -68,12 +68,13 @@ not we have one, so it can't be used to check someone else's address.
 - **On your computer, without the internet.** Our server signs every license with a private key
   that never leaves it. Glaze has the matching public key built in and checks the signature, so
   it knows a license is genuine, and unchanged, without asking anyone.
-- **About once a day,** Glaze sends the license to my.psss.app and gets back a newer one if there
-  is one: after a yearly renewal, a plan change or a change of name. That's how renewals arrive
+- **Around your renewal,** from two weeks before the day it's paid through (and for up to 90 days
+  after it), Glaze sends the license to my.psss.app about once a day and gets back a newer one if
+  there is one: after a yearly renewal, a plan change or a change of name. That's how renewals arrive
   without you pasting anything. **Check License** in Settings does the same on demand. If our
   server can't be reached, Glaze keeps the license it has.
 
-That daily check sends the license and nothing else: no computer name, no device id, no list of
+That check sends the license and the ids of the signing keys Glaze trusts, and nothing else: no computer name, no device id, no list of
 files and no usage data.
 
 ## When a license ends
