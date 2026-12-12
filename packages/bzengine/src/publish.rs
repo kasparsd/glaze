@@ -360,7 +360,8 @@ fn login_of(dir: &Path) -> String {
 /// the last publication and neither the extras nor the testimony is due. Failures are reported,
 /// never raised: the next pass resends whatever did not go through.
 ///
-/// `dir` is the profile's `bz_done` directory ([`bzdone::log_dir`]).
+/// `dir` is the profile's `bz_done` directory ([`bzdone::log_dir`]). `post_client_info` allows the
+/// hourly update check (`clientversion.xml`); without it the check is never sent.
 ///
 /// # Errors
 /// Only on a failure of the local index.
@@ -369,6 +370,7 @@ pub async fn publish_pass(
     id: LiveIdentity,
     public_key: &RsaPublicKey,
     dir: &Path,
+    post_client_info: bool,
     now: DateTime<Utc>,
 ) -> Result<PublishReport> {
     let mut report = PublishReport::default();
@@ -399,8 +401,11 @@ pub async fn publish_pass(
         meta_i64(ix, "extras_pushed_at")?.is_none_or(|t| stamp - t >= EXTRAS_INTERVAL_SECS);
     let testimony_due = !changed.is_empty()
         || meta_i64(ix, "testimony_at")?.is_none_or(|t| stamp - t >= TESTIMONY_INTERVAL_SECS);
-    let clientversion_due =
-        meta_i64(ix, "clientversion_at")?.is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
+    // The update check carries `bzpostinfo`, a report about the computer. Glaze sends it only when
+    // the user asks (`--post-client-info`); the official client always does (a deliberate
+    // difference, see protocol-parity.md R27).
+    let clientversion_due = post_client_info
+        && meta_i64(ix, "clientversion_at")?.is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
     if changed.is_empty() && !extras_due && !testimony_due && !clientversion_due {
         return Ok(report);
     }

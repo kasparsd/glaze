@@ -55,7 +55,10 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
-defaults to cores - 1. `backup`, `watch`, `push` and `daemon` take `--dry-run` and `--max-failures`.
+defaults to cores - 1. `backup`, `watch`, `push` and `daemon` take `--dry-run`, `--max-failures` and `--post-client-info`.
+On a Backblaze destination, `--post-client-info` turns on the hourly update check
+(`clientversion.xml`). It is off by default because the official client attaches a report about
+the computer (`bzpostinfo`) to it, and Glaze uploads that only when asked (protocol-parity R27).
 Chunk and batch sizing is the official client's (files up to 15,000,000 bytes batched, bigger
 files whole and alone up to 100 MiB, larger files in 10 MiB parts; a file with the same bytes as
 an earlier upload is not sent again); it is not a setting.

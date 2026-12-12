@@ -34,6 +34,9 @@ pub struct BackupOptions<'a> {
     /// End the pass after this many batches in a row that both tries failed to place. The
     /// official client ends it after the first (1).
     pub max_failures: usize,
+    /// Send the update check (`clientversion.xml`, with its `bzpostinfo` part) when it is due.
+    /// Off unless the user asks for it ([`crate::publish::publish_pass`]).
+    pub post_client_info: bool,
     /// How upload targets are fetched and used ([`crate::targets`]).
     pub targets: TargetPolicy,
     pub public_key: &'a RsaPublicKey,
@@ -243,9 +246,10 @@ pub async fn upload_pass(
         .done_log
         .filter(|_| id.endpoints.cluster_hosts)
         .map(|dir| (id.clone(), options.public_key, dir));
+    let post_client_info = options.post_client_info;
     let mut report = upload_pass_inner(ix, id, options, event).await?;
     if let Some((id, key, dir)) = publish.filter(|_| !report.interrupted) {
-        match crate::publish::publish_pass(ix, id, key, dir, chrono::Utc::now()).await {
+        match crate::publish::publish_pass(ix, id, key, dir, post_client_info, chrono::Utc::now()).await {
             Ok(p) => {
                 report.combs_published = p.combs;
                 report.publish_error = p.error;
@@ -265,6 +269,7 @@ async fn upload_pass_inner(
     let BackupOptions {
         upload: opts,
         max_failures,
+        post_client_info: _,
         targets,
         public_key,
         catalog,

@@ -400,6 +400,11 @@ struct UploadArgs {
     /// its fallback) failed. The official client ends the pass after the first.
     #[arg(long, default_value_t = 1)]
     max_failures: usize,
+    /// Send the hourly update check (`clientversion.xml`) on a Backblaze destination. Off by
+    /// default: the official client attaches a report of the computer (`bzpostinfo`) to it, and
+    /// Glaze does not upload that unless asked. Nothing else depends on the check.
+    #[arg(long)]
+    post_client_info: bool,
 }
 
 /// A pass that ended with files still waiting because the upload service refused them (or no
@@ -1877,6 +1882,7 @@ fn pass(
         BackupOptions {
             upload: opts,
             max_failures: args.max_failures,
+            post_client_info: args.post_client_info,
             targets: bzengine::targets::TargetPolicy::default(),
             public_key: &public_key,
             catalog: catalog_key.as_deref().map(|key| CatalogOptions {

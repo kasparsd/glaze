@@ -5,31 +5,12 @@ expression: v
 POST /api/bz_comb_inventory:
   - body:
       json:
-        accountId: hex
+        accountId: digits
         hguid: hex24
     content_type: application/x-www-form-urlencoded
     headers:
       - content-type
       - authorization
-    query: []
-POST /api/clientversion.xml:
-  - body:
-      multipart:
-        - name: hguid
-          value: hex24
-        - name: version
-          value: "enum:10.0.4.1081"
-        - name: bzchk
-          value: "enum:1234"
-        - name: ibs_code
-          value: text
-        - content_type: binary
-          filename: bzdatap.zip
-          name: bzpostinfo
-          value: binary
-    content_type: multipart/form-data
-    headers:
-      - content-type
     query: []
 POST /api/filecheck:
   - body:
@@ -248,7 +229,7 @@ POST /api/upload_bzcomb:
         - name: cluster_num
           value: cluster
         - name: bzsanity
-          value: text
+          value: digits
         - name: bz_auth_token
           value: b64
         - name: ibs_code
@@ -264,7 +245,7 @@ POST /api/upload_bzcomb:
 POST /api2/at_install_time_add_host:
   - body:
       json:
-        accountId: hex
+        accountId: digits
         hguid: hex24
         privateKey: pem
         version: "enum:10.0.4.1081"
@@ -277,7 +258,7 @@ POST /api2/at_install_time_add_host:
     query: []
   - body:
       json:
-        accountId: hex
+        accountId: digits
         hguid: hex24
         nqhostHex: hex
         privateKey: pem
