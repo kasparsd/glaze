@@ -134,6 +134,14 @@ npm run migrate:staging
 npm run deploy:staging
 ```
 
+To try it in the macOS app (the staging key is built into its test override):
+
+```bash
+defaults write net.glaze.app LicenseServerURL https://my.staging.psss.app
+```
+
+Quit and reopen Glaze. `defaults delete net.glaze.app LicenseServerURL` goes back to my.psss.app.
+
 Secrets are set per environment: `npx wrangler secret put <NAME> --env staging`. The private
 staging key exists only as that secret; to rotate it, make a new one and update the public key
 in the staging vars.

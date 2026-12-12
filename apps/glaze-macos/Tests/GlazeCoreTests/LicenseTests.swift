@@ -85,7 +85,7 @@ final class LicenseVectorTests: XCTestCase {
         XCTAssertEqual(LicenseLinks.recover.absoluteString, "https://my.psss.app/recover")
     }
 
-    func testLocalServerOnlyForLocalhost() {
+    func testTestServerOnlyForLocalhostAndStaging() {
         let empty = UserDefaults(suiteName: "LicenseLocal-\(UUID().uuidString)")!
         func url(_ v: String) -> URL? { LicenseLocalServer.url(defaults: empty, environment: ["GLAZE_LICENSE_URL": v]) }
         XCTAssertEqual(url("http://my.psss.localhost:8787")?.absoluteString, "http://my.psss.localhost:8787")
@@ -97,6 +97,14 @@ final class LicenseVectorTests: XCTestCase {
         let keys = #"{"dev":"abc"}"#
         XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_URL": "http://my.psss.localhost:8787", "GLAZE_LICENSE_KEYS": keys]), ["dev": "abc"])
         XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_KEYS": keys]), [:], "keys need the local server")
+        // Staging: https only, exactly my.staging.psss.app, with its key built in.
+        XCTAssertEqual(url("https://my.staging.psss.app")?.absoluteString, "https://my.staging.psss.app")
+        XCTAssertNil(url("http://my.staging.psss.app"))
+        XCTAssertNil(url("https://my.staging.psss.app.example.com"))
+        XCTAssertNil(url("https://evil.my.staging.psss.app"))
+        XCTAssertNil(url("https://my.staging.psss.app:8443"))
+        XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_URL": "https://my.staging.psss.app"]), LicenseLocalServer.stagingKeys)
+        XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_URL": "http://localhost:8787"]), [:], "the staging key is only for staging")
         let p = LicensePayload(kid: "k", lid: "l", plan: "family", products: ["backups"], seats: 6, to: "The Bērziņš family", iat: 1, pt: "2027-12-20")
         XCTAssertEqual(Strings.licenseStatusDetail(.supporter(p)), "Family, through 20 December 2027 · The Bērziņš family")
         XCTAssertEqual(Strings.licenseStatusDetail(.ended(p)), "It ran until 20 December 2027. Renewing removes the Unregistered note again.")

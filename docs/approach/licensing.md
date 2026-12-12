@@ -165,6 +165,11 @@ Cloudflare Worker + D1 + Email Service binding (`send_email`), in `apps/license-
 Glaze. Hostname: `my.psss.app` (decided 2026-12-12; links read `my.psss.app/buy/family`). The
 email sender stays `thanks@psss.app`. Locally it runs at `my.psss.localhost:8787`, with a
 stand-in for the site at `psss.localhost:8787` (`apps/license-server/README.md`, "Local").
+Staging is a separate Worker at `my.staging.psss.app`, with a site stand-in at
+`staging.psss.app`, its own database, Stripe sandbox and a staging signing key (README,
+"Staging"). The macOS app talks to `my.psss.app` unless its test override names a `*.localhost`
+server or `https://my.staging.psss.app`; staging's public key is built into that override and
+trusted only while it is set.
 
 ### Catalog
 

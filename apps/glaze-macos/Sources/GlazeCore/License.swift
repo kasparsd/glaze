@@ -193,30 +193,41 @@ public enum LicenseState: Equatable {
     }
 }
 
-/// Testing against a license server on this Mac (apps/license-server/README.md, "Local").
-/// Off unless set, and only for a `*.localhost` address, so a shipped build always talks to
+/// Testing against a license server other than my.psss.app (apps/license-server/README.md):
+/// the one on this Mac (`*.localhost`, "Local") or the staging Worker (https://my.staging.psss.app,
+/// "Staging"). Off unless set, and only for those addresses, so a shipped build always talks to
 /// my.psss.app:
 ///
+///     defaults write net.glaze.app LicenseServerURL https://my.staging.psss.app
 ///     defaults write net.glaze.app LicenseServerURL http://my.psss.localhost:8787
 ///     defaults write net.glaze.app LicenseLocalKeys '{"dev":"<public key>"}'
 ///
-/// The environment variables `GLAZE_LICENSE_URL` and `GLAZE_LICENSE_KEYS` do the same for
-/// `swift run`. The local key is trusted only while the local server is set.
+/// Staging's key is built in, so staging needs only the URL. The environment variables
+/// `GLAZE_LICENSE_URL` and `GLAZE_LICENSE_KEYS` do the same for `swift run`. These keys are
+/// trusted only while the test server is set. `defaults delete net.glaze.app LicenseServerURL`
+/// goes back to my.psss.app.
 public enum LicenseLocalServer {
+    /// The staging Worker and its signing key (kid "staging"; no released build trusts it otherwise).
+    public static let stagingHost = "my.staging.psss.app"
+    public static let stagingKeys = ["staging": "EiReYyeE9p_QhAjNrcEcK9dbk6iXDG328r5xe5UjKMA"]
+
     public static func url(defaults: UserDefaults = .standard,
                            environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         guard let text = environment["GLAZE_LICENSE_URL"] ?? defaults.string(forKey: "LicenseServerURL"),
-              let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased(), host == "localhost" || host.hasSuffix(".localhost") else { return nil }
-        return url
+              let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else { return nil }
+        let local = (scheme == "http" || scheme == "https") && (host == "localhost" || host.hasSuffix(".localhost"))
+        let staging = scheme == "https" && host == stagingHost && url.port == nil
+        return local || staging ? url : nil
     }
 
     public static func keys(defaults: UserDefaults = .standard,
                             environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        guard url(defaults: defaults, environment: environment) != nil,
-              let text = environment["GLAZE_LICENSE_KEYS"] ?? defaults.string(forKey: "LicenseLocalKeys"),
-              let keys = try? JSONDecoder().decode([String: String].self, from: Data(text.utf8)) else { return [:] }
-        return keys
+        guard let url = url(defaults: defaults, environment: environment) else { return [:] }
+        let builtIn = url.host?.lowercased() == stagingHost ? stagingKeys : [:]
+        guard let text = environment["GLAZE_LICENSE_KEYS"] ?? defaults.string(forKey: "LicenseLocalKeys"),
+              let keys = try? JSONDecoder().decode([String: String].self, from: Data(text.utf8)) else { return builtIn }
+        return builtIn.merging(keys) { _, set in set }
     }
 }
 
