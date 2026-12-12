@@ -433,6 +433,46 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      "official" state is inherited against the emulator in `backblaze` mode, and the next backup
      uploads only the new and the changed file with continued ids, sealed to the official key).
 
+## Accepted differences
+
+Decided 2026-12-12, under the AGENTS.md rule "Match where it matters, not every internal". In each
+row production already accepts Glaze's form, or the official internal is not read by anything the
+user sees, so Glaze does not copy it. **Reopen a row only if production starts refusing the form or
+a visible difference appears** (the website, the restore app, or the official client after a
+switch back). The review behind it is [parity-relaxation-review.md](parity-relaxation-review.md);
+its row numbers are used here.
+
+Rows that need no code (nothing built, or main already keeps Glaze's form):
+
+| Row | Official form | Glaze form | Evidence | Reopen if |
+|---|---|---|---|---|
+| P9c | three publish steps about 10 s apart, two testimonies per pass, hourly idle testimony, closing `sync_host_info` | one publish step after the uploads | production accepted it (P9, P13) | the dashboard lags |
+| P18, R27 | `clientversion.xml` and `bzpostinfo` posted | skipped unless `--post-client-info` | a pass without it was accepted; the reply never depends on the post | a refusal names it |
+| R7 | a moved large file is found again by its part hashes | re-uploaded | resource use only; no visible difference except bandwidth | bandwidth on moved large images matters (then add Glaze's own dedup, not a copy) |
+| R10, R28 | speed tests; `kbitspersec=201` after one | none | replies identical with and without; no server effect seen | `choke_level` changes |
+| R11 | `application/x-www-form-urlencoded` labels and the official key order on JSON bodies, restore stats keys | `application/json`, alphabetical keys. Main keeps this form; the implementation branch is not merged | production accepted both (P1, P17); scenarios `official-shapes` and `restore-seeded` pin the known gap | a refusal, or a change in what the server shows |
+| R21, D-7 | catalog days named by the official rule | days named by the UTC date of the lines. Main keeps this form; the implementation branch is not merged | production accepted Glaze combs (P9, P13); web listing unaffected (P9, P10) | the web listing or a comb is refused |
+| G-3a, D-9 | fileIds count up from `0x08` | counter seeded from `unix_ms * 1000` | accepted by production and by the official client on the round trip (P13) | the official client mishandles a large `bzlastassignedfileid` |
+| D-1 | a large file edited in place: unknown | all parts re-sent | official behaviour unknown; Glaze's way is correct and costs only bandwidth | bandwidth |
+| D-2 | type digit at the edges | see G-2a | see G-2a | see G-2a |
+| D-5b | skip conditions beyond the 24 h stamp; `x` expiry lines | not written | unknown officially; the server expires files itself | files are not expired |
+| V-5 | `bzreports/bzlist_bzdone_bloat.txt`, `bz_sent` stats | not written | local reports no server reads | none seen |
+
+Rows whose code or state was removed on 2026-12-12 (each is also an accepted difference):
+
+| Row | Official form | Glaze form | Evidence | Reopen if |
+|---|---|---|---|---|
+| V-2 | `bzdata/bzvolumes.xml` and `bzvol_system_volume/bzvol_id.xml` on disk; the short-id counter skips `0x999` and wraps above `0xff9` | Glaze's own profile no longer writes the two files (the extras zip still builds `bzvolumes.xml` from memory); the counter is `last + 1` | nothing read the files; the server sees only the guid and the extras zip. The official client's own bzdata is never touched | a volume's short id is refused (needs about 4,000 volumes) |
+| D-8 | request number `u<NN>` = `batch % 20` | always `u00` | Glaze's `u00` line was accepted and read back by the official client (P13) | the official client misreads a line |
+| I-1b | n/a (research tooling) | the format census in `inherit --dry-run` is gone, `REPORT_VERSION` is 2; the rest of the dry-run stays | no wire effect, no state | a real official log needs comparing with Glaze's assumed values (use a capture) |
+| E-3 | n/a (Glaze emulator endpoint) | `GET /glaze/v1/hosts/<hguid>/max-file-id` removed | nothing in the client called it | none |
+| R25b | n/a (Glaze's own earlier state) | the `bloat:<day>` migration and the other index migrations are removed | no Glaze build ran outside test hosts (user decision, 2026-12-12) | a build ships with such state |
+
+Kept on purpose, although the review listed them as RELAX: the retry slot and fallback rules (R26b,
+X2) and the 24 h deletion-check stamp (D-5a, X1) and the compression type-digit rules (G-2a, X3)
+in code, R20 lower-casing, the daily log files and `bz_published.json`, the drive list and the
+extras push. They stay as built until the user asks otherwise.
+
 ## What is not a gap
 
 These are client-side and stay Glaze's own: the SQLite index (in place of `bzfileids.dat` and the
