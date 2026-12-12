@@ -40,7 +40,7 @@ tokens and keys). Every result below was seen on production, not on the emulator
 | P10 | Web restore of a file Glaze uploaded | **Pass.** `small/catalog-check.txt` listed in View/Restore Files; its single-file download was byte-identical (43 B, SHA-1 `c7b72ff78c77de12c00dec0335702cd10bd73174`) | Browser download compared with `cmp` | `8a91054` |
 | P11 | Official inherit, official client to official client | **Pass.** Machine 2 inherited machine 1's backup (hguid `c735…0819`); machine 2's own computer shows as `old_inactive_…(Divorced)` | Captured `inherit_backup_state_info_secure`, `inherit_backup_state_download_request` (×2, a `bzib` binary of about 115 KB) and `…_commit` | n/a |
 | P12 | Glaze takes over an official install (`bzclient inherit`, machine 2, Windows) | **Pass** after the fixes. Same hguid and cluster, 3,481 log lines kept byte for byte, every inherited path matched, 2,120 mtime-only files logged `= dp-` with no upload, 29 requests (308.7 MB of changed files), 0 refused. Before the fixes: `\\?\` path spelling matched no inherited path, and `ibs_code=none` drew `incorrect_ibs_code` and HTTP 500s | Glaze run on machine 2, captured flows | `e98dd26`, `1e588e9` |
-| P13 | Round trip back: an official install inherits a computer Glaze backed up (Inherit Backup State, machine 3) | **Pass.** `inherit_backup_state_info_secure` showed the Glaze-backed computer and the Glaze Mac computer with `support_inherit="true"` and today's `last_backup_date_gmt`. After inheriting, machine 3's log held Glaze's lines (including Glaze's `+` line for `roundtrip-from-glaze.txt`, thread `u00`), and its first full scan of `C:` with the payload in place (3,342 files, timestamps identical to what Glaze logged) logged nothing for them and uploaded nothing; its only uploads were its own new files (2 batches). Nothing more in the next 25 minutes. The official client writes `#` bloat lines into its local `bz_done`; Glaze puts them only in the comb, and the official client accepted Glaze's log either way | Captured flows and `bz_done` on machine 3 | `8a91054` |
+| P13 | Round trip back: an official install inherits a computer whose files Glaze uploaded (Inherit Backup State, machine 3) | **Pass.** `inherit_backup_state_info_secure` showed the computer whose files Glaze uploaded and the Glaze Mac computer with `support_inherit="true"` and today's `last_backup_date_gmt`. After inheriting, machine 3's log held Glaze's lines (including Glaze's `+` line for `roundtrip-from-glaze.txt`, thread `u00`), and its first full scan of `C:` with the payload in place (3,342 files, timestamps identical to what Glaze logged) logged nothing for them and uploaded nothing; its only uploads were its own new files (2 batches). Nothing more in the next 25 minutes. The official client writes `#` bloat lines into its local `bz_done`; Glaze puts them only in the comb, and the official client accepted Glaze's log either way | Captured flows and `bz_done` on machine 3 | `8a91054` |
 | P14 | Dashboard drive name from Glaze (was R3, `Drive_Unknown`) | **Pass.** After a Glaze pass with the volume reporting of `21f727c` (boot volume name in `top_level_drive_name_hex` and the testimony's `<mountpoint>`, official-format volume guid), the dashboard's Selected Drives for the Glaze Mac computer shows `Macintosh HD`. Several drives are built but not yet checked on production | Web dashboard, 2026-12-11 | `21f727c` |
 | P15 | Remaining files after Glaze hands back (was R4) | **Pass for the round trip.** The computer Glaze took over and the official client re-inherited shows "2 files / 33 KB" remaining, the official client's own count, where it showed "1,219 files / 188 MB" while Glaze ran it. Whether Glaze's own progress fields are right after a takeover is still open: Glaze no longer runs that computer, so this was not rechecked | Web dashboard, 2026-12-11 | |
 | P16 | The official Restore App restores a file Glaze uploaded (Windows `bzrestore.exe` 10.0.4.1081, machine 3) | **Pass.** `roundtrip-from-glaze.txt` (uploaded by Glaze on machine 2) came back byte-identical: same SHA-1 as the source and as Glaze's `bz_done` line, 40 bytes, modification time to the second. Requests, in order: `b2_create_session` + `b2_present_credentials` (sign-in with 2FA), `api2/list_b1_computers`, `api2/user_b1_build_file_tree` (23, one per folder opened; JSON with `folderList` and `b1FileInfoForDisplayTable`), a GET of the candidate list from the `b2-restoreCandidateList-003` bucket, one `api/download_b1_files_from_vault`, then `api2/upload_restore_stats`. The official client also sends `api/clientversion.xml` on every pass (R6) | Captured flows, machine 3 | |
@@ -73,7 +73,7 @@ restorable from Backblaze's own web restore (P9, P10), and Glaze back to the off
 | R4 | Progress Glaze reports in `sync_host_info` right after a takeover ("1,219 files / 188 MB remaining" while Glaze ran the computer) | **Built, to check on production.** Glaze's sync now carries what the official client's does (`totfiles` = selected - remaining files, `totbytes` = selected - remaining bytes, `curbytes` 0: CONFIRMED on machine 3, 89 of 90 syncs), and files the server refused count as remaining. Scenario `takeover-totals`. Production check: take a computer over again and compare the website's counts with the official client's (P15) Open, 2026-12-11: the website shows Glaze's benchmark computer (machine 2) with 13,007 of 20,000 files remaining after a pass that uploaded all of them; cause under investigation (last report too early, a report cut off by a Docker crash, or a stale rescan report) Since 2026-12-11 the non-zero `curbytes` on machine 2 is explained: they came from hguid `5632a1...` while the benchmark ran the older `99916a1` binary; all 145 official syncs carry `curbytes=0` (code: constant `"0"` at `0x1400d3fad`). |
 | R7 | Large files moved to a new path are re-uploaded (no dedup over 100 MiB) | Official behaviour INFERRED from the binary only: it hashes each 10 MiB part against existing large-file chunk ids (`PRE_DEDUP`, no-copy chunks) and should not re-upload. No capture has a moved large file. Experiment written in the [spec](../protocol/spec.md#large-files-that-move-r7) |
 | R8 | 30-day re-check that Glaze-only uploads don't age out or go stale | Due 2027-01-10 |
-| R9 | One batch got HTTP 500 from two upload targets before the third accepted it (machine 2 Glaze pass with the catalog, 2026-12-11); on production Glaze gets about 4 accepted batches, then HTTP 500 `interrupted, version: <v>, fguid: <fguid>` from the targets | **Cause found 2026-12-11, fixed, awaiting the production check.** Glaze gave every batch of a pass one timestamp (one `next_upload_stamp` per pass), so two batches to one target carried the same fguid, and a pod refuses an fguid it already accepted. The official client gives every batch its own `m<time>` ([spec](../protocol/spec.md#upload-targets-retries-and-speed-tests), "Batch timestamps": 51 batches, 48 distinct times, header time equals fguid time; a fallback keeps the time and changes only the cvt). Glaze now stamps each batch when it is built, unique and increasing within and across passes (`StampClock`, `Index::note_upload_stamp`); the emulator refuses a reused fguid with HTTP 500 as production does; scenario `batch-timestamps` fails on the old code. Production trace, 6,000 files: each target took one batch and refused the next. **Still UNKNOWN:** why a first send to an unused pod (`2034-13`, batch 1) was refused; the official client gets the same on 4 of 51 first sends (machine 3), and its fallback takes them. Official retry policy **CONFIRMED** (R26) |
+| R9 | One batch got HTTP 500 from two upload targets before the third accepted it (machine 2 Glaze pass with the catalog, 2026-12-11); on production Glaze gets about 4 accepted batches, then HTTP 500 `interrupted, version: <v>, fguid: <fguid>` from the targets | **Cause found 2026-12-11, fixed, passes on production (P20).** Glaze gave every batch of a pass one timestamp (one `next_upload_stamp` per pass), so two batches to one target carried the same fguid, and a pod refuses an fguid it already accepted. The official client gives every batch its own `m<time>` ([spec](../protocol/spec.md#upload-targets-retries-and-speed-tests), "Batch timestamps": 51 batches, 48 distinct times, header time equals fguid time; a fallback keeps the time and changes only the cvt). Glaze now stamps each batch when it is built, unique and increasing within and across passes (`StampClock`, `Index::note_upload_stamp`); the emulator refuses a reused fguid with HTTP 500 as production does; scenario `batch-timestamps` fails on the old code. Production trace, 6,000 files: each target took one batch and refused the next. **Still UNKNOWN:** why a first send to an unused pod (`2034-13`, batch 1) was refused; the official client gets the same on 4 of 51 first sends (machine 3), and its fallback takes them. Official retry policy **CONFIRMED** (R26) |
 | R10 | The official client also uploads speed tests (`speed_test_to_vault`): about 25.7 MB of 57.9 MB in the Windows benchmark pilot, 2026-12-11; Glaze sends none | Trigger and format CONFIRMED (spec): one 5-step run (10 KB, 10 KB, 100 KB, 1 MB, 10 MB) per `bztransmit` process after 50 files uploaded, if `allow_network_tests` is on; the 1 MB result becomes `kbitspersec` of later syncs. Server-side effect UNKNOWN (replies identical); experiment in the spec. Glaze may skip it, but sends `kbitspersec=201` always (R28) |
 | R11 | Request shapes (e2e `official-shapes`, `restore-seeded`, fixtures made from the captures by `e2e/fixtures/make-fixtures.sh`): Glaze labels the JSON bodies of `b2_create_session`, `b2_present_credentials` and the restore calls `application/json` and writes keys alphabetically; the official clients send `application/x-www-form-urlencoded` and their own key order. Restore stats from a Mac also differ in `os` and the `systemInfo.hw` / `storage` keys | Production accepted all of it (P1, P17). Pinned by the scenarios so a change shows up; bring the labels and key order to the official form when cheap (INFERRED harmless, not tested against production) |
 | R20 | Catalog index extension: official lower-cases ASCII `A`-`Z`, gives `.` for no extension and for a trailing dot, and takes `bashrc` from `.bashrc` ([spec section 9](../protocol/spec.md)). Glaze keeps the extension as written (`packages/bzkit/src/catalog.rs`, `name.rsplit_once('.')`) and its trailing-dot name gives an empty string | Code-confirmed only; no wire sample has such a name. Change Glaze to match, then capture a `FILE.TXT`, `.bashrc` and `a.b.` file on the Windows client to confirm (experiment E8) |
@@ -82,15 +82,15 @@ restorable from Backblaze's own web restore (P9, P10), and Glaze back to the off
 | R23 | Volume name for a host with a private encryption key: official sends hex(`Drive_<n>`), not the mount path | Glaze has no PEK support, so no difference today; add it with PEK support. Code-confirmed only |
 | R24 | `lastbackup` in `sync_host_info`: official moves it on every completed pass, including passes that upload nothing. Glaze sets it from `last_complete_pass_at` (`packages/bzengine/src/publish.rs`) and syncs only when data changed or a testimony is due | Check that Glaze records a completed pass when nothing was uploaded, and that the sync after it carries the new time. This may explain the one unreflected sync in the R4/P9 notes (INFERRED) |
 | R25 | A rebuilt comb can be 1 to 3 bytes smaller than the last one; the official client then appends one `#` bloat line and rebuilds (up to 50 iterations, then an error). Glaze keeps its bloat in the index | Confirm Glaze never sends a comb smaller than the stored one for a day, whatever the cause. The server's reply to a smaller comb (`bzcf_shrunk_on_client`) is code-only (E2) |
-| R26 | Retry loop and target fetches. Before: Glaze tried every one of its 4 targets once for a failed batch, then went on to the next batch until `max_failures` batches in a row failed, and a pass that lost batches still exited 0 | **Built, awaiting the production check (2026-12-11).** Glaze now does what the official client does ([spec](../protocol/spec.md#upload-targets-retries-and-speed-tests)): one fetch per pass, 4 slots with a primary and a fallback, a refused batch goes at once to the fallback (re-sealed for its cvt) and the slot swaps when it accepts, a double failure fetches once more, rejects the batch and ends the pass (`--max-failures` default 1). Fallback choice and slot rule are ASSUMED (spec). Glaze also now **fails plainly**: a pass that ends with refused or unfinished batches prints `NOT FINISHED: N file(s) still waiting`, exits 1 (`upload incomplete: ...`), and a daemon retries after 120 s instead of waiting for a file change. `BZCLIENT_UPLOAD_TRACE=1` logs each attempt for finding the cause of the production 500s, which this change does not cure: they came from one timestamp for every batch of a pass (R9, fixed). A refusal of a first send to an unused pod still happens, officially too (spec), and the fallback handles it. Scenarios `upload-targets` and `faults`; the emulator's `distinctTargets` fault mode models one pod and one cvt per target |
+| R26 | Retry loop and target fetches. Before: Glaze tried every one of its 4 targets once for a failed batch, then went on to the next batch until `max_failures` batches in a row failed, and a pass that lost batches still exited 0 | **Built, passes on production (P20).** Glaze now does what the official client does ([spec](../protocol/spec.md#upload-targets-retries-and-speed-tests)): one fetch per pass, 4 slots with a primary and a fallback, a refused batch goes at once to the fallback (re-sealed for its cvt) and the slot swaps when it accepts, a double failure fetches once more, rejects the batch and ends the pass (`--max-failures` default 1). Fallback choice and slot rule are ASSUMED (spec). Glaze also now **fails plainly**: a pass that ends with refused or unfinished batches prints `NOT FINISHED: N file(s) still waiting`, exits 1 (`upload incomplete: ...`), and a daemon retries after 120 s instead of waiting for a file change. `BZCLIENT_UPLOAD_TRACE=1` logs each attempt for finding the cause of the production 500s, which this change does not cure: they came from one timestamp for every batch of a pass (R9, fixed). A refusal of a first send to an unused pod still happens, officially too (spec), and the fallback handles it. Scenarios `upload-targets` and `faults`; the emulator's `distinctTargets` fault mode models one pod and one cvt per target |
 | R27 | `clientversion.xml` `bzpostinfo`: Glaze sends the plain host-testimony XML (`LiveClient::clientversion(&testimony_xml)`, `bzengine/src/publish.rs`), as `bzdatap.zip`. The official client sends a different document: one `<info .../>` element of 114 attributes (no testimony), run through the fixed substitution `out[i] = T[(in[i] + i) & 0xff]` | Official format CONFIRMED (16 of 16 decoded, [spec](../protocol/spec.md#clientversionxml-and-its-bzpostinfo)). Production accepts Glaze's post (P18) but whether the server reads the blob is UNKNOWN, so the difference may be invisible. To match it Glaze would need: the table (public in the spec) and the encoder (a few lines), and a **real source for every attribute**: file statistics by type, drive list, speed test, local address, `account`. Do **not** invent or fake values, and do not send fields Glaze has no data for: a partial `<info/>` is a Glaze-only format. Build only the attributes Glaze can compute honestly and decide per attribute (personal ones such as `account`, `ipaddr_local`, `drives` need the user's consent). Until then the testimony stays, which is also not official |
 | R28 | Glaze sends `is_speed_test=false` and a fixed `kbitspersec=201` and no `speed_test_to_vault`; the official client sends the 1 MB speed-test result as `kbitspersec` | Client report only; no server effect seen (R10). Keep `201` or send a rate measured from real uploads (own choice, not a wire format) |
 
-## Gaps today (2026-12-08)
+## Gaps today (table written 2026-12-08, statuses updated 2026-12-12)
 
-Gaps 1, 2 and 3 are closed (steps 1 and 2 below). Gap 4 is built, awaiting the production check: Glaze writes the `bz_done`
+Gaps 1, 2, 3 and 4 are closed (steps 1 to 3 below). Glaze writes the `bz_done`
 log locally, `-` lines included, and publishes it as `bz_comb` after each pass with the state
-extras, testimony and file check (step 3 below, [spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Gap 5 was reviewed in step 4: no endpoint could be
+extras, testimony and file check ([spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Production lists the files and restores them byte for byte (P9, P10, P16, P17). Gap 5 was reviewed in step 4: no endpoint could be
 switched or removed, and each is marked transitional. They stay in the table with their evidence.
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
@@ -98,7 +98,7 @@ switched or removed, and each is marked transitional. They stay in the table wit
 | 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed (capture 2026-12-11).** Both destinations plan as the client does (`pack::plan_official_records`): files up to 15,000,000 B batch (sent at 10 MiB plaintext or 999 files; a file that would pass 15,000,000 B sends the batch and goes alone), larger files whole and alone by `upload_to_vault` up to 100 MiB, files over 100 MiB in 10 MiB parts. Constants are in `bzkit/src/pack.rs` | CONFIRMED by the capture except the large cutoff (between 99 and 120 MiB) ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
-| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`), with the state extras (`upload_backup_state_extras`), `host_testimony` and `filecheck`. Read by View/Restore, version pruning, USB restore, "Inherit Backup State" and the mobile apps | **Built, not yet checked on production.** The log is written locally, append-only ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)) and, after each pass, the changed days go up as `bz_comb` with the extras, testimony and file check, in the official order (`bzengine::publish`; [spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery until the official one is read back; nothing on Backblaze | `bz_comb`, extras, testimony and file check CONFIRMED from two machines of the official client and re-derived by Glaze's code; Mac values of the extras ASSUMED; what the server does with a shrunk comb or a non-clean check UNKNOWN |
+| 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`), with the state extras (`upload_backup_state_extras`), `host_testimony` and `filecheck`. Read by View/Restore, version pruning, USB restore, "Inherit Backup State" and the mobile apps | **Closed (production, P9 and P10).** The log is written locally, append-only ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)) and, after each pass, the changed days go up as `bz_comb` with the extras, testimony and file check, in the official order (`bzengine::publish`; [spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery until the official one is read back; nothing on Backblaze | `bz_comb`, extras, testimony and file check CONFIRMED from two machines of the official client and re-derived by Glaze's code; Mac values of the extras ASSUMED; what the server does with a shrunk comb or a non-clean check UNKNOWN |
 | 5 | Server endpoints | the datacenter API only | **Reviewed, not closed (step 4).** Self-hosted still adds `/glaze/v1/get_chunk`, `blobs`, `hosts` and `max-file-id`. None has an official replacement documented well enough to implement, so each stays, marked transitional in code, with the capture that unblocks it ([table below](#glaze-only-endpoints-and-behaviours-step-4-review)) | request of `list_b1_computers` CONFIRMED, its non-empty response and the whole vault download (`download_b1_files_from_vault`) and `inherit_backup_state_*` are not captured |
 | 6 | Key custody | public key on the client; private key on Backblaze's servers (escrow, or PEK-protected) | self-hosted: the private key never leaves the client (recovery key) | REPORTED |
 
@@ -168,28 +168,31 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
    older file's `bz_comb` was sent. The client has `RoundDownBzDoneFileNameToReasonableOddDayInPlace`
    with an unknown rule. Glaze names files by each line's UTC date and the `!`/part lines follow
    the first part's day. Not matched: the naming and when a new file starts.
-8. **`bz_done` timestamps.** Official small-file lines carry the batch's upload time; Glaze writes
-   the pass's chunk-header time on all lines of a pass. Not changed.
+8. **`bz_done` timestamps.** *Superseded (`8dd1c57`, R9, P20).* Official small-file lines carry the
+   batch's upload time. Glaze used to write one time for every batch of a pass; it now stamps
+   each batch when it builds it.
 9. **fileIds.** Official: a small per-host counter (`0x08`, `0x09` … on a fresh install, one id
    per path, parts take the following ids). Glaze: a counter seeded at `unix_ms * 1000`. Both
    are accepted by production; nothing shows that the size matters. Left as is. Evidence that
    would settle it: a Glaze backup that fails or is pruned oddly because of the ids, or the
    server-side consumer's documentation.
 10. **Backblaze could not inherit a Glaze backup (REPORTED from production
-   `inherit_backup_state_info_secure`); built, check on production.** The reply lists each
+   `inherit_backup_state_info_secure`); fixed, passes on production (P13).** The reply lists each
    computer with `hguid`, `onlinename`, `bzlicense`, `has_private_encryption_key`,
    `last_backup_date_gmt`, `plat`, `support_inherit`, `reason_not_supported`. Glaze's said
    `support_inherit="false"`, `reason_not_supported="no_bzbackup_state_extras.bzff"`,
    `last_backup_date_gmt="0"`. Glaze now pushes the extras (at the first pass, then every 24 h),
    the combs and a testimony, and its `sync_host_info` carries `lastbackup` and `steady_state`
-   (it sent the install values on every pass; INFERRED to be why the date was 0). Still open:
-   (a) `onlinename` is the plain `nqhost` (official `<hostname>_YYYY_MM_DD`, Glaze a random 12-hex
-   id); (b) which condition sets `last_backup_date_gmt` is not known (two machines suggest the
+   (it sent the install values on every pass; INFERRED to be why the date was 0). After the
+   change the official client could inherit a Glaze computer (P13). (a) `onlinename` was the plain
+   `nqhost` (official `<hostname>_YYYY_MM_DD`, Glaze a random 12-hex id); fixed, P19. Still open:
+   (b) which condition sets `last_backup_date_gmt` is not known (two machines suggest the
    `lastbackup` of a sync, but a later sync was not reflected); (c) the Mac values of the extras
    (`bzinfo.xml`, `bzvolumes.xml`, the volume guid) are ASSUMED, as only a Windows sample exists.
 11. **Requests Glaze did not send, now sent:** `upload_backup_state_extras`, `host_testimony`,
-   `bz_comb_inventory`, `filecheck`, `upload_bzcomb`. Not sent: `clientversion.xml` (an update
-   check; its body encoding is UNKNOWN: high-entropy, not zlib, deflate, gzip or a single-byte XOR).
+   `bz_comb_inventory`, `filecheck`, `upload_bzcomb`. `clientversion.xml` (the update check) is
+   now sent too, once at start and then hourly (P18). Its `bzpostinfo` body is still Glaze's plain
+   testimony, not the official encoded `<info/>` (R27).
 
 ## Order to close them
 
@@ -231,7 +234,7 @@ Each step lands on its own and keeps both destinations restorable.
      ascending. A resuming large file keeps its size position (the official client runs
      unfinished large files first; ASSUMED harmless, order is not on the wire). Resume of the
      10 MiB parts is built: see "Resume" below.
-3. **`bz_done` catalog (gap 4). Log and upload built; production check pending.**
+3. **`bz_done` catalog (gap 4). Done; checked on production (P9, P10).**
    - **Done.** Every completed upload appends v5 lines to `bz_done_YYYYMMDD_0.dat` under
      `bzdata/bzbackup/bzdatacenter/` in the profile: `+` per whole file, `+` per large-file part
      with its `cf<16hex>` id, and `!` when all parts are in. The index is the source of truth and
@@ -243,9 +246,9 @@ Each step lands on its own and keeps both destinations restorable.
      deletion, in the transaction that tombstones the row (spec §4, issue #1 step 1). Its shape
      (no fguid, last size and mtime, no create time, `u--`) is still ASSUMED. A re-created path
      gets a new `+` with the same fileId. What the official client writes when an exclusion
-     rule starts to cover a backed-up file is unknown; Glaze writes nothing. `=` and `x` lines are
-     never written: Glaze doesn't dedup across paths, and no source says when the client writes
-     `x`.
+     rule starts to cover a backed-up file is unknown; Glaze writes nothing. `=` lines are written
+     (a copy or a move is logged `=` and not uploaded, P8; the details are under "still open"
+     above). `x` lines are never written: no source says when the client writes them.
    - **Done: upload.** `bzengine::publish` sends, after each Backblaze pass, a `bz_comb` for each
      day whose log changed (never smaller than the last one, with `#` bloat lines when needed),
      the state extras (first pass, then every 24 h), a testimony, and after a comb the inventory
@@ -254,12 +257,12 @@ Each step lands on its own and keeps both destinations restorable.
      reverse-engineered from 12 captured combs, each decrypted and re-derived by `bzkit::catalog`
      (the index, both SHA-1s, the trailer). The emulator's `backblaze` mode (`apps/emulator`,
      `routes/catalog.ts`) checks every field, the framing, every SHA-1 and, with the host key, the
-     index against the `bz_done` file; `e2e/bzclient-emulator.ts` covers it.
-   - **Production check (the user runs it).** Run one Glaze pass on the test host, then call
-     `inherit_backup_state_info_secure`: `support_inherit` should be `true` and
-     `last_backup_date_gmt` non-zero; the web restore tree should list the files; "Inherit Backup
-     State" from another official client should offer the computer. Before the first pass, make
-     sure the host's `bz_done` days are the ones to publish: every day with a log is sent once.
+     index against the `bz_done` file; the e2e scenarios cover it.
+   - **Production check. Done (P9, P10, P13).** The dashboard lists the computer, the web restore
+     tree lists the files, and an official client could inherit the computer. To repeat it: run one
+     Glaze pass on the test host, then call `inherit_backup_state_info_secure` (`support_inherit`
+     `true`, `last_backup_date_gmt` non-zero). Before the first pass, make sure the host's
+     `bz_done` days are the ones to publish: every day with a log is sent once.
    - **UNKNOWN or ASSUMED in what is sent.** The Mac `bzinfo.xml` and volume values; the zip's time
      zone (UTC); upper-case or dot-leading extensions in the index; what the server does with a
      shrunk comb or a non-clean `filecheck`; the day-roll rule of the log file name; whether the
@@ -370,8 +373,8 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      cluster. They agree with each other, so Glaze now writes both (spec §4 "REPORTED values").
      They also confirm that a part line's fguid carries the part's own `cf` id. A real log still
      has to settle `+ k0` and `-` lines.
-2. **Stage 2: the same command without `--dry-run`. Built (local only; not yet run against
-   production).** Glaze becomes the same Backblaze computer: same hguid, same host public key, same
+2. **Stage 2: the same command without `--dry-run`. Done (passes on production,
+   P12).** Glaze becomes the same Backblaze computer: same hguid, same host public key, same
    fileIds and `bz_done` log. Nothing Backblaze already has is uploaded again. Code:
    `bzengine::inherit::{state, apply}`, `bzclient inherit`. The state it reads, with the evidence
    for each item, is in [spec §8](../protocol/spec.md#8-the-official-clients-local-state).
@@ -422,20 +425,18 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
      well formed (index and chunk SHA-1s, ids unique, sorted, none zero); `f0000000000000000` in
      their fguid is the official batch form (spec §2), not a bad id. (3) An mtime-only change of
      an inherited file now logs `= dp-` with the old fguid, found in the log, and uploads nothing.
-   - **Built, awaiting the production check: publishing `bz_comb`** (`bzengine::publish`). Glaze
-     uploads chunks under the official ids, continues the log and sends it as `bz_comb` after each
-     pass; whether Backblaze's catalog (web restore, version pruning, mobile apps) now lists what
-     Glaze uploads is checked on production (above). Until then an inherited backup is a safe
-     continuation of the upload side, not a restorable one on Backblaze's side. Glaze can't restore imported versions either: the index has no chunk
-     records for them.
+   - **Publishing `bz_comb`** (`bzengine::publish`). Glaze uploads chunks under the official ids,
+     continues the log and sends it as `bz_comb` after each pass, and Backblaze's catalog lists
+     what Glaze uploads (P9, P10). Glaze can't restore imported versions through its own index:
+     the index has no chunk records for them. Restore them through Backblaze (`restore-account`).
    - **Unverified.** The macOS locations of `userPub.pem` and `bzinstall.xml`, and the macOS process
      names, were not seen (no macOS official install was available); pass `--install-dir`. The
      `account_id` Glaze displays is `hexAccountId` from `bzdc_synchostinfo.xml` (ASSUMED the same
      id). The first `sync_host_info` from Glaze against production is the first real test of the
-     key-only path. The official client is not known to tolerate Glaze having continued its log:
-     going back to it is not tested.
+     key-only path. The official client tolerates Glaze having continued its log: an official install
+     inherited the computer and uploaded nothing again (P13).
    - **Tests.** `packages/bzengine/tests/inherit_apply.rs` (synthetic state, refusals, scan result,
-     ids), `apps/bzclient/tests/cli.rs`, and `e2e/bzclient-emulator.ts` (`checkInherit`: an
+     ids), `apps/bzclient/tests/cli.rs`, and the `inherit` scenario in `e2e/scenarios/inherit.ts` (an
      "official" state is inherited against the emulator in `backblaze` mode, and the next backup
      uploads only the new and the changed file with continued ids, sealed to the official key).
 

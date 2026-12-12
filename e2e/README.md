@@ -64,9 +64,16 @@ Two comparisons use them:
 
 ## Platforms
 
+A scenario runs everywhere unless it sets `platforms` (then the runner reports it skipped on
+other systems). `node e2e/run.ts list` names every scenario, what it checks and the capture its
+expected shapes come from.
+
 | Scenario | Linux container | macOS host |
 |---|---|---|
 | backup-restore-recovery | yes | yes |
+| batch-timestamps | not restricted | yes |
+| clientversion | not restricted | yes |
+| computer-name | not restricted | yes |
 | daemon (watcher, pause, SIGTERM) | yes (inotify) | yes (FSEvents) |
 | faults | yes, except the 429-from-filecheck check (needs a testimony) | yes |
 | fixtures-clean | yes | yes |
@@ -77,11 +84,16 @@ Two comparisons use them:
 | restore-seeded | yes | yes |
 | signin-json | yes | yes |
 | sizes | yes | yes |
+| takeover-totals | skipped, same reason | yes |
+| upload-targets | not restricted | yes |
+
+"Not restricted" means the scenario sets no `platforms` and the runner will run it on Linux; it was
+not listed per OS when the earlier scenarios were last counted.
 
 macOS-only behaviour (volumes from `statfs`, FSEvents, Full Disk Access) is exercised by the macOS
-host path only (`e2e/run-native`); the Linux run proves the rest on a clean machine. Both were
-run: Linux 183 checks, macOS 219. The request-shape snapshots are kept per OS
-(`tests/snapshots/<scenario>@macos.snap`, `@linux.snap`).
+host path only (`e2e/run-native`); the Linux run proves the rest on a clean machine. The runner
+prints the number of checks. The request-shape snapshots are kept per OS
+(`e2e/request-shapes/tests/snapshots/<scenario>@macos.snap`, `@linux.snap`).
 
 The official client is not run against the emulator yet. The emulator keeps that possible: it
 answers by path and `Host`, and TLS with a CA installed in a Wine prefix can sit in front of it.

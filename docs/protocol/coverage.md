@@ -5,13 +5,14 @@ client (`10.0.4.108x`) and verified against **production** with a real test acco
 scoreboard; the rules are in [spec.md](spec.md), the evidence in
 [capture-log.md](capture-log.md) and [api-verification.md](api-verification.md).
 
-**Production evidence.** The official-client fixture restored byte-for-byte through
-a prepared ZIP. A separate Glaze upload received a pod acknowledgement and was
-decrypted locally. The default-account RSA envelope has since been verified by
-offline decryption of official-client captures. Glaze's production restore still
-requires evidence of restore-tree visibility and byte-exact recovery. The native
-Restore app's B2 sign-in was verified. Its web-session handoff, restore creation,
-and vault response remain open.
+**Production evidence.** Checked 2026-12-11 on a test account ([production results](../approach/protocol-parity.md#production-results-2026-12-11)):
+Glaze registers a computer, uploads small-file batches, medium files and 10 MiB parts, and
+publishes the `bz_done` log as `bz_comb`. The dashboard lists the computer, the web restore tree
+lists its files, and a file restores byte for byte from the web restore, from the official Restore
+App and through `bzclient restore-account`. An official install can inherit a computer whose files Glaze uploaded, and
+Glaze can take over an official install. The official-client fixture also restored through a
+prepared ZIP. Not yet checked: accounts with a private encryption key, and the 30-day re-check
+(due 2027-01-10).
 
 **Version range.** The formats below are unchanged in every macOS client from 8.5.0.686 (Jun 2023)
 to 10.0.4.1082 (Oct 2026); what did change, mostly auth, PEK, registration and self-repair
@@ -30,8 +31,8 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `bzff32x` outer framing, `qbzend`, and JAMCRC trailer | **CAPTURED** and round-tripped | `bzmany2.ts` |
 | Pod acceptance of opaque payloads with `qbzend` | **LIVE** for the test uploads | spec §4 |
 | Default-account RSA envelope and AES-CBC payload | **CAPTURED**, decrypted offline with the escrowed key | [Capture evidence](capture-log.md#backblaze-chunk-encryption) |
-| `bzcomb` / `.bzcf` catalog | **CAPTURED** outer container, inner record and commit semantics open; Glaze doesn't upload it yet | capture-log §6 |
-| `bz_done` v5 lines | Written locally by Glaze (**ASSUMED** flags, thread and filler columns); not yet checked against a real client's file | spec §4, `bzdone.ts`, `conformance/vectors/bzdone-v5.json` |
+| `bzcomb` / `.bzcf` catalog | **LIVE**: container and inner records re-derived from 12 captured combs; Glaze uploads it after each pass and production lists the files | spec §9, capture-log §6 |
+| `bz_done` v5 lines | Written by Glaze and accepted on production; the shapes follow real client logs (a few columns still **ASSUMED**, see spec §4) | spec §4, `bzdone.ts`, `conformance/vectors/bzdone-v5.json` |
 | `bzftp` restore-download framing (prelude/postlude) | **RE**, decoder shipped | `bzftp.ts` |
 
 ## Control plane / auth
@@ -54,11 +55,11 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `filecheck` (backup-state health check and self-heal; not dedup, see [spec §5](spec.md#5-control-plane-summary)) | **CAPTURED** |
 | `upload_batch_of_files` (pod upload) | **LIVE** through pod acknowledgement |
 | `bz_comb_inventory` (catalog list) | **LIVE** |
-| `upload_bzcomb` / `upload_backup_state_extras` / `ul_backup_state_extras` | **CAPTURED** |
-| `upload_to_vault`, `upload_metadata_archive` | **RE** |
-| Glaze-format chunk → pod `result="true"` | **LIVE** for the historical transport test |
-| Glaze default-account envelope for zlib-compressed input | Implemented and tested offline with generated keys |
-| Glaze upload → catalog visibility → Backblaze restore | **Open**. Requires the native inner records, catalog publication, and a production round-trip |
+| `upload_bzcomb` / `upload_backup_state_extras` / `ul_backup_state_extras` | **CAPTURED** and **LIVE** (sent by Glaze after each pass) |
+| `upload_to_vault` (medium files, 10 MiB parts) | **CAPTURED** and **LIVE** (P4, P5) |
+| `upload_metadata_archive` | **RE** |
+| Glaze-format chunk (`0x7d` payload) → pod `result="true"` | **LIVE** for the historical transport test. Glaze no longer writes it |
+| Glaze upload with the official envelope → catalog visibility → Backblaze restore | **LIVE**: P9, P10, P16, P17 |
 
 ## Restore (read)
 
@@ -78,7 +79,7 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 
 | Endpoint | Status |
 |---|---|
-| `inherit_backup_state_*` (`_info[_secure]`, `_download_request`, `_download_one_bzdone`, `_download_commit`, `_client_unfreeze`) | **RE** — transfers backup **state** (`bz_done` catalog) for dedup/continuity, **not** file data to disk |
+| `inherit_backup_state_*` (`_info[_secure]`, `_download_request`, `_download_one_bzdone`, `_download_commit`, `_client_unfreeze`) | `_info_secure`, `_download_request` and `_download_commit` **CAPTURED** (P11, P13, [spec §9](spec.md#what-inherit-backup-state-is-built-from-structure-confirmed)); the rest **RE**. Transfers backup **state** (`bz_done` catalog) for dedup/continuity, **not** file data to disk |
 
 ## Cryptography
 

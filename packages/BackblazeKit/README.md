@@ -47,12 +47,12 @@ library has no controller and no CLI of its own.
 Real fguids (`LiveWire.fguid`) are `4_h<hguid>_f<fileid>_d<date>_m<time>_c<cluster>_v<vault>_t<target>`.
 
 `Bzff32xNative.encodePayload` creates the native default-account envelope with
-zlib, AES-CBC, and RSA-2048 PKCS#1 v1.5. The experimental production push provides
-raw file bytes as the inner input. A pod acknowledgement confirms upload
-acceptance. Native inner records, catalog publication, and Backblaze restore of
-these uploads remain unverified. Shared framing is covered by
-[`conformance/`](../../conformance). The legacy `DatacenterClient` continues to
-serve the emulator path.
+zlib, AES-CBC, and RSA-2048 PKCS#1 v1.5, the same bytes as the Rust and TypeScript codecs.
+This library does not run backups. The Rust engine does, and its uploads in this envelope are
+accepted on production and restore byte for byte
+([production results](../../docs/approach/protocol-parity.md#production-results-2026-12-11)).
+Shared framing is covered by [`conformance/`](../../conformance). The legacy `DatacenterClient`
+continues to serve the emulator path.
 
 ## Layout
 
