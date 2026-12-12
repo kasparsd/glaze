@@ -20,11 +20,11 @@
 
 **The `bz_done` log is separate.** Glaze also keeps the official backup log locally
 ([engine-design.md](engine-design.md#the-bz_done-log)). Recovery doesn't read it: the encrypted
-catalog below is still what rebuilds an index. The log is not uploaded yet, so a lost machine
-loses it. It holds paths in the clear, so it will only ever leave the machine in the official
-encrypted `bz_comb` form. Step 4 of [protocol-parity.md](protocol-parity.md) moves recovery onto
-it once `bz_comb` and the inherit flow are captured. The 2026-12-08 review found both missing, so
-recovery still reads the encrypted catalog.
+catalog below is still what rebuilds an index. On a Backblaze destination the log goes up after each
+pass as the official `bz_comb` (`bzengine::publish`), which is the only form it leaves the machine in:
+it holds paths in the clear. A self-hosted backup doesn't upload it. Step 4 of
+[protocol-parity.md](protocol-parity.md) moves recovery onto the log once the `inherit_backup_state_*`
+download is built; until then recovery reads the encrypted catalog.
 
 ## 1. Key hierarchy (per backup)
 
@@ -223,8 +223,9 @@ the token's host; a token never reaches another host's blobs.
   rely on another Glaze-only call; the official route is the state "inherit backup state" hands over.
 - Recovery from the official catalog. The `bz_done` now reaches the server as `bz_comb`
   (`bzengine::publish`, spec section 9), but Glaze does not yet read it back: no
-  `inherit_backup_state_*` download is implemented, and the production check is pending. The
-  encrypted catalog stays until E5 lands and the check passes (protocol-parity.md, step 4).
+  `inherit_backup_state_*` download is implemented. The production check of the published
+  `bz_comb` passed (P9, P10 in protocol-parity.md). The encrypted catalog stays until the inherit
+  download is built (roadmap B6, protocol-parity.md step 4).
 - Recording the backup's source paths for the recovered machine: after `recover`, run
   `backup <paths>` once.
 
