@@ -42,10 +42,22 @@ if [ "${GLAZE_TEST_LICENSES:-}" = "1" ]; then
   echo "==> TEST BUILD: this app trusts local and staging license servers. Do not ship it."
 fi
 
+# macOS picks an app's look from the SDK it says it was built with. SwiftPM's default build system
+# stamps the deployment target there instead, so macOS 26 and later draw the old controls. Say
+# which SDK this really is.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+SWIFT_FLAGS+=(-Xlinker -platform_version -Xlinker macos
+  -Xlinker "$MACOSX_DEPLOYMENT_TARGET" -Xlinker "$SDK_VERSION")
+
 echo "==> swift build -c release (universal: ${ARCHS[*]})"
 (cd "$HERE" && swift build -c release --arch arm64 --arch x86_64 ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"})
 SWIFT_BIN_DIR="$(cd "$HERE" && swift build -c release --arch arm64 --arch x86_64 ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)"
 SWIFT_BIN="$SWIFT_BIN_DIR/Glaze"
+# A linker that stops honouring the flags above would bring the old look back without a word.
+if otool -l "$SWIFT_BIN" | awk '$1 == "sdk" {print $2}' | grep -qvx "$SDK_VERSION"; then
+  echo "$SWIFT_BIN is not stamped with SDK $SDK_VERSION; macOS would give it the old look." >&2
+  exit 1
+fi
 
 # Use rustup's toolchain when there is one: it carries both Apple targets. A Homebrew rustc has only
 # the host's std, so it can't cross-build the other architecture.

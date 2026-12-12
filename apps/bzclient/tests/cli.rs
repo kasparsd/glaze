@@ -1567,6 +1567,20 @@ fn recorded(state: &std::path::Path) -> Value {
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn sources_check_names_folders_the_scan_skips_whole() {
+    let state = tempdir().unwrap();
+    // The test's own folders are under /private/var/folders; /private/tmp is always skipped.
+    let kept = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    out(bz(state.path()).args(["backup", "--dry-run"]).arg(kept.path()));
+    let s = out(bz(state.path())
+        .args(["sources", "check", "--json", "/private/tmp", "/tmp"])
+        .arg(kept.path()));
+    let v: serde_json::Value = serde_json::from_str(s.lines().last().unwrap()).unwrap();
+    assert_eq!(v["skipped"], json!(["/private/tmp", "/tmp"]), "{s}");
+}
+
 #[test]
 fn sources_set_replaces_sources_and_keeps_excludes_and_dry_run_keeps_them_too() {
     let state = tempdir().unwrap();

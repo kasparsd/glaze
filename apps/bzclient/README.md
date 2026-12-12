@@ -35,6 +35,7 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
             --all runs every prefix)
   push     upload specific files
   sources set <paths...>   replace the recorded folders without scanning or uploading
+  sources check <paths...> say which folders would be skipped whole (--json); changes nothing
   verify   compare local files with the existing backup index
            [paths...] [--check-sha1]
   inherit  take over the official Backblaze client's backup (same hguid, key, fileIds, bz_done);

@@ -96,6 +96,7 @@ public final class SetupCoordinator: ObservableObject {
     /// The two-factor code.
     @Published public var answer = ""
     @Published public private(set) var folders: [String]
+    @Published public private(set) var folderNotes: [String] = []
     @Published public private(set) var recoveryKey: String?
     /// The engine's note about the key on screen (`recovery setup --json` `warning`).
     @Published public private(set) var recoveryWarning: String?
@@ -513,7 +514,20 @@ public final class SetupCoordinator: ObservableObject {
         for p in paths where !folders.contains(p) { folders.append(p) }
     }
 
-    public func removeFolder(_ path: String) { folders.removeAll { $0 == path } }
+    /// Folders from the open panel: covered and always-skipped ones are explained in `folderNotes`.
+    public func addPicked(_ picked: [String]) async {
+        folderNotes = []
+        guard !picked.isEmpty else { return }
+        var skipped: Set<String> = []
+        if let runner {
+            skipped = await FolderSelection.skipped(picked, backup: registration?.backup ?? backupName, runner: runner)
+        }
+        let added = FolderSelection.add(picked, to: folders, skipped: skipped)
+        folders = added.folders
+        folderNotes = added.notes
+    }
+
+    public func removeFolder(_ path: String) { folders.removeAll { $0 == path }; folderNotes = [] }
 
     public func addFolders(from backup: BackupStatus) { addFolders(backup.sources) }
 
@@ -789,7 +803,7 @@ public final class SetupCoordinator: ObservableObject {
         isShowingNotBuilt = false
         choice = .backblaze
         password = ""; codeResent = false
-        backupName = defaultName; displayName = ""; existingBackups = []
+        backupName = defaultName; displayName = ""; existingBackups = []; folderNotes = []
         serverURL = ""; email = ""
         folders = [NSHomeDirectory()]
         registration = nil; recoveryKey = nil; recoveryWarning = nil; recoveryConfirmed = false

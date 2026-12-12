@@ -408,6 +408,15 @@ enum SourcesCmd {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Say which of these folders would be skipped whole (the fixed skip rules and this
+    /// backup's excludes), so nothing in them would be uploaded. Changes nothing.
+    Check {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Print `{"v":1,"skipped":[...]}`, the paths as given.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Which paths a scan/backup/watch covers: explicit paths (recorded in the profile), none (replay
@@ -900,6 +909,9 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         Cmd::Sources {
             cmd: SourcesCmd::Set { paths },
         } => sources_set(&ctx, &paths)?,
+        Cmd::Sources {
+            cmd: SourcesCmd::Check { paths, json },
+        } => sources_check(&ctx, &data_root, &paths, json)?,
         Cmd::Recover {
             server,
             email,
@@ -1801,6 +1813,28 @@ fn sources_set(ctx: &Ctx, paths: &[PathBuf]) -> AnyResult<()> {
         plan.absent.len(),
         meta.excludes.len()
     );
+    Ok(())
+}
+
+/// `sources check`: which folders the scan would skip whole.
+fn sources_check(ctx: &Ctx, data: &Path, paths: &[PathBuf], json: bool) -> AnyResult<()> {
+    let excludes = Excludes::with_defaults(&ctx.profile.meta().excludes, &[data])?;
+    let skipped: Vec<String> = paths
+        .iter()
+        .filter(|p| {
+            let real = std::fs::canonicalize(p).unwrap_or_else(|_| (*p).clone());
+            excludes.is_excluded(&real, true)
+        })
+        .map(|p| p.display().to_string())
+        .collect();
+    if json {
+        println!("{}", serde_json::json!({"v": 1, "skipped": skipped}));
+    } else {
+        for p in &skipped {
+            say!(ctx, "skipped: {p}");
+        }
+        say!(ctx, "{} of {} folder(s) skipped.", skipped.len(), paths.len());
+    }
     Ok(())
 }
 

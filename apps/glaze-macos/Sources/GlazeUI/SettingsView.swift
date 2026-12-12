@@ -180,6 +180,7 @@ struct BackupPage: View {
     let remove: () -> Void
     @State private var selectedFolder: String?
     @State private var removingFolder: String?
+    @State private var folderNotes: [String] = []
 
     var body: some View {
         Form {
@@ -220,7 +221,7 @@ struct BackupPage: View {
         }
         .formStyle(.grouped)
         .navigationTitle(backup.displayName)
-        .onChange(of: backup.name) { _ in selectedFolder = nil }
+        .onChange(of: backup.name) { _ in selectedFolder = nil; folderNotes = [] }
         .alert("Stop backing up this folder?", isPresented: Binding(get: { removingFolder != nil },
                                                                     set: { if !$0 { removingFolder = nil } }),
                presenting: removingFolder) { path in
@@ -283,7 +284,7 @@ struct BackupPage: View {
                 // The form's group is already the frame; a second border would double it.
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .frame(height: CGFloat(min(max(backup.sources.count, 2), 5)) * 34 + 8)
+                .frame(height: folderListHeight(others))
                 .accessibilityLabel("Folders in this backup")
                 HStack(spacing: 6) {
                     Button { addFolders() } label: { Image(systemName: "plus") }
@@ -299,6 +300,7 @@ struct BackupPage: View {
                 }
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
+                ForEach(folderNotes, id: \.self) { NoticeLabel(.attention, $0) }
             }
         } header: {
             Text("Folders")
@@ -311,14 +313,23 @@ struct BackupPage: View {
         }
     }
 
+    /// Fits the rows (two-line ones are taller), scrolling after five.
+    private func folderListHeight(_ others: [BackupStatus]) -> CGFloat {
+        backup.sources.prefix(5).reduce(4) { height, path in
+            height + (BackupStatus.overlap(of: path, in: others) == nil ? 26 : 38)
+        }
+    }
+
     private func addFolders() {
-        let picked = FolderPicker.choose().filter { !backup.sources.contains($0) }
-        guard !picked.isEmpty else { return }
-        Task { await store.setSources(backup.sources + picked, backup: backup.name) }
+        let target = backup
+        FolderPicker.choose { picked in
+            Task { folderNotes = await store.addFolders(picked, to: target) }
+        }
     }
 
     private func removeFolder(_ path: String) {
         selectedFolder = nil
+        folderNotes = []
         Task { await store.setSources(backup.sources.filter { $0 != path }, backup: backup.name) }
     }
 }

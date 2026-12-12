@@ -223,6 +223,15 @@ public final class StatusStore: ObservableObject {
                              success: "Folders saved")
     }
 
+    /// Adds the picked folders to a backup and returns what was left out or merged.
+    public func addFolders(_ picked: [String], to backup: BackupStatus) async -> [String] {
+        guard let runner, !picked.isEmpty else { return [] }
+        let skipped = await FolderSelection.skipped(picked, backup: backup.name, runner: runner)
+        let added = FolderSelection.add(picked, to: backup.sources, skipped: skipped)
+        if added.folders != backup.sources { await setSources(added.folders, backup: backup.name) }
+        return added.notes
+    }
+
     /// `bzclient --profile <name> remove`: stop backing it up from this Mac. What was uploaded stays,
     /// and the engine moves the keys aside rather than deleting them. Waits for the batch in flight.
     public func removeBackup(_ name: String) async {

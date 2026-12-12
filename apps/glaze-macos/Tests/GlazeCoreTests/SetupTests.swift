@@ -837,3 +837,28 @@ final class FullDiskAccessTests: XCTestCase {
         XCTAssertEqual(Strings.list(["Mail", "Messages", "Photos library"]), "Mail, Messages and Photos library")
     }
 }
+
+final class FolderSelectionTests: XCTestCase {
+    func testAFolderInsideAListedOneIsLeftOutAndExplained() {
+        let r = FolderSelection.add(["/h/Documents"], to: ["/h"])
+        XCTAssertEqual(r.folders, ["/h"])
+        XCTAssertEqual(r.notes, [Strings.folderCovered("/h/Documents", by: "/h")])
+    }
+
+    func testAnOuterFolderReplacesTheOnesInsideIt() {
+        let r = FolderSelection.add(["/h"], to: ["/h/a", "/h/b", "/other"])
+        XCTAssertEqual(r.folders, ["/other", "/h"])
+        XCTAssertEqual(r.notes.count, 2)
+    }
+
+    func testSimilarNamesAndOtherDrivesAreKept() {
+        XCTAssertEqual(FolderSelection.add(["/h/ab"], to: ["/h/a"]).folders, ["/h/a", "/h/ab"])
+        XCTAssertEqual(FolderSelection.add(["/Volumes/Photos"], to: ["/"]).folders, ["/", "/Volumes/Photos"])
+    }
+
+    func testASkippedFolderIsRefused() {
+        let r = FolderSelection.add(["/private/tmp/x"], to: ["/h"], skipped: ["/private/tmp/x"])
+        XCTAssertEqual(r.folders, ["/h"])
+        XCTAssertEqual(r.notes, [Strings.folderSkipped("/private/tmp/x")])
+    }
+}

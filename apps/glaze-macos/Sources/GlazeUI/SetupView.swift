@@ -3,16 +3,24 @@ import AppKit
 import GlazeCore
 
 public enum FolderPicker {
-    /// Directories only, several at once.
-    @MainActor public static func choose() -> [String] {
+    /// Directories only, several at once, as a sheet on the window that asked.
+    @MainActor public static func choose(_ done: @escaping @MainActor ([String]) -> Void) {
         NSApp.activate(ignoringOtherApps: true)
         let p = NSOpenPanel()
-        p.title = "Choose Folders to Back Up"
+        p.message = "Choose the folders to back up."
         p.prompt = "Add"
         p.canChooseFiles = false
         p.canChooseDirectories = true
         p.allowsMultipleSelection = true
-        return p.runModal() == .OK ? p.urls.map(\.path) : []
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            let paths = response == .OK ? p.urls.map(\.path) : []
+            Task { @MainActor in done(paths) }
+        }
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            p.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            p.begin(completionHandler: finish)
+        }
     }
 }
 
@@ -22,7 +30,7 @@ public enum FolderPicker {
 public struct SetupView: View {
     @ObservedObject var setup: SetupCoordinator
     let onClose: () -> Void
-    let pickFolders: @MainActor () -> [String]
+    let pickFolders: @MainActor (@escaping @MainActor ([String]) -> Void) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Field?
     @State private var askingAboutKey = false
@@ -31,7 +39,7 @@ public struct SetupView: View {
 
     /// `onClose` runs when the sheet should go away: finished, or cancelled.
     public init(setup: SetupCoordinator, onClose: @escaping () -> Void = {},
-                pickFolders: @escaping @MainActor () -> [String] = FolderPicker.choose) {
+                pickFolders: @escaping @MainActor (@escaping @MainActor ([String]) -> Void) -> Void = FolderPicker.choose) {
         self.setup = setup; self.onClose = onClose; self.pickFolders = pickFolders
     }
 
@@ -443,8 +451,9 @@ public struct SetupView: View {
                     }
                 }
                 if setup.folders.isEmpty { Text("No folders chosen").foregroundStyle(.secondary) }
+                ForEach(setup.folderNotes, id: \.self) { NoticeLabel(.attention, $0) }
                 HStack {
-                    Button("Add Folder…") { setup.addFolders(pickFolders()) }
+                    Button("Add Folder…") { pickFolders { paths in Task { await setup.addPicked(paths) } } }
                     if !setup.existingBackups.isEmpty {
                         Menu("Same Folders As") {
                             ForEach(setup.existingBackups) { b in

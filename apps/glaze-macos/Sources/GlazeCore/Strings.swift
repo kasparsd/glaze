@@ -149,6 +149,14 @@ public enum Strings {
     }
 
     /// The confirmation before taking one folder out of a backup (Settings › Backups).
+    public static func folderSkipped(_ path: String) -> String {
+        "“\((path as NSString).abbreviatingWithTildeInPath)” wasn’t added: Glaze always skips it, so nothing in it would be uploaded."
+    }
+
+    public static func folderCovered(_ path: String, by outer: String) -> String {
+        "“\((path as NSString).abbreviatingWithTildeInPath)” is already covered by “\((outer as NSString).abbreviatingWithTildeInPath)”."
+    }
+
     public static func removeFolderDetail(_ path: String, backup: BackupStatus) -> String {
         let verb = backup.isBackblaze ? "uploading" : "backing up"
         let name = (path as NSString).abbreviatingWithTildeInPath
