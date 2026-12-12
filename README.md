@@ -14,11 +14,11 @@ Personal Backup protocol, reverse-engineered from the official client
 ## What it looks like
 
 Design mocks of the Glaze client: the menu bar or tray menu, the app window and Settings on one desktop per platform.
-Only the macOS menu bar extra, setup and Restore Files windows are built; the macOS Settings window is Future and the
-Windows and Linux apps are not built yet. Every surface, state and setup step is in [docs/mocks.md](docs/mocks.md); the
+On macOS the menu bar extra, the setup window, the Restore Files window and a first Settings window (backups and their
+folders) are built; the app-wide Settings panes are Future. The Windows and Linux apps are not built yet. Every surface, state and setup step is in [docs/mocks.md](docs/mocks.md); the
 interactive mocks are in [`apps/mocks`](apps/mocks/README.md).
 
-**macOS**: menu bar extra, Restore Files window, Settings window (Future)
+**macOS**: menu bar extra, Restore Files window, Settings window (app-wide panes are Future)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mocks/showcase/macos-dark.png">
@@ -93,7 +93,9 @@ Running a glaze server for a family (durability, backing the server up, systemd/
 Each app has its own README with details:
 [emulator](apps/emulator/README.md) ·
 [Rust client](apps/bzclient/README.md) ·
-[Swift](packages/BackblazeKit/README.md).
+[macOS app](apps/glaze-macos/README.md) ·
+[Swift](packages/BackblazeKit/README.md) ·
+[end-to-end tests](e2e/README.md). The full index is [docs/README.md](docs/README.md).
 The engine exists once, in Rust: [docs/approach/one-engine.md](docs/approach/one-engine.md).
 
 ## The engine (why rebuild it)
@@ -106,12 +108,13 @@ bounded-parallel. Design: [`docs/approach/engine-design.md`](docs/approach/engin
 
 ## Protocol status
 
-Production testing reached pod acknowledgement for a Glaze upload and restored a
-separate official-client file byte-for-byte. Glaze implements the recovered
-Backblaze default-account encryption envelope. A file Glaze
-uploaded restores byte for byte through Backblaze's web restore and its Restore
-App. See the [wire
-specification](docs/protocol/spec.md#4-payload-formats-and-pod-acceptance) and
-[coverage](docs/protocol/coverage.md). The wire format is the same in every macOS client
-from 8.5.0.686 (2023) to 10.0.4.1082 (2026); the [client revisions](docs/protocol/client-revisions.md)
-doc covers what changed around it.
+On a Backblaze destination Glaze uploads what the official client uploads: the same payload
+envelope, batch and part sizing, fileIds and `bz_done` / `bz_comb` catalog. Checked on production
+with a test account (2026-12-11): the uploads are accepted, Backblaze's web restore lists the files
+and returns them byte for byte, so does the official Restore App, and so does `bzclient
+restore-account`. An official install can inherit a computer Glaze backed up, and Glaze can take
+over an official install. Gaps that remain are in
+[protocol-parity.md](docs/approach/protocol-parity.md); the wire rules are in the
+[spec](docs/protocol/spec.md) and the scoreboard in [coverage](docs/protocol/coverage.md). The wire
+format is the same in every macOS client from 8.5.0.686 (2023) to 10.0.4.1082 (2026); the
+[client revisions](docs/protocol/client-revisions.md) doc covers what changed around it.
