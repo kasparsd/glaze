@@ -75,7 +75,10 @@ Backblaze is verified ([production results](protocol-parity.md#production-result
   targets per pass, a primary and a fallback per slot, a refused batch goes at once to the
   fallback, and a batch refused by both ends the pass (`--max-failures`, default 1). A pass
   that ends with files waiting says `NOT FINISHED` and exits 1; the daemon retries after 120 s.
-  Every batch has its own timestamp. Details: [protocol-parity.md](protocol-parity.md) (R9, R26).
+  Every batch has its own timestamp. Up to four batches are in flight, one per slot
+  (`bzengine::flight`): stamps are issued in batch order, a batch is recorded only after every
+  earlier one is resolved, and a byte budget bounds memory. Details:
+  [protocol-parity.md](protocol-parity.md) (R9, R26, R29).
 
 ### Resumable large-file uploads
 

@@ -25,12 +25,13 @@
 //!   official client (its author says files under 100 MB are read into RAM once). The largest
 //!   batch is therefore [`Sizing::large_min`] bytes of plaintext (100 MiB), and sealing it holds
 //!   about four copies at its peak: the plaintext, the zlib stream, the ciphertext and the
-//!   framed chunk. The bound is the number of batches in flight times the largest batch. The
-//!   pipeline ([`crate::app::seal_pipeline`]) lets at most one batch seal while one uploads and
-//!   a queue of one or two wait between them. [`UploadJob::max_batch_wire_len`] sizes that queue: two
-//!   when every batch is small, one when a batch can be large. So 100 MiB files cost about
-//!   `4 + 1 + 1 + 1` batch sizes at worst, around 700 MiB, and a pass over small files and 10 MiB
-//!   parts stays under 100 MiB. Small and large files never reach the worst case.
+//!   framed chunk. Up to four batches are in flight ([`crate::flight`]), so the pass keeps a
+//!   byte budget ([`crate::flight::INFLIGHT_BYTES`], 192 MiB of planned batch size): the reading
+//!   thread ([`crate::app::seal_pipeline`]) takes each batch's planned bytes before it reads it and
+//!   the batch gives them back when it is resolved. One batch always goes, so a 100 MiB file
+//!   still does, with fewer others beside it; four ordinary batches (up to 15 MB) always fit. At
+//!   most two batches are compressed and encrypted at once. A batch that has finished waits to be
+//!   recorded without its payload.
 //! * **Commit / reject** ([`commit_batch`], [`reject_batch`]): record accepted chunks; a file is
 //!   marked uploaded only when *all* of its chunks — possibly spread over several batches — were
 //!   accepted. A [`SealedBatch`] is self-contained, so sealing can run on a worker thread ahead

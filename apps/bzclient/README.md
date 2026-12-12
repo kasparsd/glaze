@@ -59,7 +59,7 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
-defaults to cores - 1. `backup`, `watch`, `push` and `daemon` take `--dry-run`, `--max-failures` and `--post-client-info`.
+defaults to cores - 1. `backup`, `watch`, `push` and `daemon` take `--dry-run`, `--max-failures`, `--batches-in-flight` and `--post-client-info`.
 On a Backblaze destination, `--post-client-info` turns on the hourly update check
 (`clientversion.xml`). It is off by default because the official client attaches a report about
 the computer (`bzpostinfo`) to it, and Glaze uploads that only when asked (protocol-parity R27).
@@ -71,6 +71,9 @@ an earlier upload is not sent again); it is not a setting.
 
 A pass follows the official client's target policy: it fetches four upload targets once, sends
 each batch to its slot's target, and sends a refused batch at once to the slot's fallback target.
+Up to four batches are on the wire at once, one per slot, as the official client has;
+`--batches-in-flight` (1 to 4, default 4) lowers that. Batches are recorded in order, however they
+finish, and the memory they hold is capped (192 MiB of planned batch size).
 If both refuse, the pass fetches targets once more and ends; the batch waits for the next pass.
 `--max-failures` (default 1, as the official client) is how many such batches in a row end the
 pass. Each batch gets its own timestamp, as the official client's does.
