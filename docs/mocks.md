@@ -33,7 +33,7 @@ This is the gallery's **Showcase** view.
 
 ### macOS
 
-Menu bar extra (Implemented), Restore Files window (Implemented), Settings window (Future).
+Menu bar extra (Implemented), Restore Files window (Implemented), Settings window (Implemented for backups; General, Performance and Activity are Future).
 
 | Light | Dark |
 |---|---|
@@ -107,7 +107,9 @@ With more than one backed-up folder (here an external drive), the window opens o
 
 ![Restore Files window, folder list](mocks/macos/restore/folder-list.png)
 
-### Settings window · Future
+### Settings window · Implemented (partly)
+
+The sidebar of backups, each with its Destination and Folders, Add Backup and Remove Backup… are built (`SettingsView.swift`). The General, Performance and Activity panes and per-backup exclusions are **Future**: designed here, not built.
 
 The sidebar lists the app-wide panes, then one page per backup with its destination, folders and exclusions.
 
@@ -117,8 +119,8 @@ The sidebar lists the app-wide panes, then one page per backup with its destinat
 
 |  |  |  |
 |---|---|---|
-| ![General](mocks/macos/settings/general.png)<br>General | ![Performance](mocks/macos/settings/performance.png)<br>Performance | ![Activity](mocks/macos/settings/activity.png)<br>Activity |
-| ![Backup, folders](mocks/macos/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/macos/settings/backups-exclusions.png)<br>Backup, exclusions |  |
+| ![General](mocks/macos/settings/general.png)<br>General (Future) | ![Performance](mocks/macos/settings/performance.png)<br>Performance (Future) | ![Activity](mocks/macos/settings/activity.png)<br>Activity (Future) |
+| ![Backup, folders](mocks/macos/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/macos/settings/backups-exclusions.png)<br>Backup, exclusions (Future) |  |
 
 ## Windows
 

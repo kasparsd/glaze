@@ -138,7 +138,7 @@
             <strong>{platformNames[p]}</strong>
             <span class="tag {platformAvailability[p] === 'implemented' ? 'implemented' : 'pending'}">{availabilityShort[platformAvailability[p]]}</span>
             <span class="what">{p === 'macos'
-              ? 'Menu bar extra (Implemented), Restore Files window (Implemented) and Settings window (Future).'
+              ? 'Menu bar extra (Implemented), Restore Files window (Implemented) and Settings window (Implemented: backups, folders, recovery key, Remove Backup; General, Performance and Activity are Future).'
               : p === 'windows' ? 'Tray flyout and Settings window. No native app yet.' : 'Top bar indicator and Preferences window. No native app yet.'}</span>
           </figcaption>
           <div class="show-stage" style:aspect-ratio="{showcaseSize.w} / {showcaseSize.h}">

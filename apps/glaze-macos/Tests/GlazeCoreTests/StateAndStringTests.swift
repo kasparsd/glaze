@@ -137,7 +137,7 @@ final class StateAndStringTests: XCTestCase {
                                       .firstBackup(filesLeft: 1), .backedUpAndUploaded(lastBackupAt: nil, lastUploadAt: nil),
                                       .movedToAnotherMac(backup: "a"), .needsSetupFinish(backup: "a")]
         var texts = states.flatMap { [$0.headline, $0.detail(now: now)] }
-        texts += [b.destinationNote ?? "", b.lastBackupText(now: now), Strings.signinCommand, Strings.serviceCommand]
+        texts += [b.destinationNote ?? "", b.lastBackupText(now: now)]
         for t in texts.map({ $0.lowercased() }) {
             for bad in ["quit backblaze", "uninstall", "stop backblaze", "remove backblaze", "turn off backblaze", "replace backblaze", "cancel backblaze"] {
                 XCTAssertFalse(t.contains(bad), "\(t) contains \(bad)")

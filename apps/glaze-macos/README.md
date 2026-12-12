@@ -33,6 +33,12 @@ A first run asks what you want to do. Taking over from the Backblaze app runs
 drives `bzclient signin --json` and then `sources set <folders>` and `service install`
 (`GlazeCore/Signin.swift`, `SetupCoordinator.swift`, `GlazeUI/SetupView.swift`).
 
+## Snapshot limits
+
+Snapshot windows are never active, so the default button (`.borderedProminent`, Return) is drawn white like the
+other buttons, radio buttons black and the title bar grey. Real windows draw them in the accent colour. The code
+is the same; only the renderer is limited. Menu states are text, not images.
+
 ## Backblaze destinations
 
 Restore of Glaze uploads from Backblaze is verified

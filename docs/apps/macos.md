@@ -84,12 +84,12 @@ screen:
 
 ## Future (designed, not built)
 
-Kept as design. The mocks keep the Settings window, tagged **Future** in the gallery.
+Kept as design. The Settings window is partly built (a sidebar of backups with Destination, Folders and Remove Backup…); its mock is tagged **Implemented** and marks General, Performance, Activity and Exclusions as Future.
 
 - **App window** (Overview, Restore, Activity). Launching Glaze would open Overview, so status survives a
   hidden menu bar item. Restore would become a file browser with versions.
-- **Settings window.** A sidebar window with General, Account (a Destination pane), Folders & Drives,
-  Exclusions, Performance. Today folders are chosen at setup, and nothing else is configurable.
+- **Settings window, the rest.** Built today: a backups sidebar, each backup's Destination and Folders, the
+  recovery key and Remove Backup…. Still design: General, Performance, Activity and Exclusions.
 - **Setup steps:** Full Disk Access with a System Settings deep link, Open at Login (SMAppService), naming
   the computer or continuing an existing backup.
 - **Pause durations** (For 1 Hour, For 8 Hours, Until Tomorrow, Until I Resume); today Pause Backups pauses

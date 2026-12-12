@@ -11,6 +11,12 @@ import GlazeUI
 // toolbar, search field, inspector) are the real ones. No drawn look-alikes.
 // GLAZE_SNAPSHOT_LEGACY=1 sets `glazeLegacyStyle`: it flips the choices the views make themselves.
 // It cannot make the OS draw its pre-26 controls: on a newer system the controls are still that system's.
+// Known limitation: the windows are never really active (no focus, off screen), so AppKit draws every
+// accent-filled control in its inactive look: the default button (`.borderedProminent` +
+// `.keyboardShortcut(.defaultAction)`) is white like the others, radio buttons are black, and the title bar
+// is grey. Tried and not enough: activating the app, a key window on screen, `\.controlActiveState = .key`.
+// The views are right (one prominent default button per page); the real app draws the blue default button.
+// Don't swap in drawn buttons to make the images look right (AGENTS.md, rule 5).
 // Its windows stay off screen and it never takes focus. The tool must run outside a sandbox (in a sandbox the windows render empty). See docs/approach/macos-app.md.
 Strings.displayLocale = Locale(identifier: "en_US") // reproducible images
 Strings.displayTimeZone = TimeZone(identifier: "UTC")!
