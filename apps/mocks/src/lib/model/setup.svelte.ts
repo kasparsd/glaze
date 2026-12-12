@@ -22,7 +22,7 @@ export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done
  * Why the window is open: the full setup, resuming a half-finished one, changing folders, a new recovery key, or
  * (Future) getting at another computer's backup.
  */
-export type Purpose = 'setup' | 'add' | 'finish' | 'edit-folders' | 'new-key' | 'restore';
+export type Purpose = 'setup' | 'add' | 'finish' | 'new-key' | 'restore';
 export type Choice = 'glaze' | 'backblaze';
 /** The first-run answer to “What would you like to do?”. Takeover is offered in place of backup when the Backblaze app is installed. */
 export type Intent = 'backup' | 'takeover' | 'restore' | 'replace';
@@ -48,7 +48,6 @@ export const setupJumps = [
   ...setupSteps.slice(2),
   { id: 'finishing', label: 'Folders (starting the backup)' },
   { id: 'finish-folders', label: 'Finish setup (resume at folders)' },
-  { id: 'edit-folders', label: 'Choose Folders…' },
   { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
   { id: 'new-key', label: 'New Recovery Key (shown)' },
   { id: 'new-key-warning', label: 'New Recovery Key (with warning)' },
@@ -326,7 +325,6 @@ class SetupStore {
     this.pendingAdd = null;
     this.purpose = mode ?? 'setup';
     if (mode === 'finish') this.step = 'folders';
-    else if (mode === 'edit-folders') this.step = 'folders';
     else if (mode === 'new-key') this.step = 'new-key-intro';
     else this.step = mode ? 'signin' : 'welcome';
     this.intent = this.backblazeApp ? 'takeover' : 'backup';
@@ -423,7 +421,6 @@ class SetupStore {
       case 'welcome':
       case 'welcome-takeover': this.step = 'welcome'; break;
       case 'finish-folders': this.purpose = 'finish'; this.step = 'folders'; this.folders = ['~']; break;
-      case 'edit-folders': this.purpose = 'edit-folders'; this.step = 'folders'; this.folders = ['~/Documents', '~/Pictures']; break;
       case 'new-key-intro': this.purpose = 'new-key'; this.step = 'new-key-intro'; break;
       case 'new-key': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; break;
       case 'new-key-warning': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; this.recoveryWarning = catalogRepublishPending; break;
@@ -452,7 +449,6 @@ class SetupStore {
     if (this.step === 'code' && this.error) return 'code-error';
     if (this.step === 'folders' && this.busy) return 'finishing';
     if (this.step === 'folders' && this.purpose === 'finish') return 'finish-folders';
-    if (this.step === 'folders' && this.purpose === 'edit-folders') return 'edit-folders';
     if (this.step === 'new-key-intro') return 'new-key-intro';
     if (this.step === 'recovery-key' && this.purpose === 'new-key') return this.recoveryWarning ? 'new-key-warning' : 'new-key';
     return this.step;

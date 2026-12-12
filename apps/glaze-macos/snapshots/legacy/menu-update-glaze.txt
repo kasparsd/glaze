@@ -1,20 +1,10 @@
   Your files are backed up  (dimmed)
-  Backed up 5 minutes ago  (dimmed)
-----
-  Mum's MacBook  (dimmed)
-  Backed up 5 minutes ago  (dimmed)
-----
-  This Mac's backup engine is newer than Glaze. Update  (dimmed)
-  Glaze to see everything.  (dimmed)
+  Mum's MacBook · Backed up 5 minutes ago  (dimmed)
+  Update Glaze to see everything (Settings › Updates)  (dimmed)
 ----
   Back Up Now
   Pause Backups
   Restore Files…
-  Open Logs…
-----
-  Choose Folders…
-  New Recovery Key…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

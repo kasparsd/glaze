@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- No Windows references: builds and tests on macOS and Linux too. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>Glaze.Core</RootNamespace>
+  </PropertyGroup>
+  <!-- The status scenarios are the language-neutral conformance files (one source of truth): they
+       are embedded here and read back by Fixtures. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../../../conformance/app-status/*.json"
+                      LogicalName="app-status/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -92,6 +92,10 @@ pub struct PassReport {
     pub target_fetches: usize,
     pub bytes: u64,
     pub changed: usize,
+    /// Files that could not be opened or read (they stay queued; see [`PreparedBatch::unreadable`]).
+    pub unreadable: usize,
+    /// The first of them, with the system's reason.
+    pub last_unreadable: Option<(String, String)>,
     pub stopped_early: bool,
     /// The caller asked the pass to stop ([`BackupOptions::stop`]); pending files remain.
     pub interrupted: bool,
@@ -452,6 +456,7 @@ fn record_if_complete(ix: &Index, report: &PassReport) -> Result<()> {
         || report.stopped_early
         || report.interrupted
         || report.changed > 0
+        || report.unreadable > 0
     {
         return Ok(());
     }

@@ -513,21 +513,6 @@ final class SetupSafetyTests: XCTestCase {
         XCTAssertEqual(try lines(), ["access --json", "--profile Mac sources set \(NSHomeDirectory()) /tmp/Photos", "service install"])
     }
 
-    func testEditFoldersUsesTheExistingCommandAndLeavesTheRunningDaemonAlone() async throws {
-        let c = SetupCoordinator(runner: try runner(""), backupName: "x", homeFolder: "/h")
-        c.resume(report: report(sources: ["/a", "/b"], running: true), request: .editFolders(backup: "Mac"), pending: nil)
-        XCTAssertEqual(c.step, .folders)
-        XCTAssertEqual(c.purpose, .editFolders(backup: "Mac"))
-        XCTAssertEqual(c.folders, ["/a", "/b"])
-        c.removeFolder("/a"); c.addFolders(["/c"])
-        c.continueFromFolders()
-        await c.accessTask?.value
-        await c.finishTask?.value
-        XCTAssertEqual(c.step, .done)
-        // The daemon notices recorded-source changes itself: no `service install`.
-        XCTAssertEqual(try lines(), ["access --json", "--profile Mac sources set /b /c"])
-    }
-
     static let newKeyJSON = #"echo '{"v":1,"recovery_key":"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567","retired_keys":1,"catalog_published":true,"warning":null,"future":1}'"#
 
     func testNewRecoveryKeyWarnsThenRunsRecoverySetupJsonAndHoldsTheKey() async throws {

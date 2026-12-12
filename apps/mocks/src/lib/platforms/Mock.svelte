@@ -106,7 +106,7 @@
   {:else if Desktop}
     {#if surface === 'menubar'}
       <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
-        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onbackups={openBackups} onadd={() => addBackup()} onupdates={() => open('updates')} />{/snippet}
+        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onbackups={openBackups} onadd={() => addBackup()} onupdates={() => open('updates')} onlicense={() => open('license')} />{/snippet}
       </Desktop>
     {:else if surface === 'restore'}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>

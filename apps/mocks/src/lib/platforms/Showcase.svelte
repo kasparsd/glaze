@@ -20,6 +20,7 @@
   import MacSettings from '../screens/settings/MacSettings.svelte';
   import { backupsView } from '../model/backups.svelte';
   import { store } from '../model/store.svelte';
+  import { isLicenseScenario } from '../model/license.svelte';
   import { setup, type Purpose } from '../model/setup.svelte';
   import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
@@ -32,7 +33,7 @@
   providePlatform(platform);
 
   // svelte-ignore state_referenced_locally
-  let pane = $state<PaneId>(store.scenario === 'multiple' ? 'backups' : 'general');
+  let pane = $state<PaneId>(store.scenario === 'multiple' ? 'backups' : platform === 'macos' && isLicenseScenario(store.scenario) ? 'license' : 'general');
   let trayOpen = $state(true);
   const s = $derived(status(platform));
   const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
@@ -52,7 +53,7 @@
 <div class="p-root p-{platform} mock" class:dark>
   <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
     {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={() => {}} onadd={() => addBackup()}
-      onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} onupdates={() => onpane('updates')} />{/snippet}
+      onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} onupdates={() => onpane('updates')} onlicense={() => onpane('license')} />{/snippet}
     <div class="layout {platform}">
       <div class="settings">
         {#if platform !== 'macos'}

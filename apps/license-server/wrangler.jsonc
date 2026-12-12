@@ -1,0 +1,66 @@
+// psss-licenses: supporter licenses for every Psss app. See docs/approach/licensing.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "psss-licenses",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Logs keep request URLs but not their query strings: /manage/open?t=… and /thanks?session_id=…
+  // carry one-time secrets. Our own console calls never log them either.
+  "observability": { "enabled": true, "redact_query_string": true },
+  // The portal's address. Uncomment once psss.app is on Cloudflare; `wrangler deploy` then creates
+  // the DNS record and certificate for my.psss.app. Kept off until then so a deploy can't fail on it.
+  // "routes": [{ "pattern": "my.psss.app", "custom_domain": true }],
+  // Fill in the real id after `wrangler d1 create psss-licenses`.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "psss-licenses",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Cloudflare Email Service. The sender domain must be onboarded in Email Sending.
+  // Locally (wrangler dev, tests) sends are simulated and logged, never delivered.
+  "send_email": [{ "name": "EMAIL" }],
+  // Per-IP limits (Workers Rate Limiting; counted per Cloudflare location, so approximate).
+  // Mail: POST /recover and POST /manage. Checkout: GET /buy/* (each creates a Stripe session).
+  // Refresh: POST /v1/refresh (apps call it about once a day).
+  "ratelimits": [
+    { "name": "LIMIT_MAIL", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_BUY", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LIMIT_REFRESH", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // Where this Worker is reachable; used for links in emails and Stripe return URLs.
+    "PUBLIC_URL": "https://my.psss.app",
+    // The maker's website: the cancel URL and the home page redirect.
+    "SITE_URL": "https://psss.app",
+    "MAIL_FROM": "thanks@psss.app",
+    "MAIL_FROM_NAME": "Psss",
+    "SUPPORT_EMAIL": "hello@psss.app",
+    "STRIPE_API_VERSION": "2026-04-22.dahlia",
+    // "true": Stripe Managed Payments (Stripe is the merchant of record).
+    // "false": plain Billing with automatic tax; we are the seller. See the plan before switching.
+    "STRIPE_MANAGED_PAYMENTS": "true",
+    // Psss apps that licenses can cover. The key is the app's stable product id (it goes in
+    // tokens, so never rename one); name and URL scheme can change with the app.
+    "PRODUCTS": {
+      "backups": { "name": "Glaze", "url_scheme": "glaze" }
+    },
+    // Plans sold. "products" lists product ids, or ["*"] for every Psss app (also future ones).
+    // Seats are stated in the terms and shown in the apps, never enforced. A plan id is in
+    // every token sold under it: add new plans rather than changing what an id means.
+    "PLANS": {
+      "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_personal_placeholder" },
+      "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_family_placeholder" }
+    },
+    // Every public key that may have signed a token in the wild, by kid (base64url, raw 32 bytes).
+    // Must include the kid of LICENSE_SIGNING_KEY. Never remove a kid the apps still accept.
+    "LICENSE_PUBLIC_KEYS": "{}"
+  }
+  // Secrets (wrangler secret put …):
+  //   LICENSE_SIGNING_KEY    private Ed25519 JWK with "kid" (npm run keygen)
+  //   STRIPE_KEY             restricted key: Checkout Sessions, Customer portal, Customers,
+  //                          Subscriptions, Invoices (write where needed)
+  //   STRIPE_WEBHOOK_SECRET  whsec_… of the /webhooks/stripe endpoint
+}

@@ -1,0 +1,45 @@
+<Page
+    x:Class="Glaze.App.Settings.PerformancePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <TextBlock Text="Right now" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,8,0,4" />
+            <controls:SettingsCard Header="Average CPU" Description="Idle, watching for changes">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;" /></controls:SettingsCard.HeaderIcon>
+                <TextBlock Text="0.4%" Style="{StaticResource SubtitleTextBlockStyle}" />
+            </controls:SettingsCard>
+
+            <TextBlock Text="Speed" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="When uploading" Description="Uses up to half your cores at background priority. Recommended.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEC4A;" /></controls:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="160" SelectedIndex="1" AutomationProperties.Name="When uploading">
+                    <ComboBoxItem Content="Gentle" />
+                    <ComboBoxItem Content="Balanced" />
+                    <ComboBoxItem Content="Fast" />
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Limit upload speed">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE898;" /></controls:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="160" SelectedIndex="0" AutomationProperties.Name="Limit upload speed">
+                    <ComboBoxItem Content="No limit" />
+                    <ComboBoxItem Content="5 Mbit/s" />
+                    <ComboBoxItem Content="20 Mbit/s" />
+                    <ComboBoxItem Content="50 Mbit/s" />
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <TextBlock Text="Pause automatically" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard Header="On battery power" Description="Resumes when you plug in.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEBAA;" /></controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="True" AutomationProperties.Name="On battery power" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="On metered connections" Description="Phone hotspots and capped plans.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE701;" /></controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="True" AutomationProperties.Name="On metered connections" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

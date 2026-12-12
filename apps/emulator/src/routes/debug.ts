@@ -21,13 +21,18 @@ import { accountForInstall } from '../auth/sessions.ts';
 import * as authStore from '../auth/store.ts';
 import { publicUrl } from '../lib/http.ts';
 
-/** `delays`: every request to `path` (on `pod`, when given) waits `ms` before it is handled. */
-interface Delay { path: string; pod?: number; ms: number }
-let delays: Delay[] = [];
 /** Requests being handled now, and the most at once since the last reset. */
 let inflight = 0;
 let peakInflight = 0;
-interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string }
+/**
+ * `mode` makes a transport fault instead of an HTTP answer (MODELLED; what a real network does is not captured):
+ *  - `drop`: the connection is closed before anything is read from it (the request never gets an answer)
+ *  - `dropAfter`: the request is handled in full (the batch is stored, the catalog written), then the connection is closed
+ *    without the answer: the client cannot tell whether the server has it
+ *  - `truncate`: the answer's headers promise the whole body, half of it is sent, the connection is closed
+ *  - `delay`: the answer comes `delayMs` late (a slow server; a delay past the client's timeout is a timeout)
+ */
+interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string; mode?: 'drop' | 'dropAfter' | 'truncate' | 'delay'; delayMs?: number }
 let faults: Fault[] = [];
 let podCount = 1;
 /**
@@ -145,20 +150,50 @@ function record(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+/**
+ * A `delay` fault holds the request, then lets it meet the next fault that matches (a slow target that
+ * also refuses), so delays and refusals combine; every other mode answers or breaks the connection.
+ */
 function inject(req: Request, res: Response, next: NextFunction): void {
   const pod = (req as Request & { pod?: number }).pod ?? null;
-  const delay = delays.find((d) => d.path === req.path && (d.pod === undefined || d.pod === pod));
-  if (delay) { setTimeout(() => fault(req, res, next, pod), delay.ms); return; }
+  const hit = (x: Fault): boolean => x.path === req.path && (x.pod === undefined || x.pod === pod) && x.times > 0;
+  const slow = faults.find((x) => x.mode === 'delay' && hit(x));
+  if (slow) {
+    if (slow.skip > 0) slow.skip--; else {
+      slow.times--;
+      const e = (res as Response & { journalEntry?: Entry }).journalEntry;
+      if (e) e.fault = true;
+      setTimeout(() => fault(req, res, next, pod), slow.delayMs ?? 1000);
+      return;
+    }
+  }
   fault(req, res, next, pod);
 }
 
 function fault(req: Request, res: Response, next: NextFunction, pod: number | null): void {
-  const f = faults.find((x) => x.path === req.path && (x.pod === undefined || x.pod === pod) && x.times > 0);
+  const f = faults.find((x) => x.mode !== 'delay' && x.path === req.path && (x.pod === undefined || x.pod === pod) && x.times > 0);
   if (!f) return next();
   if (f.skip > 0) { f.skip--; return next(); }
   f.times--;
   const e = (res as Response & { journalEntry?: Entry }).journalEntry;
   if (e) e.fault = true;
+  if (f.mode === 'drop') { req.socket.destroy(); return; }
+  if (f.mode === 'dropAfter') {
+    res.end = ((): Response => { req.socket.destroy(); return res; }) as typeof res.end;
+    return next();
+  }
+  if (f.mode === 'truncate') {
+    const end = res.end.bind(res) as (chunk?: unknown) => Response;
+    res.end = ((chunk?: unknown): Response => {
+      if (chunk === undefined || chunk === null || typeof chunk === 'function') { req.socket.destroy(); return res; }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      if (!res.headersSent) res.setHeader('content-length', String(buf.length));
+      res.write(buf.subarray(0, Math.max(1, Math.floor(buf.length / 2))), () => req.socket.destroy());
+      void end;
+      return res;
+    }) as typeof res.end;
+    return next();
+  }
   if (f.type === 'xml') {
     res.status(f.status).type('text/xml').send(f.body ?? `<?xml version="1.0" encoding="UTF-8" ?><content><response result="false" reason="${f.reason ?? 'internal_error'}"/></content>`);
   } else {
@@ -175,22 +210,26 @@ r.get('/debug/requests', (_req: Request, res: Response) => res.json(journal));
 r.get('/debug/accepted-fguids', (_req: Request, res: Response) => res.json(live.acceptedFguidList()));
 r.get('/debug/concurrency', (_req: Request, res: Response) => res.json({ inflight, peak: peakInflight }));
 r.post('/debug/reset', (_req: Request, res: Response) => {
-  faults = []; delays = []; inflight = 0; peakInflight = 0; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
+  faults = []; inflight = 0; peakInflight = 0; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
 });
+
+/** Every write token expires at once: what a client finds after its machine slept past its session. */
+r.post('/debug/expire-tokens', (_req: Request, res: Response) => res.json({ expired: live.expireWriteTokens() }));
 
 /**
  * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], delays?: [{path, pod?, ms}], uploadTargets?: n, distinctTargets?: bool}`.
- * `delays` makes every request to `path` (on one `pod`) wait `ms` first: a slow target.
+ * `delays` is shorthand for a `mode: 'delay'` fault that never runs out: a slow target.
  * The next `times` requests to `path` (after `skip` good ones) get `status`. `type` defaults to xml for
  * `/api/` paths (the pods and control plane answer XML) and json otherwise.
  */
 r.post('/debug/faults', (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; delays?: Delay[]; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
-  if (b.replace !== false) { faults = []; delays = []; }
-  for (const d of b.delays ?? []) if (d.path && Number.isFinite(d.ms)) delays.push({ path: d.path, pod: d.pod, ms: d.ms });
+  const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; delays?: Array<{ path: string; pod?: number; ms: number }>; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
+  if (b.replace !== false) faults = [];
+  // Sugar for a standing `delay` fault (one mechanism): every request to `path` (on one `pod`) waits `ms`.
+  for (const d of b.delays ?? []) if (d.path && Number.isFinite(d.ms)) faults.push({ path: d.path, pod: d.pod, status: 0, mode: 'delay', delayMs: d.ms, times: 1e9, skip: 0 });
   for (const f of b.faults ?? []) {
-    if (typeof f.path !== 'string' || typeof f.status !== 'number') return void res.status(400).json({ error: 'path and status are required' });
-    faults.push({ path: f.path, pod: f.pod, status: f.status, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });
+    if (typeof f.path !== 'string' || (typeof f.status !== 'number' && !f.mode)) return void res.status(400).json({ error: 'path and status (or mode) are required' });
+    faults.push({ path: f.path, pod: f.pod, status: f.status ?? 0, mode: f.mode, delayMs: f.delayMs, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });
   }
   if (typeof b.uploadTargets === 'number') podCount = Math.max(1, Math.min(8, b.uploadTargets));
   if (typeof b.distinctTargets === 'boolean') { distinctTargets = b.distinctTargets; podCvts.clear(); }

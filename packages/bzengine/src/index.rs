@@ -368,6 +368,7 @@ impl Index {
              );
              CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);",
         )?;
+        crate::failpoint::configure(&conn);
         Ok(Index { conn })
     }
 
@@ -1816,8 +1817,7 @@ impl Index {
                 )?;
                 // An unfinished newer version of a deleted file is never finished.
                 self.abandon_partial(path, now)?;
-                // No `-` line yet: the official client writes none in the pass after a
-                // deletion (see `log_due_deletions`).
+                // No `-` line yet: it waits for the grace (see `log_due_deletions`).
                 Ok(true)
             }
         }
@@ -2057,6 +2057,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn index_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();

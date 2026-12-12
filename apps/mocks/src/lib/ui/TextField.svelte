@@ -1,15 +1,16 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   let {
-    value = $bindable(''), placeholder = '', type = 'text', icon, label,
-  }: { value?: string; placeholder?: string; type?: string; icon?: string; label?: string } = $props();
+    value = $bindable(''), placeholder = '', type = 'text', icon, label, rows, invalid = false,
+  }: { value?: string; placeholder?: string; type?: string; icon?: string; label?: string; rows?: number; invalid?: boolean } = $props();
 </script>
 
 <label class="g-field">
   {#if label}<span class="label">{label}</span>{/if}
-  <span class="wrap">
+  <span class="wrap" class:invalid class:multi={!!rows}>
     {#if icon}<Icon name={icon} size={14} />{/if}
-    <input {type} {placeholder} bind:value />
+    {#if rows}<textarea {rows} {placeholder} aria-invalid={invalid} bind:value></textarea>
+    {:else}<input {type} {placeholder} bind:value />{/if}
   </span>
 </label>
 
@@ -21,6 +22,10 @@
     border-radius: var(--r-sm); background: var(--control-bg); border: 1px solid var(--control-border); color: var(--text-2);
   }
   .wrap:focus-within { outline: 3px solid var(--accent-soft); border-color: var(--accent); }
+  .wrap.multi { padding: 6px 9px; align-items: flex-start; }
+  .wrap.invalid { border-color: var(--error); }
+  textarea { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); font: inherit; resize: none; }
+  textarea::placeholder { color: var(--text-3); }
   input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); }
   input::placeholder { color: var(--text-3); }
   :global(.p-windows) .wrap { border-bottom: 1px solid var(--text-3); }

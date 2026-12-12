@@ -124,7 +124,7 @@ for (const s of ['backed-up', 'backing-up', 'first-backup', 'paused', 'needs-att
 trayShot('macos', 'backed-up', true, 'macos/menubar/backed-up-dark.png');
 
 for (const step of ['signin', 'password-error', 'code', 'code-sms', 'code-error', 'recovery-key', 'folders', 'finishing',
-  'finish-folders', 'edit-folders', 'new-key-intro', 'new-key', 'new-key-warning']) {
+  'finish-folders', 'new-key-intro', 'new-key', 'new-key-warning']) {
   windowShot(`macos/setup${q('not-set-up', false, step)}`, `macos/setup/${step}.png`);
 }
 windowShot(`macos/setup${q('not-set-up', true, 'signin')}`, 'macos/setup/signin-dark.png');

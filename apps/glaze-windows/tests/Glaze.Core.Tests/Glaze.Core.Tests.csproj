@@ -1,0 +1,12 @@
+<Project Sdk="MSTest.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Glaze.Core/Glaze.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Real output of bzclient status (all backups, as JSON), captured on macOS (engine 0.1.0). -->
+    <None Include="TestData/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

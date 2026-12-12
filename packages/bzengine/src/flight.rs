@@ -479,6 +479,16 @@ pub(crate) async fn run_flights<W: Wire>(
                         received += 1;
                         let p = Arc::new(p);
                         report.changed += p.changed().len();
+                        // Can't be read at all: not "changed". Health names the file and the
+                        // reason, and the file stays queued, so a fixed permission is picked up by
+                        // the next pass.
+                        for (path, reason) in p.unreadable() {
+                            ix.mark_unreadable(path, reason)?;
+                            report.unreadable += 1;
+                            report
+                                .last_unreadable
+                                .get_or_insert_with(|| (path.clone(), reason.clone()));
+                        }
                         // Saved parts that no longer match their file: start that file over next pass.
                         for path in p.torn() {
                             ix.abandon_partial(path, chrono::Utc::now().timestamp())?;
@@ -523,7 +533,10 @@ pub(crate) async fn run_flights<W: Wire>(
                 }
                 Resolved::Accepted(sealed, a) => {
                     let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
+                    // The pod has the batch; the index does not yet (test point).
+                    crate::failpoint::hit("batch.accepted");
                     upload::commit_batch(ix, &sealed, &a.fguid, &a.target.cvt, &failed_now)?;
+                    crate::failpoint::hit("batch.committed");
                     sync_log(report);
                     report.batches_ok += 1;
                     report.bytes += a.bytes;

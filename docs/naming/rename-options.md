@@ -2,6 +2,13 @@
 
 Date: 2026-12-11. Answers [rename-brief.md](rename-brief.md).
 
+> **Decision 2026-12-12: Psss is the maker brand.** `psss.app` is the maker, store and license
+> brand for every app (this one and a planned password manager); licenses are shared across apps
+> ([licensing.md](../approach/licensing.md)). The product's own name is still open. Leaning
+> toward a name presented as "<name>, from Psss" rather than "Psss Backups", so a problem with
+> the Backblaze side can't dent trust in the password manager. Clear "Psss" as a trademark
+> (classes 9 and 42, EU and US) before launch.
+
 **This is not legal clearance.** It is a first pass using web searches. Before committing to a
 name, run a real trademark search (USPTO, EUIPO, UK IPO) in classes 9 and 42, and check the
 domains, App Store, GitHub org and npm/crates names directly.

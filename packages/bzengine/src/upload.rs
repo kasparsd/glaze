@@ -170,6 +170,10 @@ pub struct SealedBatch {
     /// reads differently from when it was accepted). The caller abandons that progress with
     /// [`Index::abandon_partial`], so the next pass starts the file over.
     pub torn: Vec<String>,
+    /// Paths that could not be opened or read (permission denied, a failing disk): not the same
+    /// as `changed`. They remain queued; the caller records them ([`Index::mark_unreadable`]) so
+    /// health names the file and the reason.
+    pub unreadable: Vec<(String, String)>,
 }
 
 impl SealedBatch {
@@ -614,6 +618,7 @@ impl UploadJob {
         let mut kept: Vec<(ChunkSpec, Vec<u8>)> = Vec::with_capacity(specs.len());
         let mut changed = Vec::new();
         let mut torn = Vec::new();
+        let mut unreadable = Vec::new();
         for spec in specs {
             if self.changed.contains(&spec.source) || skip.contains(&spec.source) {
                 continue;
@@ -638,11 +643,16 @@ impl UploadJob {
                     self.hashers.entry(spec.source).or_default().update(&buf);
                     kept.push((spec, buf));
                 }
-                Err(_) => {
+                Err(e) => {
                     self.changed.insert(spec.source);
                     self.hashers.remove(&spec.source);
                     kept.retain(|(s, _)| s.source != spec.source);
-                    changed.push(self.files[spec.source].path.clone());
+                    let path = self.files[spec.source].path.clone();
+                    if is_unreadable(&e) {
+                        unreadable.push((path, e.to_string()));
+                    } else {
+                        changed.push(path);
+                    }
                 }
             }
         }
@@ -738,6 +748,7 @@ impl UploadJob {
             changed,
             torn,
             permit: None,
+            unreadable,
         })
     }
 
@@ -746,6 +757,15 @@ impl UploadJob {
     pub fn planned_len(&self, batch: usize) -> usize {
         self.plan[batch].encoded_len
     }
+}
+
+/// A read error that says nothing about the file changing: it can't be opened or read at all
+/// (permission denied, Operation not permitted from a privacy prompt, a failing disk). A file
+/// that vanished or changed under the reader is `changed` instead.
+fn is_unreadable(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotFound, UnexpectedEof};
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        || (e.raw_os_error().is_some() && !matches!(e.kind(), NotFound | UnexpectedEof))
 }
 
 /// One chunk of a [`PreparedBatch`]: its plaintext and what its `bz_done` line and index record
@@ -784,6 +804,7 @@ pub struct PreparedBatch {
     /// The share of the pass's memory budget this batch holds until it is dropped
     /// ([`crate::flight::Budget`]).
     permit: Option<crate::flight::Permit>,
+    unreadable: Vec<(String, String)>,
 }
 
 impl PreparedBatch {
@@ -806,7 +827,8 @@ impl PreparedBatch {
         !self.items.is_empty() || !self.dedups.is_empty()
     }
 
-    /// The batch's own timestamp (`YYYYMMDDHHMMSS`), fixed when it was prepared.
+    /// The batch's own timestamp (`YYYYMMDDHHMMSS`), fixed when it was prepared; its fguid and
+    /// chunk headers carry it.
     #[must_use]
     pub fn stamp(&self) -> &str {
         &self.stamp
@@ -822,6 +844,12 @@ impl PreparedBatch {
     #[must_use]
     pub fn torn(&self) -> &[String] {
         &self.torn
+    }
+
+    /// Paths that could not be opened or read, with the system's reason. They remain queued.
+    #[must_use]
+    pub fn unreadable(&self) -> &[(String, String)] {
+        &self.unreadable
     }
 
     /// Seal the batch for upload target `target`, whose cvt is `cvt`: compress, encrypt and
@@ -927,6 +955,7 @@ impl PreparedBatch {
             completed: self.completed.clone(),
             changed: self.changed.clone(),
             torn: self.torn.clone(),
+            unreadable: self.unreadable.clone(),
         };
         if sealed.wire_len() > self.planned_len {
             return Err(Error::Other(
@@ -1092,6 +1121,7 @@ pub fn commit_batch(
     } else if !dirty.is_empty() {
         index.mark_catalog_dirty(&dirty.into_iter().collect::<Vec<_>>())?;
     }
+    crate::failpoint::hit("commit.before");
     tx.commit()?;
     Ok(())
 }

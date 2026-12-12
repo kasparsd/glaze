@@ -25,7 +25,7 @@ Swift: FSEvents) reports only what changed, debounced, so idle CPU ≈ 0. A one-
 A file deleted from disk is tombstoned, not forgotten. `files.deleted_at` holds the time a scan
 (or a watcher event) found it gone. The row, its versions and its chunks stay, so `ls` still lists
 the file and restore still works. The `bz_done` `-` line is not written at the scan: the official
-client checks once in 24 hours and writes the lines of every file gone by then, and so does Glaze
+line is written once the tombstone is 24 hours old, so a file that returns sooner never gets one
 (`Index::log_due_deletions`, spec §4).
 
 - **When.** After a full scan that walked every present source and met no error

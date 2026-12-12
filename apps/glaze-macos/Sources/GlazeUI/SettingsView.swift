@@ -7,31 +7,42 @@ import GlazeCore
 public struct SettingsView: View {
     @ObservedObject var store: StatusStore
     @ObservedObject var updates: UpdateController
+    @ObservedObject var license: LicenseController
     let version: String
+    let licenseDraft: LicenseDraft?
+    /// The window's height; a snapshot of a long page passes a taller one.
+    let height: CGFloat
     @State private var removing: BackupStatus?
     @State private var showsUpdates = false
+    @State private var showsLicense = false
     @Environment(\.openWindow) private var openWindow
 
     /// A sidebar row: one backup, or Updates.
-    enum Pane: Hashable { case backup(String), updates }
+    enum Pane: Hashable { case backup(String), updates, license }
 
-    public init(store: StatusStore, updates: UpdateController? = nil, version: String = AppVersion.display(),
-                showsUpdates: Bool = false) {
+    public init(store: StatusStore, updates: UpdateController? = nil, license: LicenseController? = nil,
+                version: String = AppVersion.display(), showsUpdates: Bool = false, showsLicense: Bool = false,
+                licenseDraft: LicenseDraft? = nil, height: CGFloat = 500) {
+        self.licenseDraft = licenseDraft
+        self.height = height
         self.store = store
         self.updates = updates ?? .none
+        self.license = license ?? .none
         self.version = version
         _showsUpdates = State(initialValue: showsUpdates)
+        _showsLicense = State(initialValue: showsLicense)
     }
 
     private var backups: [BackupStatus] { store.registeredBackups }
     private var selected: BackupStatus? { backups.first { $0.name == store.selectedBackup } ?? backups.first }
 
     private var selection: Binding<Pane?> {
-        Binding(get: { showsUpdates ? .updates : selected.map { .backup($0.name) } },
+        Binding(get: { showsLicense ? .license : showsUpdates ? .updates : selected.map { .backup($0.name) } },
                 set: { pane in
                     switch pane {
-                    case .updates: showsUpdates = true
-                    case .backup(let name): showsUpdates = false; store.selectedBackup = name
+                    case .updates: showsUpdates = true; showsLicense = false
+                    case .license: showsLicense = true; showsUpdates = false
+                    case .backup(let name): showsUpdates = false; showsLicense = false; store.selectedBackup = name
                     case nil: break
                     }
                 })
@@ -41,7 +52,9 @@ public struct SettingsView: View {
         NavigationSplitView {
             sidebar
         } detail: {
-            if showsUpdates {
+            if showsLicense {
+                LicensePage(license: license, draft: licenseDraft)
+            } else if showsUpdates {
                 UpdatesPage(updates: updates, version: version, now: store.now())
             } else if let backup = selected {
                 BackupPage(store: store, backup: backup) { removing = backup }
@@ -57,12 +70,15 @@ public struct SettingsView: View {
                 empty
             }
         }
-        .frame(width: 720, height: 500)
+        .frame(width: 720, height: height)
         // The menu opens a particular backup by selecting it.
-        .onChange(of: store.selectedBackup) { _ in showsUpdates = false }
+        .onChange(of: store.selectedBackup) { _ in showsUpdates = false; showsLicense = false }
         // The menu's update items and a critical update open this pane.
-        .onAppear { if updates.consumeFocus() { showsUpdates = true } }
-        .onChange(of: updates.focusRequests) { _ in if updates.consumeFocus() { showsUpdates = true } }
+        .onAppear { if updates.consumeFocus() { showsUpdates = true; showsLicense = false } }
+        .onChange(of: updates.focusRequests) { _ in if updates.consumeFocus() { showsUpdates = true; showsLicense = false } }
+        // The menu's Unregistered item and a glaze://license link open Settings › License.
+        .onAppear { if license.consumeFocus() { showsLicense = true; showsUpdates = false } }
+        .onChange(of: license.focusRequests) { _ in if license.consumeFocus() { showsLicense = true; showsUpdates = false } }
         // The buttons here ask for setup; its window takes it from there.
         .onChange(of: store.setupRequest) { request in
             if request != nil { openWindow(id: SetupWindow.id) }
@@ -87,6 +103,7 @@ public struct SettingsView: View {
         List(selection: selection) {
             // App-wide panes first, then the backups (as in the mock's Settings window).
             Label("Updates", systemImage: "arrow.down.circle").tag(Pane.updates)
+            if license.isAvailable { Label("License", systemImage: "heart").tag(Pane.license) }
             Section("Backups") {
                 ForEach(backups) { backup in
                     HStack {
@@ -134,6 +151,7 @@ public struct SettingsView: View {
                 Button("Show Recovery Key…") { store.requestSetup(.showRecoveryKey) }
             }
             Button("Set Up Glaze…") { store.requestSetup(.start) }
+            Button("Open Logs…") { MenuActions.openLogs(dataDirectory: store.dataDirectory) }
         }
         .navigationTitle("Glaze Settings")
     }
@@ -143,7 +161,16 @@ public struct SettingsView: View {
 struct BackupPage: View {
     @ObservedObject var store: StatusStore
     let backup: BackupStatus
+
+    /// Problems other than Full Disk Access, which has its own row.
+    private var otherProblemTexts: [String] {
+        backup.activeProblems(daemonWorking: store.report?.daemon?.isWorking == true)
+            .filter { !$0.isFullDiskAccess }
+            .map { $0.text(backblaze: backup.isBackblaze) }
+    }
     let remove: () -> Void
+    @State private var selectedFolder: String?
+    @State private var removingFolder: String?
 
     var body: some View {
         Form {
@@ -157,7 +184,13 @@ struct BackupPage: View {
             }
             if !backup.problems.isEmpty {
                 Section {
-                    ForEach(backup.problemTexts(daemonWorking: store.report?.daemon?.isWorking == true), id: \.self) { text in
+                    // Full Disk Access gets its own row with the way to fix it.
+                    if backup.hasPermissionProblem {
+                        NoticeRow(.attention, OverallState.needsFullDiskAccess.headline) {
+                            Button(Strings.accessMenuItem) { store.requestSetup(.fullDiskAccess) }
+                        }
+                    }
+                    ForEach(otherProblemTexts, id: \.self) { text in
                         NoticeLabel(.attention, text)
                     }
                 }
@@ -178,6 +211,15 @@ struct BackupPage: View {
         }
         .formStyle(.grouped)
         .navigationTitle(backup.displayName)
+        .onChange(of: backup.name) { _ in selectedFolder = nil }
+        .alert("Stop backing up this folder?", isPresented: Binding(get: { removingFolder != nil },
+                                                                    set: { if !$0 { removingFolder = nil } }),
+               presenting: removingFolder) { path in
+            Button("Remove", role: .destructive) { removeFolder(path) }
+            Button("Cancel", role: .cancel) {}
+        } message: { path in
+            Text(Strings.removeFolderDetail(path, backup: backup))
+        }
     }
 
     private var destination: some View {
@@ -192,6 +234,9 @@ struct BackupPage: View {
                         .disabled(backup.hasNoSources || backup.isMoved)
                 }
             }
+            LabeledContent("Logs") {
+                Button("Open Logs…") { MenuActions.openLogs(dataDirectory: store.dataDirectory) }
+            }
             Button("Copy to Another Destination…") { store.requestSetup(.addBackup(copyingFoldersFrom: backup.name)) }
                 .disabled(backup.hasNoSources)
         } header: {
@@ -199,26 +244,72 @@ struct BackupPage: View {
         }
     }
 
+    /// The standard editable list (HIG: Lists and tables): + adds folders, − removes the selected one.
+    /// Each change is saved at once with `sources set`; nothing here waits for a Save button.
     private var folders: some View {
         let others = store.registeredBackups.filter { $0.name != backup.name }
-        return Section("Folders") {
-            ForEach(backup.sources, id: \.self) { path in
-                Label {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                        if let also = BackupStatus.overlap(of: path, in: others) {
-                            Text(also).font(.caption).foregroundStyle(.secondary)
+        let canEdit = !backup.isMoved && !store.isWorking
+        return Section {
+            if backup.hasNoSources {
+                // Setup stopped before any folder was chosen: finishing it also starts the service.
+                Text("No folders chosen").foregroundStyle(.secondary)
+                Button("Choose Folders…") { store.requestSetup(.finishSetup(backup: backup.name)) }
+                    .disabled(backup.isMoved)
+            } else {
+                List(selection: $selectedFolder) {
+                    ForEach(backup.sources, id: \.self) { path in
+                        Label {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                                if let also = BackupStatus.overlap(of: path, in: others) {
+                                    Text(also).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: path.hasPrefix("/Volumes/") ? "externaldrive" : "folder")
                         }
+                        .tag(path)
                     }
-                } icon: {
-                    Image(systemName: path.hasPrefix("/Volumes/") ? "externaldrive" : "folder")
                 }
+                // The form's group is already the frame; a second border would double it.
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .frame(height: CGFloat(min(max(backup.sources.count, 2), 5)) * 34 + 8)
+                .accessibilityLabel("Folders in this backup")
+                HStack(spacing: 6) {
+                    Button { addFolders() } label: { Image(systemName: "plus") }
+                        .help("Add Folder…")
+                        .accessibilityLabel("Add Folder")
+                        .disabled(!canEdit)
+                    Button { if let f = selectedFolder { removingFolder = f } } label: { Image(systemName: "minus") }
+                        .help(backup.sources.count <= 1 ? Strings.foldersFooter.lastFolder : "Remove Folder…")
+                        .accessibilityLabel("Remove Folder")
+                        .disabled(!canEdit || selectedFolder == nil || backup.sources.count <= 1)
+                    Spacer(minLength: 0)
+                    if store.isWorking { ProgressView().controlSize(.small) }
+                }
+                .buttonStyle(.borderless)
+                .labelStyle(.iconOnly)
             }
-            if backup.hasNoSources { Text("No folders chosen").foregroundStyle(.secondary) }
-            Button(backup.hasNoSources ? "Choose Folders…" : "Change Folders…") {
-                store.requestSetup(backup.hasNoSources ? .finishSetup(backup: backup.name) : .editFolders(backup: backup.name))
+        } header: {
+            Text("Folders")
+        } footer: {
+            if !backup.hasNoSources {
+                FormFooter([backup.isBackblaze ? Strings.foldersFooter.backblaze : Strings.foldersFooter.backup,
+                            backup.sources.count <= 1 ? Strings.foldersFooter.lastFolder : nil]
+                    .compactMap { $0 }.joined(separator: " "))
             }
-            .disabled(backup.isMoved)
         }
+    }
+
+    private func addFolders() {
+        let picked = FolderPicker.choose().filter { !backup.sources.contains($0) }
+        guard !picked.isEmpty else { return }
+        Task { await store.setSources(backup.sources + picked, backup: backup.name) }
+    }
+
+    private func removeFolder(_ path: String) {
+        selectedFolder = nil
+        Task { await store.setSources(backup.sources.filter { $0 != path }, backup: backup.name) }
     }
 }

@@ -43,10 +43,15 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
            [--verify-sha1] [--json] [--samples N]. Stop the official client first.
   takeover continue a backup whose state was copied from another Mac on this one
   daemon   supervise every backup that has recorded folders (event-driven, rescan every 6 h);
-           one per data directory
+           one per data directory. --log-file <path> logs there (rotated at ~5 MB);
+           --log-in-data is --log-file <data>/logs/daemon.log, for a service definition that
+           can't hold a home path (the agent plist inside Glaze.app)
   pause / resume   stop or allow the daemon starting new passes
   service install | uninstall | restart | status   the login service (LaunchAgent, systemd
-           user unit). restart is a no-op ("not running") when the service isn't loaded
+           user unit). restart is a no-op ("not running") when the service isn't loaded. On macOS
+           the Glaze app registers its own agent from a plist inside Glaze.app (SMAppService):
+           status and restart treat a loaded net.glaze.agent (the app's) with no file in
+           ~/Library/LaunchAgents as installed ("registered by the Glaze app")
   access   which places macOS protects this process can read (Mail, Messages, Safari, Photos
            library): readable, refused (EPERM) or not there (ENOENT, inconclusive). --json prints
            {"v":1,"full_disk_access":true|false|null,"places":[{id,name,path,readable}]}

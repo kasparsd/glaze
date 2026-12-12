@@ -1,0 +1,16 @@
+{
+  "status": null,
+  "now": "2025-12-08T15:20:00Z",
+  "fetchError": "Glaze couldn't read the backup status (bzclient.exe was not found)",
+  "expected": {
+    "kind": "needs-attention",
+    "headline": "Needs attention",
+    "detail": "Glaze couldn't read the backup status (bzclient.exe was not found)",
+    "rows": [],
+    "primary": "back-up-now",
+    "primaryLabel": "Back up now",
+    "tone": "warning",
+    "showsPause": true,
+    "canRestore": false
+  }
+}

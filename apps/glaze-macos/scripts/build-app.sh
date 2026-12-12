@@ -8,6 +8,8 @@
 #   GLAZE_BUILD               CFBundleVersion, which Sparkle compares (default: commit count on HEAD)
 #   GLAZE_FEED_URL            the appcast URL (SUFeedURL)
 #   GLAZE_SPARKLE_PUBLIC_KEY  the EdDSA public key (SUPublicEDKey) from Sparkle's generate_keys
+#   GLAZE_SIGN_IDENTITY       codesign identity (name or hash from `security find-identity -v -p codesigning`).
+#                             Unset: ad-hoc signature. Set: inside-out signing with the hardened runtime.
 # Without both GLAZE_FEED_URL and GLAZE_SPARKLE_PUBLIC_KEY the app never checks for updates.
 set -euo pipefail
 
@@ -46,7 +48,7 @@ if command -v rustup >/dev/null 2>&1; then
     export PATH="$TC_BIN:$PATH" RUSTC="$TC_BIN/rustc"
     CARGO="$TC_BIN/cargo"
   fi
-  rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
+  rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
 fi
 
 echo "==> cargo build ($PROFILE) -p bzclient for aarch64 + x86_64"
@@ -78,6 +80,35 @@ echo "==> app icon"
 xcrun actool "$HERE/Resources/AppIcon.icon" --app-icon AppIcon --compile "$APP/Contents/Resources" \
   --platform macosx --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
   --output-partial-info-plist "$HERE/build/icon-info.plist" --errors --warnings >/dev/null
+# The background agent, registered by the app with SMAppService (GlazeCore/LoginService.swift) so
+# System Settings lists it under Glaze. No log path: a bundled plist can't hold the user's home;
+# `daemon --log-in-data` writes <data>/logs/daemon.log. Must exist before signing.
+mkdir -p "$APP/Contents/Library/LaunchAgents"
+cat > "$APP/Contents/Library/LaunchAgents/net.glaze.agent.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>net.glaze.agent</string>
+  <key>BundleProgram</key><string>Contents/Resources/bzclient</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>bzclient</string>
+    <string>daemon</string>
+    <string>--log-in-data</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>90</integer>
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>net.glaze.app</string></array>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Library/LaunchAgents/net.glaze.agent.plist"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -95,6 +126,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>net.glaze.app.license</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>glaze</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
@@ -121,12 +160,29 @@ for f in "$APP/Contents/MacOS/Glaze" "$APP/Contents/Resources/bzclient"; do
   done
 done
 
-# Ad-hoc for now. Developer ID (roadmap M1) signs inside out instead of --deep: Sparkle's XPC
-# services, Autoupdate and Updater.app, then the framework, bzclient and the app, each with
-# --options runtime. Updates need Developer ID: an ad-hoc identity changes with every build, so
-# Full Disk Access would not survive an update.
-echo "==> ad-hoc codesign"
-codesign -s - --force --deep "$APP"
+# Without GLAZE_SIGN_IDENTITY: ad-hoc. Updates need a real identity: an ad-hoc identity changes with
+# every build, so Full Disk Access would not survive an update. With it: inside out instead of
+# --deep (Sparkle's XPC services, Autoupdate and Updater.app, the framework, bzclient, the app), each
+# with the hardened runtime. Notarization, stapling and the DMG are still roadmap M1.
+if [ -z "${GLAZE_SIGN_IDENTITY:-}" ]; then
+  echo "==> ad-hoc codesign"
+  codesign -s - --force --deep "$APP"
+else
+  echo "==> codesign with $GLAZE_SIGN_IDENTITY"
+  SIGN=(codesign -s "$GLAZE_SIGN_IDENTITY" --force -o runtime)
+  # A secure timestamp is for distribution; an Apple Development identity is for local testing.
+  case "$GLAZE_SIGN_IDENTITY" in "Developer ID Application"*) SIGN+=(--timestamp) ;; esac
+  SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+  "${SIGN[@]}" "$SPK/XPCServices/Installer.xpc"
+  "${SIGN[@]}" --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
+  "${SIGN[@]}" "$SPK/Autoupdate"
+  "${SIGN[@]}" "$SPK/Updater.app"
+  "${SIGN[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+  "${SIGN[@]}" -i net.glaze.bzclient "$APP/Contents/Resources/bzclient"
+  "${SIGN[@]}" "$APP"
+  codesign --verify --deep --strict "$APP"
+  codesign -dv "$APP" 2>&1 | grep '^TeamIdentifier' || true
+fi
 plutil -lint "$APP/Contents/Info.plist"
 codesign -v "$APP"
 echo "Built $APP ($VERSION, build $BUILD)"

@@ -1,16 +1,8 @@
   Glaze backups are stopped  (dimmed)
-  Backups are not running.  (dimmed)
-----
-  Mum's MacBook  (dimmed)
-  Backed up 5 hours ago  (dimmed)
+  Mum's MacBook · Backed up 5 hours ago  (dimmed)
 ----
   Start Glaze Backups
   Restore Files…
-  Open Logs…
-----
-  Choose Folders…
-  New Recovery Key…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

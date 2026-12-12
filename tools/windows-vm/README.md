@@ -46,11 +46,35 @@ tools/windows-vm/win.sh fetch 'C:/glaze/apps/glaze-windows/snapshots' ./snapshot
 
 `sync` copies; it doesn't delete files removed on the Mac. Remove `C:\glaze` for a clean copy.
 
-## Not set up yet
+## Developer tools
 
-The developer tools (Rust with the MSVC build tools, the .NET 10 SDK, Git) are a separate step,
-added with the first Windows code. UI tests will need to run in the signed-in desktop session, not
-the SSH session; the runner for that comes with `Glaze.App.UITests`.
+```sh
+make win-provision
+```
+
+Installs Git, Visual Studio Build Tools 2026 (MSVC for ARM64, the Windows SDK and Clang, which the
+`ring` crate needs on ARM64), rustup and the .NET 10 SDK from winget, all arm64 native
+([provision.ps1](provision.ps1)). It skips what is already there and adds components missing from
+an existing Build Tools install, so it's safe to run again. Restart the VM after the first run;
+the Build Tools installer asks for it. The Rust toolchain itself comes from `rust-toolchain.toml` on the
+first `cargo` run in `C:\glaze`. About 10 GB.
+
+UI tests will need to run in the signed-in desktop session, not the SSH session; the runner for that
+comes with `Glaze.App.UITests`.
+
+## GUI apps and screenshots
+
+SSH sessions have no desktop, so a GUI app started from one never appears. `desktop` runs a
+PowerShell command in the session of the user signed in at the console (a one-shot scheduled task
+with an interactive logon), and `screenshot` captures that screen to a PNG on the Mac:
+
+```sh
+tools/windows-vm/win.sh desktop "Start-Process notepad"
+tools/windows-vm/win.sh screenshot shot.png
+```
+
+`GLAZE_VM_DIR='C:\glaze-other'` gives `sync` and `run` a separate copy of the checkout, so two
+agents can build at once without sharing `obj` folders.
 
 ## Files
 
@@ -60,4 +84,6 @@ the SSH session; the runner for that comes with `Glaze.App.UITests`.
 | `glaze-setup.ps1` | First sign-in: guest tools, OpenSSH server (key only, groups by SID so any Windows language works), long paths, no sleep |
 | `make-unattend-iso.sh` | Renders the above into `.build/glaze-unattend.iso` with the SSH public key and the guest tools installer |
 | `create-vm.sh` | Creates the VM through UTM's AppleScript interface and presses the "boot from CD" key |
-| `win.sh` | `ip`, `ssh`, `sync`, `run`, `fetch` |
+| `provision.ps1` | Developer tools (above) |
+| `desktop.ps1` | Runs a command or takes a screenshot in the signed-in desktop session |
+| `win.sh` | `ip`, `ssh`, `sync`, `run`, `fetch`, `provision`, `desktop`, `screenshot` |

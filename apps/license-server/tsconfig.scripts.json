@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "module": "NodeNext", "moduleResolution": "NodeNext", "lib": ["ES2023", "DOM"], "types": ["node"] },
+  "include": ["scripts/**/*.ts", "src/token.ts", "src/base64url.ts"]
+}

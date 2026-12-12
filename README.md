@@ -1,4 +1,10 @@
-# glaze
+<p align="center">
+  <img src="docs/assets/glaze-logo.svg" width="128" height="128" alt="Glaze logo: a glazed muffin in a cup">
+</p>
+
+<h1 align="center">glaze</h1>
+
+<p align="center"><b>A faster, lighter client for Backblaze Personal Backup.</b></p>
 
 A monorepo for an independent, interoperable implementation of the Backblaze
 Personal Backup protocol, reverse-engineered from the official client
@@ -10,6 +16,36 @@ Personal Backup protocol, reverse-engineered from the official client
 
 > Not affiliated with or endorsed by Backblaze. For interoperability and
 > research. See [`docs/`](docs/) for the protocol spec and how it was recovered.
+
+## Why Glaze
+
+Same Backblaze account, same encrypted upload format: files Glaze uploads restore from
+Backblaze's own website and Restore App. What changes is everything on your computer.
+
+| | Official client | Glaze | |
+|---|---:|---:|---|
+| First upload, 20,000 small files (51 MB) | 54 min | **5 min 45 s** | **9× faster** |
+| Check for changes when nothing changed | 100 s | **10 s** | **10× faster** |
+| Speed-test uploads per run | about 26 MB | **0 MB** | **no wasted upload** |
+| Hourly update check and computer report | sent | **not sent** | **less traffic, less shared** |
+
+Measured with the Windows build of each client under Wine in Docker, on the same machine, both
+against production Backblaze,
+2026-12-11 ([benchmark harness](bench/windows/README.md); the full write-up is in progress). The
+Glaze build measured still had a since-fixed bug that made it resend batches, so today's Glaze is
+faster than the table shows.
+
+How it gets there:
+
+- **It notices changes instead of hunting for them.** Glaze listens for file-system events and
+  keeps a local index, so a quiet computer costs almost nothing and a rescan only checks what could
+  have changed.
+- **It uploads what changed, and nothing else.** No speed tests, no hourly report about your
+  computer.
+- **It shows you the truth.** A pass that leaves files waiting says "NOT FINISHED" and exits with
+  an error, instead of looking done.
+- **It's checked against production.** 12,000 files in one test run, 0 refused; uploads, deletions
+  and restores all confirmed on a real account ([parity log](docs/approach/protocol-parity.md)).
 
 ## What it looks like
 

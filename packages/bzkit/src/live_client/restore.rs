@@ -147,7 +147,7 @@ impl LiveClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| BzError::Api(format!("POST {url} failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("POST {url} failed: {}", super::why(&e))))?;
         let status = resp.status().as_u16();
         if let Some(c) = resp
             .headers()
@@ -166,7 +166,7 @@ impl LiveClient {
         let data = resp
             .bytes()
             .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {e}")))?
+            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", super::why(&e))))?
             .to_vec();
         if status != 200 {
             let what = url.rsplit('/').next().unwrap_or(url);
@@ -539,12 +539,12 @@ impl LiveClient {
             .timeout(super::transfer_timeout(super::MAX_RESPONSE_BYTES))
             .send()
             .await
-            .map_err(|e| BzError::Api(format!("GET hunk failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("GET hunk failed: {}", super::why(&e))))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| BzError::Api(format!("read hunk: {e}")))?;
+            .map_err(|e| BzError::Api(format!("read hunk: {}", super::why(&e))))?;
         if status != 200 {
             return Err(BzError::Api(format!("hunk download HTTP {status}")));
         }

@@ -128,3 +128,76 @@ fn a_later_pass_starts_past_every_stamp_the_last_one_sent() {
     let next = ix.next_upload_stamp(WHEN).unwrap();
     assert!(next > last, "{next} must follow {last}");
 }
+
+/// Resilience: the process dies after a pod accepted a batch and before the index recorded it.
+/// A pass notes each batch's stamp before sending it ([`bzengine::backup`] does), so the next pass
+/// starts past it even when the clock has barely moved. Without the note, a replan one second
+/// after the pass began would reuse the in-flight batch's stamp, and a pod that already holds
+/// that fguid refuses the batch.
+#[test]
+fn a_batch_in_flight_when_the_process_died_does_not_share_its_stamp_with_the_next_pass() {
+    let (_dir, ix) = indexed(9); // three batches
+    let mut job = plan(&ix, WHEN);
+    let first = job.seal(0, &HashSet::new()).unwrap();
+    let fguid =
+        livewire::fguid(HGUID, 0, CVT_A, livewire::stamp_time(&first.stamp).unwrap()).unwrap();
+    commit_batch(&ix, &first, &fguid, CVT_A, &HashSet::new()).unwrap();
+    // Batch 1 is sent (and accepted by the pod); the process dies before commit_batch.
+    let in_flight = job.seal(1, &HashSet::new()).unwrap();
+    assert_eq!(
+        in_flight.stamp,
+        stamp_after(&first.stamp, 1),
+        "a burst: one second per batch"
+    );
+
+    // What the pass did not do before: nothing noted, a quick restart reissues the stamp.
+    let unnoted = ix.next_upload_stamp(WHEN + 1).unwrap();
+    assert_eq!(
+        unnoted, in_flight.stamp,
+        "the hazard: the replan lands on the in-flight stamp"
+    );
+
+    // What it does now: the stamp is noted before the send.
+    let (_dir, ix) = indexed(9);
+    let mut job = plan(&ix, WHEN);
+    let first = job.seal(0, &HashSet::new()).unwrap();
+    commit_batch(&ix, &first, &fguid, CVT_A, &HashSet::new()).unwrap();
+    let in_flight = job.seal(1, &HashSet::new()).unwrap();
+    ix.note_upload_stamp(&in_flight.stamp).unwrap();
+    let next = ix.next_upload_stamp(WHEN + 1).unwrap();
+    assert!(
+        next > in_flight.stamp,
+        "{next} must follow the in-flight {}",
+        in_flight.stamp
+    );
+}
+
+fn stamp_after(stamp: &str, seconds: i64) -> String {
+    let at = livewire::stamp_time(stamp).unwrap() + chrono::Duration::seconds(seconds);
+    at.format("%Y%m%d%H%M%S").to_string()
+}
+
+/// Resilience: the clock jumps by hours in either direction (a manual change, a time zone fix, a
+/// wrong battery clock corrected by NTP). Stamps stay strictly increasing, so no fguid repeats.
+#[test]
+fn stamps_stay_increasing_when_the_clock_jumps_back_and_forward_by_hours() {
+    let (_dir, ix) = indexed(3);
+    let mut seen: Vec<String> = Vec::new();
+    // forward 5 h, back 7 h (2 h behind the start), forward 30 h, back 1 s.
+    for now in [
+        WHEN,
+        WHEN + 5 * 3600,
+        WHEN - 2 * 3600,
+        WHEN + 30 * 3600,
+        WHEN + 30 * 3600 - 1,
+    ] {
+        let s = ix.next_upload_stamp(now).unwrap();
+        if let Some(prev) = seen.last() {
+            assert!(&s > prev, "clock {now}: {s} does not follow {prev}");
+        }
+        seen.push(s);
+    }
+    // Stamps run ahead of a clock that went back, and catch up when it passes them again.
+    let after_back = ix.next_upload_stamp(WHEN - 3600).unwrap();
+    assert_eq!(after_back, stamp_after(seen.last().unwrap(), 1));
+}

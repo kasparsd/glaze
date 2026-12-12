@@ -1,14 +1,9 @@
   Uploaded to Backblaze  (dimmed)
-  Uploaded 25 minutes ago  (dimmed)
-----
-  Mum's MacBook — Backblaze  (dimmed)
-  Uploaded 25 minutes ago  (dimmed)
+  Mum's MacBook · Uploaded 25 minutes ago  (dimmed)
 ----
   Back Up Now
   Pause Backups
   Restore Files…  (dimmed)
-  Open Logs…
 ----
   Settings…  ⌘,
-  Check for Updates…
   Quit Glaze  ⌘Q

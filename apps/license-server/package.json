@@ -1,0 +1,35 @@
+{
+  "name": "@psss/license-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Psss supporter licenses, shared by every Psss app: a Cloudflare Worker that takes payments through Stripe (Managed Payments) and issues Ed25519-signed license tokens the apps check offline.",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "local:setup": "node scripts/local.ts setup",
+    "local:license": "node scripts/local.ts license",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply psss-licenses --local",
+    "migrate:remote": "wrangler d1 migrations apply psss-licenses --remote",
+    "test": "vitest run",
+    "typecheck": "wrangler types --strict-vars=false --env-file /dev/null --check && tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
+    "types": "wrangler types --strict-vars=false --env-file /dev/null",
+    "keygen": "node scripts/keygen.ts",
+    "vectors": "node scripts/vectors.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "workerd@1.20261208.1": true,
+    "esbuild@0.28.2": true,
+    "fsevents": false
+  }
+}

@@ -114,20 +114,21 @@ fn rescan(e: &Env) -> ScanReport {
     r
 }
 
-/// Run the daily deletion check now and write the `-` lines that are due. The scan itself
-/// writes none (the official client checks once a day, see `Index::log_due_deletions`).
+/// The moment, a day and a bit after the tombstones the tests make, at which `-` lines are due.
+fn after_grace() -> i64 {
+    chrono::Utc::now().timestamp() + bzdone::DELETION_GRACE_SECS
+}
+
+/// Write the `-` lines that are due once the grace has passed. The scan itself writes none (a
+/// line waits until its tombstone is a day old, see `Index::log_due_deletions`).
 fn late(ix: &Index) {
-    // Forgetting the stamp stands for the day having passed.
-    ix.force_deletion_check().unwrap();
-    ix.log_due_deletions(chrono::Utc::now().timestamp())
-        .unwrap();
+    ix.log_due_deletions(after_grace()).unwrap();
 }
 
 #[test]
-fn a_deletion_is_logged_by_the_daily_check_not_at_the_scan() {
+fn a_deletion_is_logged_after_a_days_grace_not_at_the_scan() {
     let e = env();
     backed_up(&e, &[("a.txt", "alpha")]);
-    // The first pass ran the check and stamped it (nothing was deleted yet).
     let now = chrono::Utc::now().timestamp();
     assert_eq!(e.ix.log_due_deletions(now).unwrap(), 0);
     std::fs::remove_file(e.root.join("a.txt")).unwrap();
@@ -140,18 +141,34 @@ fn a_deletion_is_logged_by_the_daily_check_not_at_the_scan() {
     );
     // Still listed and restorable meanwhile.
     assert!(e.ix.has_restorable(key(&e.root.join("a.txt"))).unwrap());
-    // The check runs once in 24 hours. The first pass already ran it (the stamp is set), so
-    // nothing is due yet; forcing it, as the capture did by moving the stamp back, writes the
-    // line once.
     assert_eq!(
         e.ix.log_due_deletions(now + 3600).unwrap(),
         0,
-        "an hour on: not due"
+        "an hour on: inside the grace"
     );
     assert_eq!(count(&e.ix, Action::Deleted), 0);
     late(&e.ix);
     late(&e.ix);
-    assert_eq!(count(&e.ix, Action::Deleted), 1);
+    assert_eq!(count(&e.ix, Action::Deleted), 1, "written once");
+}
+
+#[test]
+fn each_file_waits_for_its_own_grace() {
+    let e = env();
+    backed_up(&e, &[("a.txt", "alpha"), ("b.txt", "beta")]);
+    let tx = e.ix.begin().unwrap();
+    assert!(e.ix.tombstone(key(&e.root.join("a.txt")), WHEN).unwrap());
+    assert!(e
+        .ix
+        .tombstone(key(&e.root.join("b.txt")), WHEN + 7200)
+        .unwrap());
+    tx.commit().unwrap();
+    let g = bzdone::DELETION_GRACE_SECS;
+    assert_eq!(e.ix.log_due_deletions(WHEN + g - 1).unwrap(), 0);
+    assert_eq!(e.ix.log_due_deletions(WHEN + g).unwrap(), 1, "only a.txt");
+    assert_eq!(e.ix.log_due_deletions(WHEN + g + 3600).unwrap(), 0);
+    assert_eq!(e.ix.log_due_deletions(WHEN + g + 7200).unwrap(), 1, "b.txt");
+    assert_eq!(count(&e.ix, Action::Deleted), 2);
 }
 
 #[test]
@@ -488,7 +505,10 @@ fn a_crash_between_the_tombstone_and_the_log_sync_loses_and_repeats_nothing() {
     let day = |d: &str| {
         std::fs::read_to_string(log.join(format!("bz_done_{d}_0.dat"))).unwrap_or_default()
     };
-    let today = chrono::Utc::now().format("%Y%m%d").to_string();
+    let today = chrono::DateTime::from_timestamp(after_grace(), 0)
+        .unwrap()
+        .format("%Y%m%d")
+        .to_string();
     assert_eq!(day(&today).matches("\t-\t").count(), 0, "not written yet");
 
     let ix = Index::open(&index_path).unwrap();

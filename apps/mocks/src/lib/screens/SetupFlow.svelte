@@ -86,7 +86,6 @@
       case 'folders':
         if (setup.takeoverChecked) return { icon: 'folder', title: 'What should Glaze upload?', sub: 'Files Backblaze already has aren’t sent again. Your whole home folder is a good start.' };
         if (restoring) return { icon: 'folder', title: `Where should the files go?`, sub: `These folders were backed up from “${setup.remote}”. Choose where they live on this ${machine}.` };
-        if (setup.purpose === 'edit-folders') return { icon: 'folder', title: 'Choose folders', sub: setup.isBackblaze ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.' };
         if (setup.purpose === 'finish') return { icon: 'folder', title: setup.isBackblaze ? 'What should Glaze upload?' : 'What should Glaze back up?', sub: 'Your backup is registered, but no folders are chosen yet. Your whole home folder is a good start.' };
         if (setup.purpose === 'add') return { icon: 'folder', title: `What should go in “${setup.name.trim()}”?`, sub: 'A folder can be in more than one backup, so you have a second copy somewhere else.' };
         return { icon: 'folder', title: setup.isBackblaze ? 'What should Glaze upload?' : 'What should Glaze back up?', sub: 'Choose the folders to protect. Your whole home folder is a good start.' };
@@ -150,7 +149,7 @@
 
   /** The backup is being started from the folders page. */
   const starting = $derived(step === 'folders' && setup.busy);
-  const startLabel = $derived(label(setup.purpose === 'edit-folders' ? 'Save' : setup.isBackblaze ? 'Start Upload' : 'Start Backup'));
+  const startLabel = $derived(label(setup.isBackblaze ? 'Start Upload' : 'Start Backup'));
 
   /**
    * In the sheet, each new step or error puts focus where the next keystroke goes: the first
@@ -322,7 +321,7 @@
         <p class="busy" role="status"><Icon name="refresh" size={14} />{setup.finishStatus || 'Working…'}</p>
       {:else if restoring}
         <p class="note">Glaze copies the files from “{setup.remote}” into these folders, then carries on its backup. Only do this if the old computer no longer backs up.</p>
-      {:else if setup.purpose !== 'edit-folders'}
+      {:else}
         <p class="note">{setup.takeoverChecked ? 'Glaze has taken over from the Backblaze app. Don’t start that app again: two apps would damage the backup.' : setup.isBackblaze ? os(setupDoneDetailBackblaze) : `Glaze backs up in the background. Find it in the ${terms[p].tray}.`}</p>
       {/if}
     {:else if step === 'recovery-key'}
@@ -350,7 +349,7 @@
     <div>
       {#if oncancel && !starting && step !== 'done'}
         <button class="btn" disabled={step === 'new-key-intro' && setup.busy} onclick={oncancel}>Cancel</button>
-      {:else if !oncancel && !viewer && ((signingIn && setup.purpose === 'add') || (step === 'folders' && setup.purpose === 'edit-folders') || step === 'new-key-intro')}
+      {:else if !oncancel && !viewer && ((signingIn && setup.purpose === 'add') || step === 'new-key-intro')}
         <button class="btn" disabled={setup.busy} onclick={done}>Cancel</button>
       {/if}
     </div>

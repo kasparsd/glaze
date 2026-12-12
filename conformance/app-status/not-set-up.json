@@ -1,0 +1,15 @@
+{
+  "status": null,
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "not-set-up",
+    "headline": "Glaze isn't set up yet",
+    "detail": "Sign in to start your first backup",
+    "rows": [],
+    "primary": "set-up",
+    "primaryLabel": "Set up Glaze…",
+    "tone": "neutral",
+    "showsPause": false,
+    "canRestore": false
+  }
+}

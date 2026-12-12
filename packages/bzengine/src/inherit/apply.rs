@@ -639,7 +639,7 @@ fn make_plan(req: &ApplyRequest<'_>, store: &Store) -> Result<Plan, ApplyError> 
     let located = locate(req.bzdata)?;
     if located.files.is_empty() {
         problems.push(
-            "the official client has no bz_done log yet: nothing was backed up, nothing to inherit"
+            "the official client has no bz_done log yet: nothing was uploaded, nothing to inherit"
                 .into(),
         );
     }

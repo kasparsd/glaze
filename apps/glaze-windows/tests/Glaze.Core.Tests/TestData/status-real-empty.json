@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "engine_version": "0.1.0",
+  "daemon": {
+    "running": false,
+    "pid": null,
+    "state": "stopped",
+    "paused": false,
+    "started_at": null,
+    "last_error": null,
+    "backups": []
+  },
+  "backups": []
+}

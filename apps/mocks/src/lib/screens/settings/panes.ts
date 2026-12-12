@@ -19,10 +19,12 @@ export const macPanes = [
   { id: 'activity', label: 'Activity', icon: 'list', tone: 'error' },
   // Built (Sparkle, docs/approach/app-updates.md); the three above are Future.
   { id: 'updates', label: 'Updates', icon: 'download', tone: 'none' },
+  // Not built yet (docs/approach/licensing.md): the supporter license.
+  { id: 'license', label: 'License', icon: 'heart', tone: 'none' },
 ] as const;
 
-export type PaneId = (typeof panes)[number]['id'] | 'backups' | 'updates';
+export type PaneId = (typeof panes)[number]['id'] | 'backups' | 'updates' | 'license';
 
 /** Where a pane id lands on macOS: the other platforms' account, folder and exclusion panes belong to a backup. */
 export const macPane = (id: PaneId): (typeof macPanes)[number]['id'] | 'backups' =>
-  id === 'general' || id === 'performance' || id === 'activity' || id === 'updates' ? id : 'backups';
+  id === 'general' || id === 'performance' || id === 'activity' || id === 'updates' || id === 'license' ? id : 'backups';

@@ -1,0 +1,123 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": true,
+      "pid": 4242,
+      "state": "idle",
+      "paused": false,
+      "started_at": 1765120800,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "Home-NAS",
+        "registered": true,
+        "server": "https://nas.local",
+        "label": "Home NAS",
+        "account": "alex@example.com",
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex"
+        ],
+        "files": 120345,
+        "uploaded": 120345,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1765206900,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": []
+      },
+      {
+        "name": "Photos-offsite",
+        "registered": true,
+        "server": "https://backup.dads-house.net",
+        "label": "Photos offsite",
+        "account": "alex@example.com",
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [
+          "C:\\Users\\alex\\Pictures",
+          "E:\\Photos SSD"
+        ],
+        "files": 41000,
+        "uploaded": 41000,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1765200000,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": []
+      },
+      {
+        "name": "Work-documents",
+        "registered": true,
+        "server": "production",
+        "label": "Work documents",
+        "account": "alex@work.example",
+        "destination": "backblaze",
+        "recovery": "unsupported",
+        "sources": [
+          "C:\\Users\\alex\\Documents"
+        ],
+        "files": 3200,
+        "uploaded": 3200,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": 1765205700,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": [
+          {
+            "condition": "unverified",
+            "detail": "Backblaze destination: restore is unverified",
+            "kind": "info"
+          }
+        ]
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "backed-up-and-uploaded",
+    "headline": "Backed up to your server",
+    "detail": null,
+    "rows": [
+      {
+        "id": "Home-NAS",
+        "title": "Home NAS · Backed up 5 minutes ago",
+        "problems": [],
+        "absentDrives": []
+      },
+      {
+        "id": "Photos-offsite",
+        "title": "Photos offsite · Backed up 2 hours ago",
+        "problems": [],
+        "absentDrives": []
+      },
+      {
+        "id": "Work-documents",
+        "title": "Work documents · Uploaded 25 minutes ago",
+        "problems": [],
+        "absentDrives": []
+      }
+    ],
+    "primary": "back-up-now",
+    "primaryLabel": "Back up now",
+    "tone": "working",
+    "showsPause": true,
+    "canRestore": true
+  }
+}

@@ -48,6 +48,7 @@ tokens and keys). Every result below was seen on production, not on the emulator
 | P18 | `clientversion.xml` from Glaze (was R6) | **Pass.** A Glaze pass from the Mac sent the update check (once at start, then hourly, as the official client) and production accepted it (no refusal; a refusal now prints a warning). The official `bzpostinfo` blob is now decoded (an encoded `<info/>` XML, spec); Glaze still sends the plain testimony there (R27) | Production, 2026-12-11 | `70ef4a5` |
 | P19 | Registered computer name (was R5) | **Pass.** `signin --host glaze-r5` registered `glaze-r5_2026_12_11`, and production's computer list (`list_b1_computers`) shows that exact name, the same `<name>_YYYY_MM_DD` form as the official client's computers | Production, 2026-12-11 | `70ef4a5` |
 | P20 | One timestamp per batch (R9 cause) and the official retry policy (R26) | **Pass.** With `BZCLIENT_UPLOAD_TRACE=1` on a new computer: before `8dd1c57`, each target accepted one batch and refused the next with HTTP 500 `interrupted` (3 of 4 batches, 3,003 files left waiting, exit 1). With it, 4 of 4 batches and then 7 of 7 were accepted, batches 4 to 6 on the same targets as 0 to 2: 12,000 files, 0 refused | Production, 2026-12-11 | `17beec0`, `8dd1c57` |
+| P21 | The post-sweep build (`46e1daf`: old-format readers removed, `u00` request number, R20/R22/R24/R25) and Glaze's first `-` (deleted file) lines on production, 2026-12-12, test computer `glaze-r5` | **Pass.** 305 new and edited files in 1 batch, accepted, 0 refused, exit 0; the index written by the pre-sweep build opened without a migration. With the deletion stamp cleared, the same pass wrote 20 `-` lines into `bz_done_20261212` and published the comb; the server accepted it (no error, `comb:20261212` recorded). A second pass with no changes exited 0 and moved `lastbackup` (R24). The account's computer list then showed `glaze-r5` at 12,280 files (12,300 uploaded less the 20 deleted), so the server applied the `-` lines. Not checked: whether the 20 stay restorable as deleted versions |
 
 **What these prove.** Switching works both ways: official client to Glaze (P12), Glaze's uploads visible in and
 restorable from Backblaze's own web restore (P9, P10), and Glaze back to the official client
@@ -468,9 +469,10 @@ Rows whose code or state was removed on 2026-12-12 (each is also an accepted dif
 | I-1b | n/a (research tooling) | the format census in `inherit --dry-run` is gone, `REPORT_VERSION` is 2; the rest of the dry-run stays | no wire effect, no state | a real official log needs comparing with Glaze's assumed values (use a capture) |
 | E-3 | n/a (Glaze emulator endpoint) | `GET /glaze/v1/hosts/<hguid>/max-file-id` removed | nothing in the client called it | none |
 | R25b | n/a (Glaze's own earlier state) | the `bloat:<day>` migration and the other index migrations are removed | no Glaze build ran outside test hosts (user decision, 2026-12-12) | a build ships with such state |
+| D-5a (X1) | one global check per 24 h (`deletion_check_ms`), all `-` lines written together | the stamp, `force_deletion_check` and the batching are removed; a file's `-` line is written once its tombstone is 24 h old, so a file that returns sooner gets none | production applied Glaze's `-` lines and dropped the 20 files from the computer's count (P21); nothing reads the time of a `-` line. An old `deletion_check_ms` row in an index is ignored | production or the website reacts to the time of a `-` line |
 
 Kept on purpose, although the review listed them as RELAX: the retry slot and fallback rules (R26b,
-X2) and the 24 h deletion-check stamp (D-5a, X1) and the compression type-digit rules (G-2a, X3)
+X2) and the compression type-digit rules (G-2a, X3)
 in code, R20 lower-casing, the daily log files and `bz_published.json`, the drive list and the
 extras push. They stay as built until the user asks otherwise.
 

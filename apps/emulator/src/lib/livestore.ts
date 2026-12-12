@@ -301,6 +301,11 @@ export function forgetAcceptedFguids(): void { acceptedFguids.clear(); }
 /** Every fguid accepted since the last reset (test aid: `GET /debug/accepted-fguids`). */
 export function acceptedFguidList(): string[] { return [...acceptedFguids.keys()].map((k) => k.slice(k.indexOf('|') + 1)); }
 
+/** BZ_DEBUG: forget every write token, as if the clients' sessions had all expired (a laptop that slept for a day). */
+export function expireWriteTokens(): number {
+  return Number(conn().db.prepare('DELETE FROM write_tokens').run().changes);
+}
+
 /** One chunk of a batch: its fileId, the header's 14-digit timestamp, its bytes and whole-chunk SHA-1. */
 export interface IncomingChunk { fileId: string; stamp: string; bytes: Buffer; sha1: string }
 

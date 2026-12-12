@@ -1,0 +1,56 @@
+{
+  "status": {
+    "v": 1,
+    "engine_version": "0.1.0",
+    "daemon": {
+      "running": false,
+      "pid": null,
+      "state": "stopped",
+      "paused": false,
+      "started_at": null,
+      "last_error": null
+    },
+    "backups": [
+      {
+        "name": "ALEX-LAPTOP",
+        "registered": true,
+        "server": null,
+        "label": null,
+        "account": null,
+        "destination": "glaze",
+        "recovery": "ready",
+        "sources": [],
+        "files": 0,
+        "uploaded": 0,
+        "pending": 0,
+        "rejected": 0,
+        "deleted": 0,
+        "last_backup_at": null,
+        "last_complete_pass_at": null,
+        "absent_sources": [],
+        "catalog_pending": false,
+        "catalog_pending_since": null,
+        "health": []
+      }
+    ]
+  },
+  "now": "2025-12-08T15:20:00Z",
+  "expected": {
+    "kind": "needs-setup-finish",
+    "headline": "Setup isn't finished",
+    "detail": "Choose the folders to back up to start",
+    "rows": [
+      {
+        "id": "ALEX-LAPTOP",
+        "title": "ALEX-LAPTOP · Not backed up yet",
+        "problems": [],
+        "absentDrives": []
+      }
+    ],
+    "primary": "finish-setup",
+    "primaryLabel": "Finish setting up Glaze…",
+    "tone": "warning",
+    "showsPause": false,
+    "canRestore": true
+  }
+}

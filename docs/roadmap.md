@@ -72,7 +72,7 @@ outside work (captures, accounts, Apple enrolment).
 | # | Item | Priority | Complexity | Status | Notes |
 |---|---|---|---|---|---|
 | M1 | Developer ID signing, hardened runtime, notarization, staple, DMG | P0 | M | Open (owner) | Ad-hoc signing today; Gatekeeper blocks downloads |
-| M2 | `SMAppService` login item from a plist in the bundle; `AssociatedBundleIdentifiers` | P0 | M | Partly done `e636ef0` | `AssociatedBundleIdentifiers` added; `SMAppService` move still open |
+| M2 | `SMAppService` login item from a plist in the bundle; `AssociatedBundleIdentifiers` | P0 | M | Built, live check open | The app registers `Contents/Library/LaunchAgents/net.glaze.agent.plist` with `SMAppService.agent` (`GlazeCore/LoginService.swift`); an older `~/Library/LaunchAgents` install is removed first; outside a bundle it falls back to `service install`. Not yet seen in Login Items on a real Mac |
 | M3 | Confirm on a clean Mac which binary needs Full Disk Access; fix the hint | P0 | S | Open | Needs real hardware |
 | M4 | Runner: timeout and terminate on cancel | P1 | S | Done `5c31f77` | |
 | M5 | `os.Logger` logging; keep decode errors | P1 | S | Done `5c31f77` | |
@@ -108,19 +108,20 @@ LocalSystem service (decided 2026-12-12), signed MSI. These follow the Mac; none
 
 ### Supporter licenses
 
-Plan: [licensing.md](approach/licensing.md). Voluntary $9/year Personal and $18/year Family
+Plan: [licensing.md](approach/licensing.md). Psss is the maker, and one license system serves
+every Psss app (a token lists the apps it covers). Voluntary $9/year Personal and $18/year Family
 licenses, nothing enforced. Stripe Managed Payments takes payments (Stripe is the merchant of
 record); a Cloudflare Worker issues Ed25519-signed tokens the app checks offline; Polar.sh is
 the fallback if our account can't use Managed Payments.
 
 | # | Item | Priority | Complexity | Status | Notes |
 |---|---|---|---|---|---|
-| L1 | Token format, signing key, `conformance/license/` vectors, Swift verifier and state machine | P2 | S | Open | |
-| L2 | `apps/license-server`: Worker, D1, Stripe adapter with Managed Payments, `/buy`, `/thanks`, webhook, email | P2 | M | Open | Needs a domain and Managed Payments turned on for our Stripe account |
-| L3 | macOS Settings › License, `glaze://license` URL scheme, refresh, menu line; mocks | P2 | M | Open | Needs L1 |
-| L4 | `/recover` and `/manage` email links | P2 | S | Open | |
+| L1 | Token format, signing key, `conformance/license/` vectors, Swift verifier and state machine | P2 | S | Built | TypeScript verifier and `npm run keygen` in `apps/license-server`; Swift verifier, states and controller in `GlazeCore`; both pass `conformance/license/v1.json`. No production key yet |
+| L2 | `apps/license-server`: Worker, D1, Stripe adapter with Managed Payments, `/buy`, `/thanks`, webhook, email | P2 | M | Built, not deployed | 83 tests in `workerd` with a fake Stripe, email and rate limiters; per-IP rate limits on `/recover`, `/manage`, `/buy` and `/v1/refresh`; emails link to the https `/license` page; optional display fields in the token. Deploying needs a domain (`my.psss.app`), Managed Payments approved for our Stripe account and the setup in its README |
+| L3 | macOS Settings › License, `glaze://license` URL scheme, refresh, menu line; mocks | P2 | M | Built, not run end to end | Pane with inline entry, menu line, daily refresh, snapshots and mocks; 39 license tests. A `glaze://` link is added at once when no license counts and asks before replacing a supporter or ended one; Check License reports its result; Use a Different License… replaces a stored license. The `glaze://` link and refresh against the local server (`make license-dev`) are untested in a built app |
+| L4 | `/recover` and `/manage` email links | P2 | S | Built | In L2 |
 | L5 | Polar adapter, only if Managed Payments isn't available to us | P3 | M | Open | Fallback; nothing else in the plan changes |
-| L6 | `glaze-license` Rust crate and `bzclient license status --json` for Windows | P3 | S | Open | |
+| L6 | `psss-license` Rust crate and `bzclient license status --json` for Windows | P3 | S | Open | |
 
 ### Proof, process and repo
 

@@ -18,15 +18,19 @@ struct Probe {
     name: &'static str,
     rel: &'static str,
     dir: bool,
+    /// Opening it without Full Disk Access makes macOS ask a question of its own (the Photos
+    /// library asks for Photos permission). Such a place is opened only once every other place is
+    /// readable; until then it is reported as refused if it is there.
+    asks: bool,
 }
 
 /// Places under the home directory that TCC protects. Full Disk Access opens all of them. Since
 /// macOS 27.3 a person can instead allow chosen folders only, so each place is reported on its own.
 const PROBES: &[Probe] = &[
-    Probe { id: "mail", name: "Mail", rel: "Library/Mail", dir: true },
-    Probe { id: "messages", name: "Messages", rel: "Library/Messages", dir: true },
-    Probe { id: "safari", name: "Safari", rel: "Library/Safari/Bookmarks.plist", dir: false },
-    Probe { id: "photos", name: "Photos library", rel: "Pictures/Photos Library.photoslibrary", dir: true },
+    Probe { id: "mail", name: "Mail", rel: "Library/Mail", dir: true, asks: false },
+    Probe { id: "messages", name: "Messages", rel: "Library/Messages", dir: true, asks: false },
+    Probe { id: "safari", name: "Safari", rel: "Library/Safari/Bookmarks.plist", dir: false, asks: false },
+    Probe { id: "photos", name: "Photos library", rel: "Pictures/Photos Library.photoslibrary", dir: true, asks: true },
 ];
 
 /// One protected place and whether this process can read it.
@@ -84,14 +88,40 @@ fn try_read(path: &Path, dir: bool) -> std::io::Result<()> {
     }
 }
 
-/// Every protected place under `home`, each tried on its own.
+/// Every protected place under `home`, each tried on its own. A place that would make macOS ask
+/// (the Photos library) is opened only when every other place is readable: the status poll runs
+/// all the time and must never put up a permission alert.
 #[must_use]
 pub fn places(home: &Path) -> Vec<Place> {
+    places_with(home, try_read)
+}
+
+fn places_with(home: &Path, read: impl Fn(&Path, bool) -> std::io::Result<()>) -> Vec<Place> {
+    let quiet: Vec<Place> = PROBES
+        .iter()
+        .filter(|p| !p.asks)
+        .map(|p| {
+            let path = home.join(p.rel);
+            let readable = classify(&read(&path, p.dir));
+            Place { id: p.id, name: p.name, path, readable }
+        })
+        .collect();
+    let safe_to_open = quiet.iter().all(|p| p.readable != Some(false)) && quiet.iter().any(|p| p.readable == Some(true));
     PROBES
         .iter()
         .map(|p| {
+            if let Some(q) = quiet.iter().find(|q| q.id == p.id) {
+                return q.clone();
+            }
             let path = home.join(p.rel);
-            let readable = classify(&try_read(&path, p.dir));
+            let readable = if safe_to_open {
+                classify(&read(&path, p.dir))
+            } else if path.symlink_metadata().is_ok() {
+                // There, and not openable without the alert: refused for our purposes.
+                Some(false)
+            } else {
+                None
+            };
             Place { id: p.id, name: p.name, path, readable }
         })
         .collect()
@@ -155,7 +185,23 @@ pub fn full_disk_access() -> Option<bool> {
     }
 }
 
-fn dirs_home() -> Option<PathBuf> {
+/// Whether backing up `sources` reaches data only Full Disk Access opens: a source that holds a
+/// protected place (the home folder, `/`, ...) or lies inside one (`~/Library`, the Photos
+/// library). Documents or an external drive don't need it, so Glaze doesn't ask.
+#[must_use]
+pub fn sources_need_full_disk_access(sources: &[String], home: &Path) -> bool {
+    let protected = [home.join("Library"), home.join("Pictures/Photos Library.photoslibrary")];
+    sources.iter().any(|s| {
+        let path = match s.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if s == "~" => home.to_path_buf(),
+            None => PathBuf::from(s),
+        };
+        protected.iter().any(|p| p.starts_with(&path) || path.starts_with(p))
+    })
+}
+
+pub(crate) fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
@@ -194,6 +240,50 @@ mod tests {
         assert_eq!(ids, ["mail", "messages", "safari", "photos"]);
         assert_eq!(p[1].readable, Some(true));
         assert!(p.iter().filter(|x| x.id != "messages").all(|x| x.readable.is_none()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_sources_that_reach_protected_data_need_full_disk_access() {
+        let home = Path::new("/Users/me");
+        let needs = |s: &[&str]| {
+            let v: Vec<String> = s.iter().map(|x| (*x).to_string()).collect();
+            sources_need_full_disk_access(&v, home)
+        };
+        assert!(!needs(&["/Users/me/Documents/bruno", "~/Desktop", "/Volumes/Photos SSD"]));
+        assert!(!needs(&[]));
+        assert!(!needs(&["/Users/me/Pictures/Holiday"]), "Pictures itself isn't protected");
+        assert!(needs(&["/Users/me"]), "the home folder holds Mail and Messages");
+        assert!(needs(&["~"]));
+        assert!(needs(&["/"]));
+        assert!(needs(&["/Users/me/Library/Mail"]));
+        assert!(needs(&["~/Pictures/Photos Library.photoslibrary"]));
+        assert!(needs(&["/Users/me/Pictures"]), "holds the Photos library");
+        assert!(!needs(&["/Users/me/Librarything"]), "whole components only");
+    }
+
+    #[test]
+    fn the_photos_library_is_never_opened_while_anything_is_refused() {
+        // Opening it without Full Disk Access puts up macOS's Photos permission alert.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("Pictures/Photos Library.photoslibrary")).unwrap();
+        let opened = std::cell::RefCell::new(Vec::new());
+        let refuse_mail = |path: &Path, _dir: bool| {
+            opened.borrow_mut().push(path.to_path_buf());
+            if path.ends_with("Library/Mail") { os(libc::EPERM) } else { os(libc::ENOENT) }
+        };
+        let p = places_with(home.path(), refuse_mail);
+        assert!(!opened.borrow().iter().any(|x| x.ends_with("Photos Library.photoslibrary")));
+        assert_eq!(p.iter().find(|x| x.id == "photos").unwrap().readable, Some(false), "there, so refused");
+
+        opened.borrow_mut().clear();
+        let grant_all = |path: &Path, _dir: bool| {
+            opened.borrow_mut().push(path.to_path_buf());
+            if path.ends_with("Library/Mail") { Ok(()) } else { os(libc::ENOENT) }
+        };
+        let p = places_with(home.path(), grant_all);
+        assert!(opened.borrow().iter().any(|x| x.ends_with("Photos Library.photoslibrary")), "opened once access is in");
+        assert_eq!(p.iter().find(|x| x.id == "photos").unwrap().readable, None);
     }
 
     fn place(id: &'static str, readable: Option<bool>) -> Place {

@@ -194,7 +194,7 @@ need no code at all.
 6. Update protocol-parity.md: move every RELAX row into one "Accepted differences" table; keep the
    open production checks (R4, R8, R24, R25a, D-4) as the only open list.
 
-**Status (2026-12-12):** done on the cleanup branch. X4, X5, X6, X7, X9 and the legacy readers are removed; X1, X2, X3, X8 and X10 stay as built. The no-code RELAX rows are recorded in protocol-parity.md under "Accepted differences".
+**Status (2026-12-12):** done on the cleanup branch. X4, X5, X6, X7, X9 and the legacy readers are removed; X2, X3, X8 and X10 stay as built; X1 was done afterwards (per-file 24 h grace, see protocol-parity.md). The no-code RELAX rows are recorded in protocol-parity.md under "Accepted differences".
 
 ## Questions for you
 
