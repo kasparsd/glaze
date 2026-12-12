@@ -174,14 +174,14 @@ Which Glaze backup is compared follows `--data` and `--profile` (no profile mean
 
 Exit 0 means the folder was read, even with unparsed lines. Exit 1 means it could not be read.
 
-### `--json` schema (`v: 1`)
+### `--json` schema (`v: 2`)
 
 One object. Adding a field keeps `v`; renaming, removing or retyping one raises it. FileIds are
 16-digit lowercase hex strings; sizes and counts are numbers.
 
 | Field | Content |
 |---|---|
-| `v`, `kind` | `1`, `"inherit-dry-run"` |
+| `v`, `kind` | `2`, `"inherit-dry-run"` |
 | `read_only`, `note` | `true`, and the sentence that nothing was changed |
 | `source` | `bzdata`, `datacenter`, `os`, `skipped_names` (`bz_done*` names not read) |
 | `bzfileids` | `path`, `state` (`present`/`absent`/`unreadable`), `bytes`, `opened` (always `false`) |
@@ -195,16 +195,10 @@ One object. Adding a field keeps `v`; renaming, removing or retyping one raises 
 | `anomalies` | `reassembly_without_parts`, `part_count_mismatch`, `duplicate_parts`, `abandoned_part_runs`, `reassembly_differs_from_parts` |
 | `disk` | `compared`, `os`, `live_paths`, `foreign`, `not_absolute`, `missing`, `matching`, `differing` (each `count`, `bytes`), `size_same_mtime_differs`, `not_a_file`, `unreadable`, `sha1` (`same`, `content_differs`, `unverifiable_large`, `read_errors`; `null` without `--verify-sha1`), `would_import`, `would_upload` (`count`, `bytes`), `samples[]` |
 | `glaze` | `state` (`compared`/`no_profile`/`unreadable`/`not_requested`), `index`, `error`, `compared`, `same_id`, `unknown_to_glaze`, `different_id` and `id_on_other_path` (`count`, `samples[]`) |
-| `census` | `lines`, `actions` (per action: `lines`, `columns` with each distinct value or shape and its count), `fguid_file_id`, `timestamp_vs_fguid`, `hex_case`, `hguids`, `create_vs_mod`, `deleted_vs_last_version`, `chunk_numbers`, `verdicts[]` (`id`, `item`, `glaze`, `status`, `observed`) |
 
 Paths of the other OS's style (`C:\` on macOS) are `foreign` and are not looked at. A live path
 counts as `matching` when its size and its modification time in milliseconds equal the log's.
 `would_import` is what stage 2 could take over without uploading; `would_upload` is what differs.
-
-Census shapes: `dashes(N)`, `digits(N)`, `hex(N)` (`hex-upper(N)` or `hex-mixed(N)` if a letter
-is not lower case), `text(N)`; a chunkInfo is `k5_n[hex(5)]`, a chunkFileRef `cf[hex(16)]`, an
-fguid its parts, `4_h[..]_f[..]_d[..]_m[..]_c[..]_v[..]_t[..]`. Verdict `status` is `matches`,
-`differs`, `not_seen`, or `unchecked` (the log cannot settle it).
 
 ## Recovery (own server)
 

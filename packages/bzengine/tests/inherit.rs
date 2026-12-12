@@ -158,9 +158,6 @@ fn a_large_file_is_live_once_its_reassembly_line_arrives() {
         (1, 1, 0)
     );
     assert_eq!(r.anomalies.part_count_mismatch, 0);
-    assert_eq!(r.census.chunk_numbers.large_files_completed, 1);
-    assert_eq!(r.census.chunk_numbers.parts_start_at_zero, 1);
-    assert_eq!(r.census.chunk_numbers.reassembly_count_equals_parts, 1);
 }
 
 #[test]
@@ -335,20 +332,13 @@ fn invalid_utf8_and_a_missing_final_newline_are_reported() {
 }
 
 #[test]
-fn an_uppercase_hex_line_is_unparsed_but_still_in_the_census() {
+fn an_uppercase_hex_line_is_unparsed() {
     let l = whole("/a", 0xabc)
         .encode()
         .unwrap()
         .replace("abababab", "ABABABAB");
     let r = inherit_from_text(&(l + "\n"), 5);
     assert_eq!(r.lines.unparsed, 1);
-    let hex = r
-        .census
-        .verdicts
-        .iter()
-        .find(|v| v.id == "hex-case")
-        .unwrap();
-    assert_eq!(hex.status, "differs", "{hex:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -728,67 +718,8 @@ fn a_read_only_copy_can_be_read() {
     std::fs::set_permissions(&dc, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Census against Glaze's ASSUMED values
-// ---------------------------------------------------------------------------------------------
-
-fn verdict<'a>(
-    r: &'a bzengine::inherit::InheritReport,
-    id: &str,
-    item_has: &str,
-) -> &'a bzengine::inherit::Verdict {
-    r.census
-        .verdicts
-        .iter()
-        .find(|v| v.id == id && v.item.contains(item_has))
-        .unwrap_or_else(|| panic!("no verdict {id} {item_has}"))
-}
-
 #[test]
-fn lines_written_by_glaze_match_every_assumed_value() {
-    // Built with Glaze's own writer, so every checked column must match.
-    use writer::FileFacts;
-    let batch = fguid(0);
-    let f = |path, id| FileFacts {
-        path,
-        file_id: id,
-        size: 5,
-        create_ms: Some(1),
-        mod_ms: 2,
-    };
-    let stamp = "20261207225836";
-    let fg = |id| writer::file_fguid(&batch, id, stamp);
-    let mut lines = vec![
-        writer::added_whole(&f("/a", 1), [0xab; 20], &fg(1), "u08", false),
-        writer::added_part(&f("/big", 2), 0, 0x100, [0xab; 20], &fg(0x100)),
-        writer::added_part(&f("/big", 2), 1, 0x101, [0xab; 20], &fg(0x101)),
-        writer::reassembled(&f("/big", 2), 2, &fg(2)),
-    ];
-    lines.push(writer::deleted(
-        "/a",
-        1,
-        "20261208000000",
-        "0123456789abcdef01234567",
-        "003",
-    ));
-    let r = report(&lines);
-    for v in &r.census.verdicts {
-        assert!(
-            matches!(v.status, "matches" | "not_seen" | "unchecked"),
-            "{v:?}"
-        );
-    }
-    assert_eq!(verdict(&r, "flags", "`+`").status, "matches");
-    assert_eq!(verdict(&r, "thread", "`-`").status, "matches");
-    assert_eq!(verdict(&r, "fguid-whole", "whole").status, "matches");
-    assert_eq!(verdict(&r, "fguid-part", "part").status, "matches");
-    assert_eq!(verdict(&r, "fguid-deleted", "`-`").status, "matches");
-    assert_eq!(verdict(&r, "parts-from-zero", "").status, "matches");
-    assert_eq!(verdict(&r, "deleted-size-time", "").status, "matches");
-}
-
-#[test]
-fn lines_shaped_like_the_authors_quoted_official_lines_match_what_glaze_writes() {
+fn lines_shaped_like_the_authors_quoted_official_lines_parse() {
     // Taken from docs/plan/brianwski/archive/2023.md (a purge log quoting a 2019 line): a `+`
     // part line with thread `u--`, and a `!` line whose fguid is filled with dashes and an `r`
     // prefix. The path is replaced and the lines are the author's text, not captured by us.
@@ -797,44 +728,15 @@ fn lines_shaped_like_the_authors_quoted_official_lines_match_what_glaze_writes()
 5\t!\t---\t20230704003254\tr_h41547442c1dadeba70d20114_f----------------_d--------_m------_c001_v-------_t----\tu--\t00000000000e0ad1\tk1_n00024\t----------------------------------------\t0000017f0b405b0c\t00000143df7f9120\t-\t367132381\t/x/movie\n";
     let r = inherit_from_text(t, 5);
     assert_eq!(r.lines.parsed, 2);
-    // Glaze's writer follows these lines: thread `u--` and the `r_h` reassembly fguid.
-    let thread = verdict(&r, "thread", "`+`");
-    assert_eq!(thread.status, "matches");
-    assert!(thread.observed.contains("u--"), "{}", thread.observed);
-    assert_eq!(verdict(&r, "fguid-reassembly", "").status, "matches");
-    assert_eq!(verdict(&r, "fguid-part", "part").status, "matches");
-    assert_eq!(verdict(&r, "flags", "`+`").status, "matches");
     // The first part is k5_n00002 (no parts 0 and 1 in this excerpt), and `!` has no parts.
-    assert_eq!(r.census.hguids.len(), 2);
     assert_eq!(r.anomalies.reassembly_without_parts, 1);
-}
-
-#[test]
-fn census_records_column_shapes_per_action() {
-    let del = Line {
-        fguid: "-".repeat(83),
-        create_ms: None,
-        thread: "u--".into(),
-        ..base(Action::Deleted, "/a", 1)
-    };
-    let r = report(&[whole("/a", 1), del]);
-    let a = &r.census.actions["-"].columns;
-    assert_eq!(a["fguid"]["dashes(83)"], 1);
-    assert_eq!(a["createTime"]["dashes(16)"], 1);
-    assert_eq!(a["chunkInfo"]["k-_n[dashes(5)]"], 1);
-    assert_eq!(a["sha1"]["dashes(40)"], 1);
-    assert_eq!(
-        r.census.deleted_vs_last_version["size and mtime same as last version"],
-        1
-    );
-    assert_eq!(r.census.fguid_file_id["+ k0"]["equals fileId"], 1);
 }
 
 #[test]
 fn the_json_report_has_the_documented_top_level_shape() {
     let r = report(&[whole("/a", 1)]);
     let v = serde_json::to_value(&r).unwrap();
-    assert_eq!(v["v"], 1);
+    assert_eq!(v["v"], 2);
     assert_eq!(v["kind"], "inherit-dry-run");
     assert_eq!(v["read_only"], true);
     for k in [
@@ -851,7 +753,6 @@ fn the_json_report_has_the_documented_top_level_shape() {
         "anomalies",
         "disk",
         "glaze",
-        "census",
     ] {
         assert!(v.get(k).is_some(), "missing {k}");
     }

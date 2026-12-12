@@ -513,7 +513,8 @@ pub async fn publish_pass(
     // the user asks (`--post-client-info`); the official client always does (a deliberate
     // difference, see protocol-parity.md R27).
     let clientversion_due = post_client_info
-        && meta_i64(ix, "clientversion_at")?.is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
+        && meta_i64(ix, "clientversion_at")?
+            .is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
     if changed.is_empty() && !extras_due && !testimony_due && !clientversion_due {
         return Ok(report);
     }

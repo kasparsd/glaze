@@ -361,11 +361,9 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
    - **Compares** live paths with the disk (`stat` only: missing, same size and modification
      time, or different; `--verify-sha1` hashes matching whole files and compares with the logged
      SHA-1) and with Glaze's index (read-only, no id allocated).
-   - **Census.** For each action, every distinct flag, thread, chunkInfo, timestamp, filler
-     width and fguid shape in the log, and a verdict for each ASSUMED value in
-     [spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3): matches, differs (with what
-     the log shows), not seen, or unchecked where a log cannot settle it (is the timestamp UTC?).
-     Run it on real logs (capture-plan E6) and then fix the differences in `bzkit::bzdone`.
+   - **No census.** An earlier build also reported every distinct column shape and a verdict for
+     each ASSUMED value. It was removed on 2026-12-12: those values are now accepted differences
+     (see "Accepted differences" below) and nothing in takeover used it.
    - **What it already settled.** Real lines quoted in the author's archive (a 2019 `+ k5` part
      line, `!` records from 2022 and 2023 on three different hguids:
      [2022](../plan/brianwski/archive/2022.md), [2023](../plan/brianwski/archive/2023.md)) all

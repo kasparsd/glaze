@@ -1693,7 +1693,7 @@ fn inherit_dry_run_json_has_the_documented_shape_and_exits_0_with_unparsed_lines
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["v"], 1);
+    assert_eq!(v["v"], 2);
     assert_eq!(v["kind"], "inherit-dry-run");
     assert_eq!(v["read_only"], true);
     assert_eq!(v["lines"]["total"], 4);
@@ -1709,8 +1709,7 @@ fn inherit_dry_run_json_has_the_documented_shape_and_exits_0_with_unparsed_lines
     // Size matches (5 bytes) but the logged mtime (2 ms) does not: it would be uploaded.
     assert_eq!(v["disk"]["differing"]["count"], 1);
     assert_eq!(v["glaze"]["state"], "no_profile");
-    assert!(v["census"]["verdicts"].as_array().unwrap().len() > 10);
-    assert!(v["census"]["actions"]["+"]["columns"]["flags"]["---"] == 2);
+    assert!(v.get("census").is_none());
     // Nothing was created under the Glaze state directory.
     assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
 }
@@ -1726,7 +1725,6 @@ fn inherit_dry_run_prints_a_summary_that_says_nothing_changed() {
         .arg(official.path()));
     assert!(s.contains("nothing was changed"), "{s}");
     assert!(s.contains("Lines: 4 (2 parsed, 2 not parsed"), "{s}");
-    assert!(s.contains("Census against Glaze's ASSUMED values"), "{s}");
 }
 
 #[test]

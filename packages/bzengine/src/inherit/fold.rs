@@ -8,10 +8,9 @@
 //! with more than 14 columns; how the official client writes such a path is unknown, so the line
 //! is not guessed at: it is counted as not parsed with that reason.
 
-use super::census::{bump, CensusAcc};
 use super::report::{
-    Anomalies, ChunkNumbers, ConflictList, Conflicts, IdPaths, Lines, PathCounts, PathIds,
-    Unparsed, UnparsedSample,
+    Anomalies, ConflictList, Conflicts, IdPaths, Lines, PathCounts, PathIds, Unparsed,
+    UnparsedSample,
 };
 use bzkit::bzdone::{Action, ChunkInfo, Line};
 use std::collections::{BTreeMap, HashMap};
@@ -20,6 +19,20 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) const MAX_LINE: usize = 64 * 1024;
 const SAMPLE_TEXT: usize = 300;
 const MAX_PATHS_PER_ID: usize = 5;
+/// Distinct values kept per counter; the rest go to `(other)`.
+const CAP: usize = 50;
+
+type Counts = BTreeMap<String, u64>;
+
+fn bump(m: &mut Counts, key: &str) {
+    if let Some(v) = m.get_mut(key) {
+        *v += 1;
+    } else if m.len() < CAP {
+        m.insert(key.to_string(), 1);
+    } else {
+        *m.entry("(other)".into()).or_insert(0) += 1;
+    }
+}
 
 // Kept whole for stage 2 (taking over the log), which needs every column.
 #[allow(dead_code)]
@@ -101,7 +114,6 @@ pub(crate) struct Folded {
     pub counts: PathCounts,
     pub conflicts: Conflicts,
     pub anomalies: Anomalies,
-    pub census: super::report::Census,
     pub paths: BTreeMap<String, PathState>,
     pub max_file_id: Option<u64>,
 }
@@ -116,8 +128,6 @@ pub(crate) struct Ingest {
     id_path_counts: HashMap<u64, u64>,
     pub max_file_id: Option<u64>,
     pub anomalies: Anomalies,
-    numbers: ChunkNumbers,
-    census: CensusAcc,
 }
 
 fn parse_error_reason(cols: &[&str], err: &str) -> String {
@@ -158,8 +168,6 @@ impl Ingest {
             id_path_counts: HashMap::new(),
             max_file_id: None,
             anomalies: Anomalies::default(),
-            numbers: ChunkNumbers::default(),
-            census: CensusAcc::default(),
         }
     }
 
@@ -229,9 +237,6 @@ impl Ingest {
                 .or_default(),
             &cols.len().to_string(),
         );
-        if cols[0] == "5" && cols.len() == 14 {
-            self.census.observe(&cols);
-        }
         if too_long {
             self.lines.too_long += 1;
             return self.reject(file, line_no, "line longer than 64 KiB".into(), &text);
@@ -329,13 +334,6 @@ impl Ingest {
                 if let Some(p) = st.pending.take() {
                     let n = u32::try_from(p.parts.len()).unwrap_or(u32::MAX);
                     let complete = p.parts.keys().copied().eq(0..n);
-                    self.numbers.large_files_completed += 1;
-                    if p.parts.keys().next() == Some(&0) {
-                        self.numbers.parts_start_at_zero += 1;
-                    }
-                    if declared == Some(n) {
-                        self.numbers.reassembly_count_equals_parts += 1;
-                    }
                     if declared != Some(n) || !complete {
                         self.anomalies.part_count_mismatch += 1;
                     }
@@ -354,13 +352,6 @@ impl Ingest {
                 st.expired = false;
             }
             (Action::Deleted, _) => {
-                let label = match &st.current {
-                    None => "no earlier version",
-                    Some(v) if v.size != l.size => "size differs from last version",
-                    Some(v) if v.mod_ms != l.mod_ms => "mtime differs from last version",
-                    Some(_) => "size and mtime same as last version",
-                };
-                self.census.deleted_vs_last(label);
                 st.deleted = true;
                 st.expired = false;
             }
@@ -379,7 +370,7 @@ impl Ingest {
         }
     }
 
-    /// The path counts, conflicts and census, and the paths themselves for the comparisons.
+    /// The path counts and conflicts, and the paths themselves for the comparisons.
     pub(crate) fn finish(self, samples: usize) -> Folded {
         let mut pc = PathCounts::default();
         let mut conflicts = Conflicts::default();
@@ -434,14 +425,12 @@ impl Ingest {
                 });
             }
         }
-        let census = self.census.finish(self.numbers);
         Folded {
             lines: self.lines,
             unparsed: self.unparsed,
             counts: pc,
             conflicts,
             anomalies: self.anomalies,
-            census,
             paths: self.paths,
             max_file_id: self.max_file_id,
         }

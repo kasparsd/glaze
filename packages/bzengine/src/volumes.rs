@@ -430,7 +430,10 @@ mod tests {
         let xml = bzvolumes_xml(&a, 1_000, "20261212000000");
         assert!(xml.contains("lastAssignedBzVolShortId=\"000\""), "{xml}");
         assert!(xml.contains(&a[0].guid));
-        assert!(!d.join("bzvolumes.xml").exists(), "no official copy on disk");
+        assert!(
+            !d.join("bzvolumes.xml").exists(),
+            "no official copy on disk"
+        );
     }
 
     #[test]
@@ -470,7 +473,8 @@ mod tests {
         let later = collect(&ix, &d, 99_000_000).unwrap();
         assert_eq!(later[1].guid, ext.guid);
         assert_eq!(later[1].last_seen_ms, 500_000, "still frozen");
-        assert!(bzvolumes_xml(&later, 1, "20261212000000")
-            .contains("lastAssignedBzVolShortId=\"001\""));
+        assert!(
+            bzvolumes_xml(&later, 1, "20261212000000").contains("lastAssignedBzVolShortId=\"001\"")
+        );
     }
 }

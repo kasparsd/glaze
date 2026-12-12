@@ -249,7 +249,9 @@ pub async fn upload_pass(
     let post_client_info = options.post_client_info;
     let mut report = upload_pass_inner(ix, id, options, event).await?;
     if let Some((id, key, dir)) = publish.filter(|_| !report.interrupted) {
-        match crate::publish::publish_pass(ix, id, key, dir, post_client_info, chrono::Utc::now()).await {
+        match crate::publish::publish_pass(ix, id, key, dir, post_client_info, chrono::Utc::now())
+            .await
+        {
             Ok(p) => {
                 report.combs_published = p.combs;
                 report.publish_error = p.error;
