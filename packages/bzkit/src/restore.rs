@@ -18,6 +18,11 @@ fn bad(m: &str) -> BzError {
 pub struct Candidate {
     /// 16 hex.
     pub file_id: String,
+    /// Column 5, `k<kind>_n<index, 5 hex>`. A whole file is `k0_n00000` (CONFIRMED, small files).
+    /// A part of a large file is probably `k5_n<part>` and the reassembly record `k1_n<count>`, as
+    /// in the `bz_done` log; no capture has a large file's candidate lines (UNKNOWN), so this is
+    /// kept only to refuse anything that is not a whole file.
+    pub chunk: String,
     /// The 83-character fguid the vault download asks for.
     pub fguid: String,
     /// 40 hex SHA-1 of the file's bytes.
@@ -104,6 +109,7 @@ pub fn parse_candidates(zip: &[u8]) -> Result<Vec<Candidate>> {
         }
         out.push(Candidate {
             file_id: c[3].into(),
+            chunk: c[4].into(),
             fguid: c[5].into(),
             sha1: c[6].into(),
             create: c[7].into(),
@@ -122,10 +128,9 @@ pub fn parse_candidates(zip: &[u8]) -> Result<Vec<Candidate>> {
 pub fn build_candidate_zip(list: &[Candidate], when: DateTime<Utc>) -> Result<Vec<u8>> {
     let mut text = String::new();
     for c in list {
-        let tail = c.file_id.get(11..).unwrap_or("00000");
         text.push_str(&format!(
-            "1\t5\ts--\t{}\tk0_n{tail}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            c.file_id, c.fguid, c.sha1, c.create, c.modified, c.size, c.path
+            "1\t5\ts--\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            c.file_id, c.chunk, c.fguid, c.sha1, c.create, c.modified, c.size, c.path
         ));
     }
     build_zip(&[("candidate_list.txt", text.as_bytes())], when)
@@ -217,6 +222,7 @@ mod tests {
     fn cand(n: u8) -> Candidate {
         Candidate {
             file_id: format!("{:016x}", 0xd40 + u64::from(n)),
+            chunk: "k0_n00000".into(),
             fguid: "x".repeat(83),
             sha1: "ab".repeat(20),
             create: "0".repeat(16),

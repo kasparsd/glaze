@@ -238,7 +238,8 @@ r.post('/debug/faults', (req: Request, res: Response) => {
 
 // ---- seeds ----
 
-interface SeedFile { path: string; content: string; mtimeMs?: number }
+/** `partSize`: store the file as a large file's parts of that many bytes (MODELLED shape, see `partChunks`). */
+interface SeedFile { path: string; content: string; mtimeMs?: number; partSize?: number }
 interface SeedHost {
   hguid?: string; name?: string; license?: string; lastSyncMs?: number; ibsCode?: string; files?: SeedFile[];
 }
@@ -258,6 +259,32 @@ function chunkFor(h: live.LiveHost, fileId: number, f: SeedFile, stamp: string):
   const key = createPublicKey(createPrivateKey(h.privateKey));
   const { chunk } = buildNativeBzffChunk({ typeDigit: 1, hguid: h.hguid, fileId: BigInt(fileId), timestamp: stamp, flags: '000000-------_n___' }, inner, key);
   return { fileId: fid, stamp, bytes: chunk, sha1: createHash('sha1').update(chunk).digest('hex') };
+}
+
+/**
+ * A large file as the official client uploads it (spec section 4): one chunk per part, each with its
+ * own fileId, header and fguid; the `bz_done`-style line inside carries the PATH's fileId (`pathId`),
+ * `k5_n<part, 5 hex>`, the part's SHA-1 and size, flags `---`. MODELLED: which of these a Restore App
+ * candidate list shows for a large file is not captured; production listed one candidate per part
+ * under the same path (2026-12-12), and this seed does the same.
+ */
+function partChunks(h: live.LiveHost, pathId: number, f: SeedFile, stamp: string): Array<{ fileId: string; stamp: string; bytes: Buffer; sha1: string }> {
+  const data = Buffer.from(f.content, 'base64');
+  const size = f.partSize!;
+  const mod = f.mtimeMs ?? Date.now();
+  const hex16 = (n: number): string => Math.trunc(n).toString(16).padStart(16, '0');
+  const key = createPublicKey(createPrivateKey(h.privateKey));
+  const out: Array<{ fileId: string; stamp: string; bytes: Buffer; sha1: string }> = [];
+  for (let i = 0, off = 0; off < data.length; i++, off += size) {
+    const part = data.subarray(off, Math.min(off + size, data.length));
+    const ownId = 0x100000 + pathId * 0x1000 + i;
+    const fguid = `4_h${h.hguid}_f${hex16(ownId)}_d${stamp.slice(0, 8)}_m${stamp.slice(8)}_c003_v0312050_t0050`;
+    const text = Buffer.from(['5', '+', '---', stamp, fguid, 'u--', hex16(pathId), `k5_n${i.toString(16).padStart(5, '0')}`, createHash('sha1').update(part).digest('hex'), hex16(mod), hex16(mod), `cf${hex16(ownId)}`, String(part.length), f.path].join('\t'));
+    const inner = Buffer.concat([Buffer.from(`${(text.length + 1).toString(16).padStart(8, '0')}_`), text, Buffer.from([0]), part]);
+    const { chunk } = buildNativeBzffChunk({ typeDigit: 1, hguid: h.hguid, fileId: BigInt(ownId), timestamp: stamp, flags: '000000-------_n___' }, inner, key);
+    out.push({ fileId: hex16(ownId), stamp, bytes: chunk, sha1: createHash('sha1').update(chunk).digest('hex') });
+  }
+  return out;
 }
 
 /**
@@ -281,7 +308,7 @@ r.post('/debug/seed', (req: Request, res: Response) => {
     if (sh.lastSyncMs !== undefined) live.touchHost(hguid, sh.lastSyncMs);
     if (sh.ibsCode) seededIbs.set(hguid, sh.ibsCode);
     const stamp = new Date(Date.now() - 3600_000).toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const chunks = (sh.files ?? []).map((f, i) => chunkFor(host, i + 1, f, stamp));
+    const chunks = (sh.files ?? []).flatMap((f, i) => (f.partSize ? partChunks(host, i + 1, f, stamp) : [chunkFor(host, i + 1, f, stamp)]));
     if (chunks.length > 0) live.storeChunks(hguid, `seed-${hguid}`, chunks);
     out.push({ hguid, privateKeyPem: pem, publicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString(), chunks: chunks.length });
   }
