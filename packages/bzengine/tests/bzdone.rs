@@ -404,6 +404,44 @@ fn a_crash_between_commit_and_append_loses_and_duplicates_nothing() {
     assert_eq!(text, want.join("\n") + "\n");
 }
 
+/// Resilience: after a power cut the day's file can end in zero bytes (the file system extended it
+/// before the data reached the disk). That tail was never a line, so it is cut and the log goes on;
+/// without this the log stayed behind the index for ever and no new comb could be published.
+#[test]
+fn a_tail_of_zero_bytes_left_by_a_power_cut_is_cut_and_the_log_goes_on() {
+    let e = env();
+    let a = e.data.join("a.txt");
+    std::fs::write(&a, b"aaa").unwrap();
+    upload(&e, &[&a], WHEN, |_| false);
+    sync_files(&e.ix, &e.log, true).unwrap();
+    let path = e.log.join(format!("bz_done_{DAY}_0.dat"));
+    let good = std::fs::read(&path).unwrap();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    f.write_all(&[0u8; 37]).unwrap();
+    drop(f);
+    let b = e.data.join("b.txt");
+    std::fs::write(&b, b"bbb").unwrap();
+    upload(&e, &[&b], WHEN + 1, |_| false);
+    sync_files(&e.ix, &e.log, true).unwrap();
+    let rows = e.ix.done_lines().unwrap();
+    let want: Vec<String> = rows.iter().map(|(_, l)| l.clone()).collect();
+    assert_eq!(file_text(&e, DAY), want.join("\n") + "\n");
+    assert!(std::fs::read(&path).unwrap().starts_with(&good), "complete lines are untouched");
+    assert!(e.ix.done_alert().unwrap().is_none(), "no alert is left behind");
+
+    // A tail of anything else that is not the start of the next row is still not touched.
+    let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    f.write_all(b"not a line of ours").unwrap();
+    drop(f);
+    let before = std::fs::read(&path).unwrap();
+    let c = e.data.join("c.txt");
+    std::fs::write(&c, b"ccc").unwrap();
+    upload(&e, &[&c], WHEN + 2, |_| false);
+    assert!(sync_files(&e.ix, &e.log, true).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 #[test]
 fn a_file_the_index_does_not_match_is_left_alone_and_reported() {
     let e = env();

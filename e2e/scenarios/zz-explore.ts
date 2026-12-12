@@ -12,15 +12,19 @@ const scenario: Scenario = {
     const w = newWatch();
     fs.writeFileSync(path.join(src, 'plain.txt'), 'plain');
     let r = run(['backup', src], c.data); console.log('base', r.status, r.out);
-    for (let i = 0; i < 2300; i++) fs.writeFileSync(path.join(src, `n${i}.bin`), crypto.randomBytes(100));
-    for (const k of [2, 2, 3]) {
-    for (let i = 0; i < 2300; i++) fs.writeFileSync(path.join(src, `n${i}.bin`), crypto.randomBytes(100));
-    const x = runWithFailpoint(['backup', src], c.data, `batch.accepted=kill@${k}`); console.log('crash', x.status, x.signal, x.out.slice(0, 200));
-    r = run(['backup', src], c.data); console.log('next', r.status, r.out);
-    const j = (await journal()).filter((e) => e.path === '/api/upload_batch_of_files').map((e) => `${e.status}`).join(' ');
-    console.log('uploads', j);
-    console.log('safety', safety(c.data, c.hguid, w));
-    console.log('converged', converged(c.data, c.hguid, fs.readdirSync(src).map((x) => path.join(src, x)), true));
+    const dir = path.join(c.data, 'profiles/default/bzdata/bzbackup/bzdatacenter');
+    const day = fs.readdirSync(dir).find((f) => /^bz_done_\d{8}_0\.dat$/.test(f))!;
+    const f = path.join(dir, day);
+    const orig = fs.readFileSync(f);
+    for (const [name, tail] of [['nul tail', Buffer.alloc(37)], ['garbage tail', Buffer.from('5\t+\tm--\t2026')], ['garbage line', Buffer.from('garbage line\n')], ['truncated mid line', null]] as const) {
+      fs.writeFileSync(f, orig);
+      if (tail) fs.appendFileSync(f, tail); else fs.writeFileSync(f, orig.subarray(0, orig.length - 20));
+      fs.writeFileSync(path.join(src, `x-${name.replace(/ /g, '-')}.txt`), crypto.randomBytes(100));
+      r = run(['backup', src], c.data); console.log(`--- ${name}`, r.status, r.out);
+      console.log('safety', safety(c.data, c.hguid, w));
+      console.log('converged', converged(c.data, c.hguid, fs.readdirSync(src).map((x) => path.join(src, x)), true));
+      const s = run(['status', '--all', '--json'], c.data); console.log(JSON.stringify(JSON.parse(s.out).backups[0].health));
+      r = run(['backup', src], c.data); console.log('   again', r.status, r.out.trim().split('\n').slice(-2).join(' / '));
     }
     check(true, 'x');
   },

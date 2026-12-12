@@ -375,7 +375,18 @@ fn reconcile(ix: &Index, path: &Path, day: &str) -> Result<(u64, i64)> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    let (complete, tail) = split_complete(&bytes);
+    let (complete, mut tail) = split_complete(&bytes);
+    // After a power cut a journaling file system can leave the file longer than what was
+    // written: a tail of zero bytes. No writer puts NULs in a line, and the tail holds no
+    // newline, so it never was a line anyone acknowledged: cut it, then go on as if it were not
+    // there. Any other tail that is not the start of the next row is still left alone.
+    if !tail.is_empty() && tail.iter().all(|&b| b == 0) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(complete.len() as u64)?;
+        tail = &[];
+    }
     let text = std::str::from_utf8(complete)
         .map_err(|_| Error::BzDone(format!("{} is not UTF-8", path.display())))?;
     let rows = ix.done_rows_after(day, 0)?;
