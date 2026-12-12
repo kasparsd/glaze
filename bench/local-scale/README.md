@@ -73,7 +73,7 @@ commit 46e1daf; after is the commit that adds this directory.
 | G4 burst of 10,000 changes to accepted | 11.4 s | 4.4 s | |
 
 The index is 465 MB with 950,000 pending rows and 520 MB with them uploaded, before and after.
-Steady-state CPU in a rescan is mostly the kernel: 45 s of the 50 s is `stat` and directory reads.
+A rescan is mostly kernel time now: about 32 s of its 50 s CPU is system time (`stat`, directory reads).
 H's peak RSS varies from run to run with the sealing queue (160 to 373 MB seen); it is upload work,
 not scan work.
 
