@@ -1900,10 +1900,7 @@ fn pass(
     } else {
         "files backed up"
     };
-    if r.batches_ok + r.batches_refused > 0
-        || r.changed > 0
-        || r.unreadable > 0
-        || r.stopped_early
+    if r.batches_ok + r.batches_refused > 0 || r.changed > 0 || r.unreadable > 0 || r.stopped_early
     {
         let completed = upload_completion_label(backblaze);
         say!(
@@ -2585,7 +2582,14 @@ fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
         }
         ServiceCmd::Restart => {
             let restarted = service::restart(&spec)?;
-            println!("{}", if restarted { "restarted" } else { "not running" });
+            println!(
+                "{}",
+                if restarted {
+                    "restarted"
+                } else {
+                    "not running"
+                }
+            );
         }
         ServiceCmd::Status => {
             let st = service::status(&spec, true)?;

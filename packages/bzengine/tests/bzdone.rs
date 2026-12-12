@@ -417,7 +417,10 @@ fn a_tail_of_zero_bytes_left_by_a_power_cut_is_cut_and_the_log_goes_on() {
     let path = e.log.join(format!("bz_done_{DAY}_0.dat"));
     let good = std::fs::read(&path).unwrap();
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
     f.write_all(&[0u8; 37]).unwrap();
     drop(f);
     let b = e.data.join("b.txt");
@@ -427,11 +430,20 @@ fn a_tail_of_zero_bytes_left_by_a_power_cut_is_cut_and_the_log_goes_on() {
     let rows = e.ix.done_lines().unwrap();
     let want: Vec<String> = rows.iter().map(|(_, l)| l.clone()).collect();
     assert_eq!(file_text(&e, DAY), want.join("\n") + "\n");
-    assert!(std::fs::read(&path).unwrap().starts_with(&good), "complete lines are untouched");
-    assert!(e.ix.done_alert().unwrap().is_none(), "no alert is left behind");
+    assert!(
+        std::fs::read(&path).unwrap().starts_with(&good),
+        "complete lines are untouched"
+    );
+    assert!(
+        e.ix.done_alert().unwrap().is_none(),
+        "no alert is left behind"
+    );
 
     // A tail of anything else that is not the start of the next row is still not touched.
-    let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
     f.write_all(b"not a line of ours").unwrap();
     drop(f);
     let before = std::fs::read(&path).unwrap();

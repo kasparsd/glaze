@@ -1475,9 +1475,15 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        assert!(!refused.to_string().contains("refused"), "the bare text hides the cause");
+        assert!(
+            !refused.to_string().contains("refused"),
+            "the bare text hides the cause"
+        );
         let text = why(&refused);
-        assert!(text.contains("onnect") && text.to_lowercase().contains("refused"), "{text}");
+        assert!(
+            text.contains("onnect") && text.to_lowercase().contains("refused"),
+            "{text}"
+        );
         let dns = client
             .get("http://no-such-host.invalid/")
             .send()

@@ -364,7 +364,9 @@ async fn upload_pass_inner(
                 for (path, reason) in prepared.unreadable() {
                     ix.mark_unreadable(path, reason)?;
                     report.unreadable += 1;
-                    report.last_unreadable.get_or_insert_with(|| (path.clone(), reason.clone()));
+                    report
+                        .last_unreadable
+                        .get_or_insert_with(|| (path.clone(), reason.clone()));
                 }
                 // Saved parts that no longer match their file: start that file over next pass.
                 for path in prepared.torn() {

@@ -159,9 +159,11 @@ mod imp {
     pub fn io_error(name: &str) -> Option<std::io::Error> {
         note(name);
         match due(name) {
-            Some(Action::Enospc) => Some(std::io::Error::from_raw_os_error(
-                if cfg!(windows) { 112 } else { 28 },
-            )),
+            Some(Action::Enospc) => Some(std::io::Error::from_raw_os_error(if cfg!(windows) {
+                112
+            } else {
+                28
+            })),
             _ => None,
         }
     }

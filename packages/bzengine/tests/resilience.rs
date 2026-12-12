@@ -65,7 +65,7 @@ fn can_deny() -> bool {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let p = dir.path().join("probe");
     std::fs::write(&p, b"x").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o0)).unwrap();
     std::fs::File::open(&p).is_err()
 }
 
@@ -76,9 +76,13 @@ fn a_file_that_cannot_be_opened_is_unreadable_not_changed_and_the_others_still_g
     if !can_deny() {
         return;
     }
-    let t = tree(&[("a.txt", b"aaa"), ("locked.txt", b"secret"), ("z.txt", b"zzz")]);
+    let t = tree(&[
+        ("a.txt", b"aaa"),
+        ("locked.txt", b"secret"),
+        ("z.txt", b"zzz"),
+    ]);
     let locked = t.root.join("locked.txt");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
     // The mode change moves the file's ctime: scan again so the index holds the stat it has now.
     let globs: Vec<String> = Vec::new();
     scan_paths(
@@ -97,8 +101,14 @@ fn a_file_that_cannot_be_opened_is_unreadable_not_changed_and_the_others_still_g
     let un = prepared.unreadable();
     assert_eq!(un.len(), 1, "{un:?}");
     assert!(un[0].0.ends_with("locked.txt"), "{un:?}");
-    assert!(un[0].1.to_lowercase().contains("permission denied"), "{un:?}");
-    assert!(prepared.has_upload(), "the readable files are still uploaded");
+    assert!(
+        un[0].1.to_lowercase().contains("permission denied"),
+        "{un:?}"
+    );
+    assert!(
+        prepared.has_upload(),
+        "the readable files are still uploaded"
+    );
 
     // The batch carries the two others; the locked one stays pending for the next pass.
     let sealed = prepared.encode(0, "c003_v0312051_t0015").unwrap();
@@ -129,7 +139,11 @@ fn a_file_that_vanishes_or_changes_between_planning_and_reading_is_changed_not_u
         .collect();
     changed.sort();
     assert_eq!(changed, ["gone.txt", "grown.txt", "shrunk.txt"]);
-    assert!(prepared.unreadable().is_empty(), "{:?}", prepared.unreadable());
+    assert!(
+        prepared.unreadable().is_empty(),
+        "{:?}",
+        prepared.unreadable()
+    );
     let sealed = prepared.encode(0, "c003_v0312051_t0015").unwrap();
     assert_eq!(sealed.entries.len(), 1, "only the steady file goes");
 }
