@@ -2163,6 +2163,14 @@ fn watch(
                         && ix.counts().is_ok_and(|c| c.pending == 0 && c.rejected == 0);
                     if idle {
                         let _ = ix.record_complete_pass(chrono::Utc::now().timestamp());
+                        // A completed pass is reported to the server with the next sync, as the
+                        // official client's hourly idle pass does (R24): run a pass, which
+                        // uploads nothing and publishes.
+                        if !sup.is_some_and(Supervisor::should_stop) {
+                            if let Err(e) = attempt(&mut owed) {
+                                warn!(ctx, "idle pass failed: {e}; will retry");
+                            }
+                        }
                     }
                 }
                 // A throttled catalog comes due with no file event to trigger a pass.

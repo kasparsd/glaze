@@ -12,11 +12,22 @@
 //! inventory and the file check follow a pass that sent a comb. A pass with nothing to send makes
 //! no request at all.
 //!
-//! **A comb is never smaller than the last one sent for its day.** When the new comb would be,
-//! `#` bloat lines are added to what is sent (CONFIRMED, the official client's "NOW_BLOATING").
-//! They are kept in the index, not in the local `bz_done` file, so the local log stays what
-//! [`crate::bzdone`] writes (a deliberate difference from the official client: ASSUMED harmless,
-//! since the comb is all the server ever sees of the file).
+//! **A comb is never smaller than the last one sent for its day** (R25). When the new comb would
+//! be, one `#` bloat line is appended to the day's `bz_done` file and the comb is rebuilt, up to
+//! [`MAX_BLOAT_ITERATIONS`] times; then the pass fails with an error and sends nothing
+//! ([`build_not_smaller`]; CONFIRMED in the official client's log, "NOW_BLOATING", and in its
+//! code, `cmp iteration, 0x32`). As in the official client, the bloat lines are lines of the local
+//! file, in the position they were added ([`bzdone`] keeps them as log rows). Earlier Glaze
+//! builds kept them apart in the index and always at the end of the comb; those are moved into
+//! the log once ([`Index::move_bloat_into_log`]), which leaves the bytes sent unchanged.
+//!
+//! **A non-clean file check is information, not an order** (R22). It is logged and nothing is
+//! done about it, as in the official client outside a safety freeze; the instructions a reply
+//! could carry (`remove_from_all_bzdone` and the like) are never applied.
+//!
+//! **`lastbackup` moves with every completed pass** (R24), including a pass that uploaded
+//! nothing, and the pass's sync carries it: a completed pass newer than the last one reported
+//! makes the publication due, as an official pass always syncs.
 
 use crate::bzdone;
 use crate::index::{Index, NATIVE_VERSION_TAG_SIZE};
@@ -36,6 +47,10 @@ use std::time::Duration;
 pub const EXTRAS_INTERVAL_SECS: i64 = 24 * 3600;
 /// The idle testimony is hourly (CONFIRMED: bzserv's `-testify`).
 pub const TESTIMONY_INTERVAL_SECS: i64 = 3600;
+/// The most `#` bloat lines one comb may need before the pass gives up (the official client's
+/// loop ends with an error after 50 iterations: CONFIRMED in code, `cmp iteration, 0x32`).
+/// UNKNOWN: whether the 50th rebuild is still tried or the loop stops after 49.
+pub const MAX_BLOAT_ITERATIONS: usize = 50;
 /// The update check (`clientversion.xml`): once at start, then hourly (machine 3 capture: seven
 /// requests, gaps from 352 s at the start to 3629 s, median 3620 s; none per pass).
 pub const CLIENTVERSION_INTERVAL_SECS: i64 = 3600;
@@ -50,6 +65,8 @@ pub struct PublishReport {
     pub filecheck_clean: Option<bool>,
     /// The first thing that failed. Nothing here stops a backup; the next pass tries again.
     pub error: Option<String>,
+    /// The log line for a file check that was not clean (R22). Nothing was done about it.
+    pub filecheck_note: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -352,6 +369,91 @@ fn login_of(dir: &Path) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
+/// Build one day's comb from the day's file, never smaller than `previous` bytes (the comb last
+/// sent for the day, or the size the server holds, whichever is larger).
+///
+/// Equal is fine (the official log says "same or larger"). While it is smaller, one bloat line
+/// is appended to the payload and the comb rebuilt (a rebuild stamps the record with the build
+/// time, so a few bytes of difference either way are normal, CONFIRMED: 1 to 3 bytes in four
+/// captured cases). After [`MAX_BLOAT_ITERATIONS`] lines it is an error: nothing smaller than
+/// what is stored is ever returned.
+///
+/// Returns the comb, the payload it holds (the file plus the bloat lines) and the lines added, in
+/// order, each without its newline.
+///
+/// # Errors
+/// If the comb cannot be built, or is still smaller after the last iteration.
+#[allow(clippy::too_many_arguments)]
+pub fn build_not_smaller(
+    hguid: &str,
+    cluster: &str,
+    day: &str,
+    now: DateTime<Utc>,
+    local: &str,
+    file: &[u8],
+    previous: usize,
+    public_key: &RsaPublicKey,
+) -> Result<(catalog::Comb, Vec<u8>, Vec<String>)> {
+    let mut payload = file.to_vec();
+    let mut added = Vec::new();
+    let mut comb = catalog::build_comb(hguid, cluster, day, now, local, &payload, public_key)?;
+    while comb.bytes.len() < previous {
+        if added.len() >= MAX_BLOAT_ITERATIONS {
+            return Err(Error::Other(format!(
+                "the comb for {day} is still smaller than the stored one ({} < {previous} bytes)                  after {MAX_BLOAT_ITERATIONS} bloat lines: not sent",
+                comb.bytes.len()
+            )));
+        }
+        let line = catalog::bloat_line(hguid, cluster, now);
+        payload.extend_from_slice(line.as_bytes());
+        payload.push(b'\n');
+        added.push(line);
+        comb = catalog::build_comb(hguid, cluster, day, now, local, &payload, public_key)?;
+    }
+    Ok((comb, payload, added))
+}
+
+impl Index {
+    /// Move the bloat lines an earlier build kept in the index (`bloat:<day>`, always at the end
+    /// of the comb) into the day's log, where the official client keeps them. The comb of a day
+    /// is the file plus those lines, so its bytes do not change. Returns how many lines moved.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn move_bloat_into_log(&self) -> Result<usize> {
+        let rows: Vec<(String, String)> = self
+            .conn
+            .prepare_cached("SELECT k, v FROM done_meta WHERE k LIKE 'bloat:%' ORDER BY k")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut moved = 0;
+        let tx = self.begin()?;
+        for (key, text) in rows {
+            let day = key.trim_start_matches("bloat:");
+            for line in text.split_terminator('\n') {
+                self.append_done_line(day, line)?;
+                moved += 1;
+            }
+            self.set_done_meta(&key, None)?;
+        }
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Add the bloat lines of a sent comb to its day's log.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn log_bloat(&self, day: &str, lines: &[String]) -> Result<()> {
+        let tx = self.begin()?;
+        for line in lines {
+            self.append_done_line(day, line)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The pass
 // ---------------------------------------------------------------------------------------------
@@ -373,6 +475,9 @@ pub async fn publish_pass(
 ) -> Result<PublishReport> {
     let mut report = PublishReport::default();
     let stamp = now.timestamp();
+    // Bloat lines an earlier build kept in the index join the log first (the comb's bytes do not
+    // change); the sync below then writes them into the day's file.
+    ix.move_bloat_into_log()?;
     if let Err(e) =
         bzdone::sync_files(ix, dir, true).and_then(|()| bzdone::check_not_shrunk(ix, dir))
     {
@@ -382,22 +487,25 @@ pub async fn publish_pass(
     }
 
     // Which days have a log that differs from the last comb sent.
-    let mut changed: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut changed: Vec<(String, Vec<u8>)> = Vec::new();
     for day in bzdone::days(ix)? {
         let file = bzdone::read_day(dir, &day)?;
         if file.is_empty() {
             continue;
         }
-        let bloat = ix.done_meta(&format!("bloat:{day}"))?.unwrap_or_default();
-        let mut sent = file.clone();
-        sent.extend_from_slice(bloat.as_bytes());
-        if sent_of(ix, &day)?.is_none_or(|s| s.done_sha1 != livewire::sha1_hex(&sent)) {
-            changed.push((day, file, sent));
+        if sent_of(ix, &day)?.is_none_or(|s| s.done_sha1 != livewire::sha1_hex(&file)) {
+            changed.push((day, file));
         }
     }
     let extras_due =
         meta_i64(ix, "extras_pushed_at")?.is_none_or(|t| stamp - t >= EXTRAS_INTERVAL_SECS);
+    // A pass completed since the last sync told the server so (R24): the official client syncs
+    // and testifies with every pass, including one that uploaded nothing.
+    let complete = ix.last_complete_pass_at()?;
+    let synced = meta_i64(ix, "lastbackup_synced")?;
+    let lastbackup_due = complete.is_some_and(|c| synced.is_none_or(|t| c > t));
     let testimony_due = !changed.is_empty()
+        || lastbackup_due
         || meta_i64(ix, "testimony_at")?.is_none_or(|t| stamp - t >= TESTIMONY_INTERVAL_SECS);
     let clientversion_due =
         meta_i64(ix, "clientversion_at")?.is_none_or(|t| stamp - t >= CLIENTVERSION_INTERVAL_SECS);
@@ -406,7 +514,6 @@ pub async fn publish_pass(
     }
 
     let totals = ix.publish_totals()?;
-    let complete = ix.last_complete_pass_at()?;
     let steady = complete.is_some();
     let progress = SyncProgress {
         // What the official client sends (machine 3 capture, 89 of 90 steady-state syncs; the one
@@ -435,6 +542,10 @@ pub async fn publish_pass(
 
     let result = async {
         let hs = live.sync_host_info("1234", "none", false).await?;
+        if let Some(c) = complete {
+            // This sync carried the completed pass's time as `lastbackup`.
+            ix.set_done_meta("lastbackup_synced", Some(&c.to_string()))?;
+        }
         let testimony_xml =
             catalog::testimony_body(&testimony(&id, &live.version, &totals, steady, &vols));
         if clientversion_due {
@@ -445,17 +556,19 @@ pub async fn publish_pass(
             }
             ix.set_done_meta("clientversion_at", Some(&stamp.to_string()))?;
         }
+        // The sizes the server holds are the floor of each new comb. Without them a smaller comb
+        // could go out, so a failed inventory fails the pass (the next one asks again).
         let known: Vec<CombInventoryEntry> = if changed.is_empty() {
             Vec::new()
         } else {
-            live.bz_comb_inventory(&hs).await.unwrap_or_default()
+            live.bz_comb_inventory(&hs).await?
         };
 
         live.host_testimony(&hs, &testimony_xml).await?;
         ix.set_done_meta("testimony_at", Some(&stamp.to_string()))?;
         report.testimony = true;
 
-        for (day, file, sent) in changed {
+        for (day, file) in changed {
             let name = bzdone::bz_comb_file_name(&day);
             let local = dir
                 .join(format!("bz_done_{day}_0.dat"))
@@ -467,20 +580,15 @@ pub async fn publish_pass(
                 .find(|e| e.filename.starts_with(&format!("bz_comb_{day}_")))
                 .map_or(0, |e| usize::try_from(e.size_in_bytes).unwrap_or(0));
             let previous = sent_of(ix, &day)?.map_or(0, |s| s.comb_len).max(on_server);
-            let mut bloat = ix.done_meta(&format!("bloat:{day}"))?.unwrap_or_default();
-            let mut payload = sent;
-            let mut comb =
-                catalog::build_comb(&hguid, &cluster, &day, now, &local, &payload, public_key)?;
-            let mut rounds = 0;
-            while comb.bytes.len() < previous && rounds < 200 {
-                let line = format!("{}\n", catalog::bloat_line(&hguid, &cluster, now));
-                bloat.push_str(&line);
-                payload.extend_from_slice(line.as_bytes());
-                comb =
-                    catalog::build_comb(&hguid, &cluster, &day, now, &local, &payload, public_key)?;
-                rounds += 1;
-            }
+            let (comb, payload, bloat) = build_not_smaller(
+                &hguid, &cluster, &day, now, &local, &file, previous, public_key,
+            )?;
             live.upload_bzcomb(&hs, &name, comb.bytes.clone()).await?;
+            // The bloat lines join the day's file, where the official client has them.
+            if !bloat.is_empty() {
+                ix.log_bloat(&day, &bloat)?;
+                bzdone::sync_files(ix, dir, false)?;
+            }
             let state = Sent {
                 done_sha1: livewire::sha1_hex(&payload),
                 comb_len: comb.bytes.len(),
@@ -492,14 +600,10 @@ pub async fn publish_pass(
                 bytes_orig: comb.bz_done_len,
             };
             ix.set_done_meta(
-                &format!("bloat:{day}"),
-                (!bloat.is_empty()).then_some(bloat.as_str()),
-            )?;
-            ix.set_done_meta(
                 &format!("comb:{day}"),
                 Some(&serde_json::to_string(&state).map_err(|e| Error::Other(e.to_string()))?),
             )?;
-            bzdone::record_published(ix, dir, &day, &file)?;
+            bzdone::record_published(ix, dir, &day, &payload)?;
             report.combs += 1;
         }
 
@@ -569,13 +673,18 @@ pub async fn publish_pass(
                 }
             };
             report.filecheck_clean = Some(reply.clean);
-            if let Some(frozen) = reply.frozen {
-                return Err(Error::Other(format!(
-                    "the server froze this backup ({frozen})"
-                )));
+            // Information, not an order (R22): log it, change nothing, apply no instruction.
+            if let Some(note) = reply.describe() {
+                eprintln!("note: {note}");
+                report.filecheck_note = Some(note);
             }
             // The official client ends its pass with a sync.
             live.sync_host_info("1234", "none", false).await?;
+            if let Some(frozen) = reply.frozen {
+                return Err(Error::Other(format!(
+                    "the server says this backup is frozen ({frozen}); nothing was changed"
+                )));
+            }
         }
         Ok::<(), Error>(())
     }
@@ -625,6 +734,65 @@ mod tests {
         assert_eq!((t.sel_files, t.sel_bytes), (2, 42));
         assert_eq!((t.remaining_files, t.remaining_bytes), (2, 42));
         assert_eq!(t.last_uploaded, None);
+    }
+
+    #[test]
+    fn bloat_an_older_build_kept_in_the_index_moves_into_the_log_once() {
+        let ix = Index::open_in_memory().unwrap();
+        ix.append_done_line("20261209", "5\t+\tfirst").unwrap();
+        let b1 = catalog::bloat_line("0123456789abcdef01234567", "003", Utc::now());
+        let b2 = catalog::bloat_line("0123456789abcdef01234567", "003", Utc::now());
+        ix.set_done_meta("bloat:20261209", Some(&format!("{b1}\n{b2}\n")))
+            .unwrap();
+        assert_eq!(ix.move_bloat_into_log().unwrap(), 2);
+        let rows: Vec<String> = ix
+            .done_lines()
+            .unwrap()
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(rows, ["5\t+\tfirst", b1.as_str(), b2.as_str()]);
+        assert_eq!(ix.done_meta("bloat:20261209").unwrap(), None);
+        assert_eq!(ix.move_bloat_into_log().unwrap(), 0, "moved once");
+    }
+
+    #[test]
+    fn a_comb_is_never_smaller_than_the_stored_one_and_the_loop_ends_at_fifty() {
+        let key = bzkit::crypto::generate_rsa_keypair(2048)
+            .unwrap()
+            .public_key;
+        let now = DateTime::from_timestamp(1_796_947_548, 0).unwrap();
+        let hguid = "0123456789abcdef01234567";
+        let file = b"5\t+\tx\n".to_vec();
+        let build = |previous| {
+            build_not_smaller(hguid, "003", "20261209", now, "/l", &file, previous, &key)
+        };
+        // Nothing stored: no bloat. Equal to the stored size: no bloat.
+        let (comb, payload, added) = build(0).unwrap();
+        assert!(added.is_empty() && payload == file);
+        let (_, _, added) = build(comb.bytes.len() - 3).unwrap();
+        assert!(
+            added.is_empty(),
+            "within the rebuild noise, still not smaller"
+        );
+        // One byte over what a bare comb is: bloat until it is not smaller.
+        let (comb2, payload, added) = build(comb.bytes.len() + 1_000).unwrap();
+        assert!(comb2.bytes.len() >= comb.bytes.len() + 1_000);
+        assert!(!added.is_empty() && added.len() <= MAX_BLOAT_ITERATIONS);
+        assert_eq!(
+            payload,
+            [
+                file.clone(),
+                added
+                    .iter()
+                    .flat_map(|l| format!("{l}\n").into_bytes())
+                    .collect()
+            ]
+            .concat()
+        );
+        // Unreachable: an error after exactly the limit, nothing returned.
+        let err = build(100_000_000).unwrap_err().to_string();
+        assert!(err.contains("50 bloat lines"), "{err}");
     }
 
     #[test]
