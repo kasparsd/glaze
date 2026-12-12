@@ -171,8 +171,8 @@ final class LicenseControllerTests: XCTestCase {
         defaults = UserDefaults(suiteName: "LicenseTests-\(UUID().uuidString)")!
     }
 
-    func mint(products: [String] = ["backups"], pt: String = "2027-12-20", to: String = "Jane Doe", key: Curve25519.Signing.PrivateKey? = nil) -> String {
-        let json = #"{"v":1,"kid":"test","lid":"01J","plan":"personal","products":\#(try! String(data: JSONEncoder().encode(products), encoding: .utf8)!),"seats":1,"to":"\#(to)","iat":1,"pt":"\#(pt)"}"#
+    func mint(products: [String] = ["backups"], pt: String = "2027-12-20", to: String = "Jane Doe", lid: String = "01J", iat: Int = 1, key: Curve25519.Signing.PrivateKey? = nil) -> String {
+        let json = #"{"v":1,"kid":"test","lid":"\#(lid)","plan":"personal","products":\#(try! String(data: JSONEncoder().encode(products), encoding: .utf8)!),"seats":1,"to":"\#(to)","iat":\#(iat),"pt":"\#(pt)"}"#
         let payload = Data(json.utf8)
         let sig = try! (key ?? signer).signature(for: Data("PSS1".utf8) + payload)
         return "PSS1" + Base58.encode(payload + sig)
@@ -311,7 +311,7 @@ final class LicenseControllerTests: XCTestCase {
             let stored = mint(pt: storedPt)
             let c = controller(token: stored)
             c.start()
-            let t = mint(pt: "2028-12-20", to: "Someone Else")
+            let t = mint(pt: "2028-12-20", to: "Someone Else", lid: "02K")
             XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
             XCTAssertEqual(storage.token, stored, "nothing is replaced before the person agrees")
             XCTAssertEqual(c.token, stored)
@@ -335,6 +335,24 @@ final class LicenseControllerTests: XCTestCase {
         XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
         XCTAssertNil(c.pendingToken)
         XCTAssertEqual(storage.token, t)
+    }
+
+    func testLinkWithAFreshCopyOfTheSameLicenseNeedsNoQuestion() {
+        // Each visit to the thanks page signs a new copy: same license id, new issue time.
+        let stored = mint(iat: 1)
+        let c = controller(token: stored)
+        c.start()
+        let copy = mint(iat: 2)
+        XCTAssertNotEqual(copy, stored)
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(copy)")!))
+        XCTAssertNil(c.pendingToken)
+        XCTAssertEqual(storage.token, copy)
+        XCTAssertEqual(c.lastResult, Strings.licenseAddedFromLink)
+        // An older copy (paid through an earlier day) still asks.
+        let older = mint(pt: "2027-12-15", iat: 3)
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(older)")!))
+        XCTAssertEqual(c.pendingToken, older)
+        XCTAssertEqual(storage.token, copy)
     }
 
     func testLinkThatCantBeAddedKeepsItsReason() {

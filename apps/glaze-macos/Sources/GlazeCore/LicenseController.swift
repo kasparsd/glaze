@@ -298,7 +298,7 @@ public final class LicenseController: ObservableObject {
         lastError = nil
         lastResult = nil
         clearPending()
-        if case .valid(let payload) = result, payload.covers(product), replacesWithoutAsking(text) {
+        if case .valid(let payload) = result, payload.covers(product), replacesWithoutAsking(text, payload) {
             do {
                 try enter(text)
                 lastResult = Strings.licenseAddedFromLink
@@ -313,11 +313,13 @@ public final class LicenseController: ObservableObject {
         return true
     }
 
-    /// Whether a link's token may be stored without asking: nothing stored that counts, or the very same token.
-    private func replacesWithoutAsking(_ text: String) -> Bool {
+    /// Whether a link's token may be stored without asking: nothing stored that counts, or the same
+    /// license (same id) paid through the same day or later. Every visit to the thanks page signs a
+    /// fresh copy, so the same license often arrives as different text.
+    private func replacesWithoutAsking(_ text: String, _ new: LicensePayload) -> Bool {
         switch state {
         case .unregistered, .notValid, .otherApp: return true
-        case .supporter, .ended: return token == text
+        case .supporter(let stored), .ended(let stored): return token == text || (stored.lid == new.lid && new.pt >= stored.pt)
         }
     }
 
