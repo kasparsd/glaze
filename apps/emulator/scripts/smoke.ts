@@ -43,11 +43,17 @@ const pekGroup = await j(`${CA}/api/set_pek_group`,
 assert(pekGroup.status === 400 && String((pekGroup.body as { message?: string }).message).includes('groupId'),
   'set_pek_group requires groupId');
 
-// sync_host_info: real <content><response …/> envelope; hguid alone authenticates (no token).
-const shi = await fetch(`${CA}/api/sync_host_info`, { method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ hguid: hostGuid, version: '10.0.4.1082', bzchk: '1234', cluster_num: '000' }) });
+// sync_host_info: real <content><response …/> envelope. The host id alone does not authenticate
+// (production P2: the host id and its registered public key travel together).
+const shiBody = { hguid: hostGuid, version: '10.0.4.1082', bzchk: '1234', cluster_num: '000' };
+const syncHost = (extra: Record<string, string>) => fetch(`${CA}/api/sync_host_info`, { method: 'POST',
+  headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...shiBody, ...extra }) });
+assert((await syncHost({})).status === 401, 'sync_host_info refuses the host id alone');
+const otherPem = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'pem' }).toString();
+assert((await syncHost({ bzpostp: otherPem })).status === 401, 'sync_host_info refuses a key that is not the registered one');
+const shi = await syncHost({ bzpostp: pem });
 const shiXml = await shi.text();
-assert(shi.status === 200 && /<content><response [^>]*result="true"/.test(shiXml), 'sync_host_info returns real envelope via hguid-only auth');
+assert(shi.status === 200 && /<content><response [^>]*result="true"/.test(shiXml), 'sync_host_info returns real envelope for the host id plus its registered key');
 for (const a of ['bz_auth_token', 'bz_upload_url', 'bz_cvt', 'hexAccountId', 'nqhost', 'safety_frozen', 'renewal_fail_reason', 'renewal_fail_datetime_gmt'])
   assert(new RegExp(` ${a}="`).test(shiXml), `sync_host_info carries ${a}`);
 assert(shiXml.includes(`bz_auth_token="${token}"`), 'sync_host_info mints the account token');
