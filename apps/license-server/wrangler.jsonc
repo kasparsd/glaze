@@ -7,9 +7,8 @@
   // Logs keep request URLs but not their query strings: /manage/open?t=… and /thanks?session_id=…
   // carry one-time secrets. Our own console calls never log them either.
   "observability": { "enabled": true, "redact_query_string": true },
-  // The portal's address. Uncomment once psss.app is on Cloudflare; `wrangler deploy` then creates
-  // the DNS record and certificate for my.psss.app. Kept off until then so a deploy can't fail on it.
-  // "routes": [{ "pattern": "my.psss.app", "custom_domain": true }],
+  // The portal's address: `wrangler deploy` creates the DNS record and certificate for my.psss.app.
+  "routes": [{ "pattern": "my.psss.app", "custom_domain": true }],
   // Fill in the real id after `wrangler d1 create psss-licenses`.
   "d1_databases": [
     {

@@ -116,18 +116,16 @@ email (printed, not sent). Put test secrets in `.dev.vars` (ignored by git). `st
 
 ## Staging
 
-A test deployment runs at `https://psss-licenses.damb-is.workers.dev` with the production D1
-database and a throwaway signing key, kid `staging` (no app trusts it). It is deployed with:
+The Worker runs at `https://my.psss.app` (and `psss-licenses.damb-is.workers.dev`) with Stripe in
+sandbox mode and a throwaway signing key, kid `staging`, that no app trusts. Deploy it with:
 
 ```bash
-npx wrangler deploy --var 'LICENSE_PUBLIC_KEYS:{"staging":"5EzXLhUNYOZFPcXcUx9lmzgBF4aGySoKMXoimzc8gaw"}' \
-  --var PUBLIC_URL:https://psss-licenses.damb-is.workers.dev
+npx wrangler deploy --var 'LICENSE_PUBLIC_KEYS:{"staging":"5EzXLhUNYOZFPcXcUx9lmzgBF4aGySoKMXoimzc8gaw"}'
 ```
 
-Stripe test-mode keys go in with `npx wrangler secret put STRIPE_KEY` and
-`STRIPE_WEBHOOK_SECRET`. At launch: make the production key (`npm run keygen`), put its public
-half in `LICENSE_PUBLIC_KEYS` and the app's key table, replace the `LICENSE_SIGNING_KEY` secret,
-uncomment the `my.psss.app` route and deploy without `--var`.
+At launch: make the production key (`npm run keygen`), put its public half in
+`LICENSE_PUBLIC_KEYS` and the app's key table, replace the `LICENSE_SIGNING_KEY` secret, swap the
+Stripe sandbox secrets for live ones, and deploy without `--var`.
 
 ## Local
 
