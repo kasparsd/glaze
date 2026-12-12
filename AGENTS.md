@@ -22,7 +22,19 @@ match what the official client sends:
 On Backblaze, Glaze improves only client-side logic and behaviour: detecting what needs
 uploading, scheduling, the local index, resource use and the interface. Don't invent a
 Glaze-only wire format, payload, catalog or endpoint for Backblaze. Where the official behaviour
-is unknown, say so and propose a capture or check; don't guess. Gaps that remain today, and the
+is unknown, say so and propose a capture or check; don't guess.
+
+**Match where it matters, not every internal.** (Decided 2026-12-12.) Copy an official behaviour
+only when it affects one of these:
+
+- correctness: the server stores, lists and restores the files;
+- data safety: nothing makes the server drop, age out or forget files;
+- what the user sees: the website, the restore app, the official client after a switch back.
+
+Where production already accepts Glaze's form and nothing visible differs, don't copy an official
+internal that adds client state or complexity (bucketing rules, key order, counters). Record it in
+the parity doc as an **accepted difference**, with the production evidence, and move on. Reopen it
+only if production starts refusing it or a visible difference appears. Gaps that remain today, and the
 order to close them, are in [docs/approach/protocol-parity.md](docs/approach/protocol-parity.md).
 
 ## Self-hosted destinations: both protocols, chosen per destination
