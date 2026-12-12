@@ -153,7 +153,7 @@ fn a_small_file_gets_one_whole_file_line() {
     assert_eq!(l.timestamp, "20261207225836");
     // As the official client's small-file lines (CONFIRMED, capture): flags `m--`, `u<NN>`.
     assert_eq!(l.flags, bzkit::bzdone::FLAGS_WHOLE);
-    assert_eq!(l.thread, bzkit::bzdone::request_thread(0));
+    assert_eq!(l.thread, bzkit::bzdone::THREAD_WHOLE);
     let mtime_ms = std::fs::metadata(&p)
         .unwrap()
         .modified()
@@ -559,7 +559,7 @@ fn a_whole_file_sent_alone_by_vault_has_dashes_and_each_request_has_its_own_thre
     assert_eq!(all.len(), 3);
     let of = |p: &Path| all.iter().find(|l| l.path == p.to_str().unwrap()).unwrap();
     // CONFIRMED (capture): `m--` inside a batch, `---` for a whole file alone by vault; the thread
-    // is the same for every file of one request and differs between requests.
+    // is `u00` everywhere (the official `u<NN>` number is an accepted difference).
     assert_eq!(
         (of(&a).flags.as_str(), of(&b).flags.as_str()),
         ("m--", "m--")
@@ -568,8 +568,7 @@ fn a_whole_file_sent_alone_by_vault_has_dashes_and_each_request_has_its_own_thre
     assert_eq!(of(&m).flags, "---");
     assert_eq!(of(&m).chunk, ChunkInfo::Whole);
     assert_eq!(of(&m).chunk_file_id, None);
-    assert_ne!(of(&m).thread, of(&a).thread);
-    assert!(of(&m).thread.starts_with('u') && of(&m).thread != "u--");
+    assert_eq!(of(&m).thread, "u00");
 }
 
 #[test]

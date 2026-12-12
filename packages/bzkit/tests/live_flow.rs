@@ -4,14 +4,14 @@
 //! (docs/protocol/spec.md): challenge loop, inline-escrowed PKCS#1 key at registration, multipart
 //! control plane with the constant `bzchk`, `text/xml` uploads authorized by `bz_auth_token`,
 //! and — at the pod — a fully valid `bz_many_files_2` batch (index SHA-1, whole-chunk SHA-1,
-//! JAMCRC trailers, the payload's required `0x71` terminator, lead-entry type digit). The primary pod rejects with
+//! JAMCRC trailers, the payload's required `0x71` terminator, a type digit of 0 or 1). The primary pod rejects with
 //! `interrupted`, so the client's primary→fallback behaviour is exercised too.
 #![cfg(feature = "net")]
 
 use bzkit::crypto;
 use bzkit::live_client::{LiveClient, LiveEndpoints};
 use bzkit::livewire;
-use bzkit::pack::{self, CHUNK_PLAINTEXT_DEFAULT};
+use bzkit::native;
 use serde_json::json;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
@@ -29,14 +29,14 @@ impl Match for ValidBatch {
         };
         dec.index_sha1_valid
             && dec.fguid.ends_with(CVT)
-            && dec.entries.iter().enumerate().all(|(pos, e)| {
+            && dec.entries.iter().all(|e| {
                 let Ok(c) = livewire::decode_bzff_chunk(&e.chunk) else {
                     return false;
                 };
                 livewire::verify_bzff_trailer(&e.chunk)
                     && e.content_sha1 == livewire::sha1(&e.chunk).to_vec()
                     && livewire::payload_is_terminated(&c.payload)
-                    && c.type_digit == u8::from(pos != 0)
+                    && c.type_digit <= 1
             })
     }
 }
@@ -210,35 +210,30 @@ async fn full_flow_sign_in_register_session_upload_with_fallback() {
     let targets = live.get_upload_targets(&hs, 4).await.unwrap();
     assert_eq!(targets.len(), 2);
 
-    // A small file and a three-chunk large file, packed into one batch.
-    let small = b"small file".to_vec();
-    let large: Vec<u8> = (0..(2 * CHUNK_PLAINTEXT_DEFAULT + 99))
-        .map(|i| (i % 253) as u8)
-        .collect();
-    let files = [small, large];
-    let keys: Vec<Vec<u8>> = files.iter().map(|_| crypto::random_bytes(16)).collect();
-    let sizes: Vec<u64> = files.iter().map(|f| f.len() as u64).collect();
-    let plan = pack::plan_upload(
-        &sizes,
-        1,
-        CHUNK_PLAINTEXT_DEFAULT,
-        pack::DEFAULT_MAX_BATCH_BYTES,
-    )
-    .unwrap();
-    assert_eq!(plan.len(), 1);
-    let entries: Vec<_> = plan[0]
-        .chunks
+    // A small file and three large-file parts, packed into one batch as the official envelope
+    // would carry them.
+    let hello = [
+        b"small file".to_vec(),
+        vec![7u8; 5000],
+        vec![8u8; 5000],
+        vec![9u8; 99],
+    ];
+    let public_key = &kp.public_key;
+    let entries: Vec<_> = hello
         .iter()
         .enumerate()
-        .map(|(pos, c)| {
-            let off = usize::try_from(c.offset).unwrap();
-            pack::seal_chunk(
-                c,
-                &files[c.source][off..off + c.len],
-                &keys[c.source],
-                pos,
+        .map(|(i, data)| {
+            let file_id = 1 + i as u64;
+            let line = format!("5\t+\tdata{file_id}");
+            native::build_official_chunk(
                 &hguid,
+                file_id,
                 "20261207225836",
+                "a.bin",
+                &line,
+                data,
+                &crypto::random_aes128_key(),
+                public_key,
             )
             .unwrap()
         })

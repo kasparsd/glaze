@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The `v` field of the JSON report.
-pub const REPORT_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 2;
 
 /// The `kind` field of the JSON report.
 pub const REPORT_KIND: &str = "inherit-dry-run";
@@ -39,7 +39,6 @@ pub struct InheritReport {
     pub anomalies: Anomalies,
     pub disk: Disk,
     pub glaze: GlazeCompare,
-    pub census: Census,
 }
 
 #[derive(Debug, Serialize)]
@@ -273,58 +272,6 @@ pub struct IdElsewhere {
     pub glaze_path: String,
 }
 
-/// What each column of the log looks like, per action, plus the verdicts against the values
-/// Glaze ASSUMES (`bzkit::bzdone`, spec §4 "ASSUMED values").
-#[derive(Debug, Default, Serialize)]
-pub struct Census {
-    /// Version 5 lines with 14 columns, whether or not the strict parser accepted them.
-    pub lines: u64,
-    /// By action: line count and, per column, each distinct value or shape with its count.
-    pub actions: BTreeMap<String, ActionCensus>,
-    /// Per `"<action> <chunk kind>"`: how the fguid's `_f<16hex>` relates to the line.
-    pub fguid_file_id: BTreeMap<String, BTreeMap<String, u64>>,
-    /// Per action: whether the line's timestamp is the fguid's date and time.
-    pub timestamp_vs_fguid: BTreeMap<String, BTreeMap<String, u64>>,
-    /// Per column: letter case of hex digits seen (`lower`, `upper`, `mixed`, `no letters`).
-    pub hex_case: BTreeMap<String, BTreeMap<String, u64>>,
-    /// Distinct hguids inside fguids, with line counts (the backup's identity).
-    pub hguids: BTreeMap<String, u64>,
-    /// `+` lines: create time against modification time.
-    pub create_vs_mod: BTreeMap<String, u64>,
-    /// `-` lines against the path's last logged version.
-    pub deleted_vs_last_version: BTreeMap<String, u64>,
-    pub chunk_numbers: ChunkNumbers,
-    pub verdicts: Vec<Verdict>,
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct ActionCensus {
-    pub lines: u64,
-    /// Column name to value-or-shape to count. See the README for the shape notation.
-    pub columns: BTreeMap<&'static str, BTreeMap<String, u64>>,
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct ChunkNumbers {
-    pub large_files_completed: u64,
-    /// Completed uploads whose part numbers start at 0.
-    pub parts_start_at_zero: u64,
-    /// Completed uploads whose `k1_n` number equals the number of parts.
-    pub reassembly_count_equals_parts: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Verdict {
-    pub id: &'static str,
-    /// What Glaze assumes or writes.
-    pub item: String,
-    pub glaze: String,
-    /// `matches`, `differs`, `not_seen` or `unchecked` (the log cannot settle it).
-    pub status: &'static str,
-    /// What the log shows, with counts.
-    pub observed: String,
-}
-
 // ---------------------------------------------------------------------------------------------
 // Human summary
 // ---------------------------------------------------------------------------------------------
@@ -502,17 +449,6 @@ impl InheritReport {
                 );
             }
             _ => {}
-        }
-        let _ = writeln!(w, "Census against Glaze's ASSUMED values:");
-        for v in &self.census.verdicts {
-            let _ = writeln!(
-                w,
-                "  [{}] {}: Glaze {}; log {}",
-                v.status.to_uppercase(),
-                v.item,
-                v.glaze,
-                v.observed
-            );
         }
         o
     }

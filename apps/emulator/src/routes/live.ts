@@ -279,7 +279,7 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
     // conflict (…)`).
     const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId} at ${c.stamp}: ${c.reason}`).join('; ')
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
-    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
+    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity` });
   }
   live.noteAcceptedFguid(t.hguid, v.fguid, bodySha1);
   xmlResponse(res, 200, { result: 'true', reason: 'none' });
@@ -390,10 +390,9 @@ r.post('/glaze/v1/get_chunk', (req: Request, res: Response) => {
   const t = live.writeToken(b.authToken);
   if (!t || t.hguid !== b.hguid) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired bz_auth_token');
   if (!b.fileId || !/^[0-9a-f]{16}$/.test(b.fileId)) return b2Error(res, 400, 'bad_request', 'fileId must be 16 lowercase hex');
-  // `timestamp` is the chunk header's 14 digits; a version of a path is told apart by it. A
-  // request without one names a chunk stored before chunks were keyed by timestamp.
-  if (b.timestamp !== undefined && !/^[0-9]{14}$/.test(b.timestamp)) return b2Error(res, 400, 'bad_request', 'timestamp must be 14 digits (YYYYMMDDHHMMSS)');
-  const bytes = live.readChunk(t.hguid, b.fileId, b.timestamp ?? '');
+  // `timestamp` is the chunk header's 14 digits; a version of a path is told apart by it.
+  if (typeof b.timestamp !== 'string' || !/^[0-9]{14}$/.test(b.timestamp)) return b2Error(res, 400, 'bad_request', 'timestamp must be 14 digits (YYYYMMDDHHMMSS)');
+  const bytes = live.readChunk(t.hguid, b.fileId, b.timestamp);
   if (!bytes) return b2Error(res, 404, 'not_found', 'no such chunk for this host');
   res.type('application/octet-stream').send(bytes);
 });

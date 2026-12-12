@@ -1,6 +1,5 @@
-// store-check.ts — the SQLite metadata store: migration from the old live.json and from the schema
-// that keyed chunks by fileId alone, crash durability, the refusal of a corrupt legacy file, and
-// the server backup command (scripts/backup.ts).
+// store-check.ts — the SQLite metadata store: crash durability and the server backup command
+// (scripts/backup.ts).
 // Spawns the emulator (BZ_TIER=all, free port, temp BZ_DATA_DIR) like glaze-check.ts.
 // Usage: node scripts/store-check.ts   (exit code 1 on any failure)
 
@@ -25,8 +24,6 @@ function check(cond: unknown, msg: string, detail = ''): void {
   console.log('FAIL ' + msg + (detail ? '\n' + detail.replace(/^/gm, '     | ') : ''));
 }
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const sha1 = (b: Uint8Array): string => crypto.createHash('sha1').update(b).digest('hex');
-const sha256 = (b: Uint8Array): string => crypto.createHash('sha256').update(b).digest('hex');
 
 interface Srv { url: string; proc: ChildProcess; stop: () => Promise<void>; kill9: () => Promise<void>; exited: Promise<number | null> }
 
@@ -100,11 +97,11 @@ async function syncToken(url: string, session: string, hguid: string): Promise<s
   return m[1]!;
 }
 
-/** Chunks are keyed by fileId and the header timestamp; `stamp` null asks for a chunk stored before that keying. */
+/** Chunks are keyed by fileId and the header timestamp. */
 const STAMP = '20261208120000';
-async function getChunk(url: string, hguid: string, fileId: string, tok: string, stamp: string | null = STAMP): Promise<{ status: number; bytes: Buffer }> {
+async function getChunk(url: string, hguid: string, fileId: string, tok: string, stamp: string = STAMP): Promise<{ status: number; bytes: Buffer }> {
   const r = await fetch(`${url}/glaze/v1/get_chunk`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hguid, fileId, timestamp: stamp ?? undefined, authToken: tok }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hguid, fileId, timestamp: stamp, authToken: tok }),
   });
   return { status: r.status, bytes: Buffer.from(await r.arrayBuffer()) };
 }
@@ -116,11 +113,13 @@ function chunk(hguid: string, fileId: bigint, pos: number, size: number, timesta
   return buildBzffChunk({ typeDigit: pos === 0 ? 0 : 1, hguid, fileId, timestamp, payload: body });
 }
 
+// The pod refuses a batch fguid it has already accepted, so every batch names its own.
+let batchNo = 0;
 async function uploadBatch(url: string, hguid: string, tok: string, entries: Bzmany2Entry[]): Promise<Response> {
   const targets = await post(url, '/api2/get_b1_upload_urls', { hguid, authToken: tok });
   const m = /^c(\d+)_v(\d+)_t(\d+)$/.exec(targets.uploadTargets?.[0]?.cvt ?? '');
   if (!m) throw new Error('no cvt');
-  const fguid = makeProdFguid({ hguid, fileId: 0, cluster: m[1]!, vault: m[2]!, target: m[3]! });
+  const fguid = makeProdFguid({ hguid, fileId: batchNo++, cluster: m[1]!, vault: m[2]!, target: m[3]! });
   return fetch(`${url}/api/upload_batch_of_files`, {
     method: 'POST', headers: { authorization: tok, 'content-type': 'text/xml' }, body: encodeBzmany2(fguid, entries),
   });
@@ -129,141 +128,6 @@ async function uploadBatch(url: string, hguid: string, tok: string, entries: Bzm
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'glaze-store-'));
 let srv: Srv | null = null;
 try {
-  // ---------------------------------------------------------------- migration
-  const dirM = path.join(base, 'migrate');
-  fs.mkdirSync(dirM);
-  srv = await start(dirM);
-  const sess = await signIn(srv.url); // creates the owner account whose id the fixture references
-  await srv.stop(); srv = null;
-  for (const x of ['', '-wal', '-shm']) fs.rmSync(path.join(dirM, 'live.db' + x), { force: true });
-
-  const hOld = '1'.repeat(24), hOther = '2'.repeat(24);
-  const chunkBytes = Buffer.concat([Buffer.from('old store chunk '), crypto.randomBytes(300)]);
-  const blobEnvelope = crypto.randomBytes(200);
-  const blobMeta = Buffer.from(JSON.stringify({ name: 'old laptop' }));
-  const now = Date.now();
-  const fixture = {
-    cvtVersion: 3,
-    hosts: {
-      [hOld]: { hguid: hOld, accountId: sess.accountId, nqhost: 'oldhost', license: 'lic_fixture', privateKey: '-----BEGIN RSA PRIVATE KEY-----\nFIXTURE\n-----END RSA PRIVATE KEY-----\n', version: '10.0.4.1082', registeredAt: now - 5000, lastSync: now - 1000 },
-      [hOther]: { hguid: hOther, accountId: 'someone-else', nqhost: 'x', license: 'lic_x', privateKey: 'k', version: '', registeredAt: now - 5000, lastSync: null },
-    },
-    writeTokens: {
-      live: { token: '1_fixture_live', hguid: hOld, accountId: sess.accountId, cvt: 'c000_v0000003_t0001', expiresAt: now + 3_600_000 },
-      dead: { token: '1_fixture_dead', hguid: hOld, accountId: sess.accountId, cvt: 'c000_v0000003_t0001', expiresAt: now - 1000 },
-    },
-    chunks: {
-      [`${hOld}:${hex16(7n)}`]: { hguid: hOld, fileId: hex16(7n), size: chunkBytes.length, sha1: sha1(chunkBytes), batchFguid: 'fg', storedAt: now - 4000 },
-      [`${hOld}:${hex16(300n)}`]: { hguid: hOld, fileId: hex16(300n), size: 5, sha1: sha1(Buffer.from('hello')), batchFguid: 'fg', storedAt: now - 4000 },
-    },
-    blobs: {
-      [`${hOld}:envelope`]: { hguid: hOld, name: 'envelope', size: blobEnvelope.length, sha256: sha256(blobEnvelope), updatedAt: now - 3000 },
-      [`${hOld}:meta`]: { hguid: hOld, name: 'meta', size: blobMeta.length, sha256: sha256(blobMeta), updatedAt: now - 3000 },
-    },
-  };
-  const vault = path.join(dirM, 'live-vault', hOld);
-  fs.mkdirSync(path.join(vault, 'blobs'), { recursive: true });
-  fs.writeFileSync(path.join(vault, `${hex16(7n)}.bzff`), chunkBytes);
-  fs.writeFileSync(path.join(vault, `${hex16(300n)}.bzff`), 'hello');
-  fs.writeFileSync(path.join(vault, 'blobs', 'envelope'), blobEnvelope);
-  fs.writeFileSync(path.join(vault, 'blobs', 'meta'), blobMeta);
-  fs.writeFileSync(path.join(dirM, 'live.json'), JSON.stringify(fixture, null, 2));
-
-  srv = await start(dirM);
-  check(!fs.existsSync(path.join(dirM, 'live.json')) && fs.existsSync(path.join(dirM, 'live.json.migrated')), 'migration: live.json renamed to live.json.migrated');
-  check(fs.existsSync(path.join(dirM, 'live.db')), 'migration: live.db created');
-  check(JSON.parse(fs.readFileSync(path.join(dirM, 'live.json.migrated'), 'utf8')).cvtVersion === 3, 'migration: the old file is kept intact');
-  const out = (srv as unknown as { output: () => string }).output();
-  check(/migrated live\.json → live\.db: 2 host\(s\), 2 chunk\(s\), 2 blob\(s\), 1 live token\(s\)/.test(out), 'migration: logged with counts (expired tokens dropped)', out);
-
-  let r = await fetch(`${srv.url}/glaze/v1/hosts`, { headers: { authorization: sess.session } });
-  let j = (await r.json()) as J;
-  const mine = (j.hosts as J[]).find((h) => h.hguid === hOld);
-  check(r.status === 200 && j.hosts.length === 1 && mine?.hasEnvelope === true && mine?.meta?.name === 'old laptop' && mine?.nqhost === 'oldhost' && mine?.lastSync === fixture.hosts[hOld]?.lastSync,
-    'migration: hosts, envelope and meta blobs carried over (other accounts’ hosts stay theirs)', JSON.stringify(j));
-  const tok = await syncToken(srv.url, sess.session, hOld);
-  let c = await getChunk(srv.url, hOld, hex16(7n), tok, null);
-  check(c.status === 200 && c.bytes.equals(chunkBytes), 'migration: migrated chunk is served byte-exact (a request without a timestamp)');
-  check((await getChunk(srv.url, hOld, hex16(7n), tok)).status === 404, 'migration: the migrated chunk has no timestamp, so one is not found by a timestamp');
-  check((await getChunk(srv.url, hOld, hex16(8n), tok, null)).status === 404, 'migration: unknown chunk id is still 404');
-  r = await fetch(`${srv.url}/glaze/v1/hosts/${hOld}/max-file-id`, { headers: { authorization: sess.session } });
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.maxFileId === hex16(300n) && j.chunks === 2, 'migration: max-file-id sees the migrated chunks (300 > 7 numerically)', JSON.stringify(j));
-  r = await fetch(`${srv.url}/glaze/v1/blobs/envelope`, { headers: { authorization: tok } });
-  check(r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(blobEnvelope), 'migration: blob served byte-exact');
-  r = await fetch(`${srv.url}/api/sync_host_info`, { method: 'POST', headers: { authorization: sess.session }, body: (() => { const f = new FormData(); f.set('hguid', hOld); f.set('bzchk', '1234'); return f; })() });
-  check(/bz_cvt="c000_v0000003_t0001"/.test(await r.text()), 'migration: cvt version carried over');
-  // the unexpired old token still works, the expired one does not
-  r = await fetch(`${srv.url}/glaze/v1/blobs`, { headers: { authorization: '1_fixture_live' } });
-  check(r.status === 200, 'migration: an unexpired write token survives');
-  r = await fetch(`${srv.url}/glaze/v1/blobs`, { headers: { authorization: '1_fixture_dead' } });
-  check(r.status === 401, 'migration: an expired write token is dropped');
-
-  // a new upload under a migrated fileId lands next to it, keyed by its own timestamp
-  const next = chunk(hOld, 7n, 0, 100);
-  r = await uploadBatch(srv.url, hOld, tok, [next]);
-  check(r.status === 200, 'a migrated fileId may be reused under a timestamp', `${r.status}`);
-  c = await getChunk(srv.url, hOld, hex16(7n), tok, null);
-  check(c.status === 200 && c.bytes.equals(chunkBytes), 'migration: the migrated chunk is unchanged by the new version');
-  c = await getChunk(srv.url, hOld, hex16(7n), tok);
-  check(c.status === 200 && c.bytes.equals(next.chunk), 'migration: the new version is served by its timestamp');
-
-  await srv.stop(); srv = await start(dirM);
-  c = await getChunk(srv.url, hOld, hex16(7n), await syncToken(srv.url, sess.session, hOld), null);
-  check(c.status === 200 && c.bytes.equals(chunkBytes) && !fs.existsSync(path.join(dirM, 'live.json')), 'migration: a second start keeps everything and does not migrate again');
-  await srv.stop(); srv = null;
-
-  // ---------------------------------------------------------------- migration: schema 1 (chunks keyed by fileId alone)
-  const dirS = path.join(base, 'schema1');
-  fs.mkdirSync(dirS);
-  srv = await start(dirS);
-  const sS = await signIn(srv.url);
-  const hS = 'a'.repeat(24);
-  let tS = await addHost(srv.url, sS, hS);
-  const before = [chunk(hS, 5n, 0, 3000), chunk(hS, 6n, 1, 700)];
-  r = await uploadBatch(srv.url, hS, tS, before);
-  check(r.status === 200, 'schema 1: upload acknowledged');
-  await srv.stop(); srv = null;
-  {
-    // Put the database back into the schema-1 shape: no stamp column, key (hguid, file_id).
-    const old = new DatabaseSync(path.join(dirS, 'live.db'));
-    old.exec(`ALTER TABLE chunks RENAME TO chunks_new;
-      CREATE TABLE chunks (hguid TEXT NOT NULL, file_id TEXT NOT NULL, size INTEGER NOT NULL, sha1 TEXT NOT NULL,
-        batch_fguid TEXT NOT NULL, stored_at INTEGER NOT NULL, pack TEXT, off INTEGER, PRIMARY KEY (hguid, file_id)) WITHOUT ROWID;
-      INSERT INTO chunks SELECT hguid, file_id, size, sha1, batch_fguid, stored_at, pack, off FROM chunks_new;
-      DROP TABLE chunks_new;
-      UPDATE meta SET value = '1' WHERE key = 'schema_version';`);
-    old.close();
-  }
-  srv = await start(dirS);
-  tS = await syncToken(srv.url, sS.session, hS);
-  const cols = (() => { const d = new DatabaseSync(path.join(dirS, 'live.db')); try { return (d.prepare('PRAGMA table_info(chunks)').all() as J[]).map((x) => x.name as string); } finally { d.close(); } })();
-  check(cols.includes('stamp'), 'schema 1: the chunks table is rebuilt with a stamp column', cols.join(','));
-  const ver = (() => { const d = new DatabaseSync(path.join(dirS, 'live.db')); try { return (d.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as J).value; } finally { d.close(); } })();
-  check(ver === '2', 'schema 1: schema_version is now 2', String(ver));
-  for (const e of before) {
-    const got = await getChunk(srv.url, hS, hex16(e.fileId), tS, null);
-    check(got.status === 200 && got.bytes.equals(e.chunk), `schema 1: chunk ${e.fileId} is still served byte-exact without a timestamp`);
-    check((await getChunk(srv.url, hS, hex16(e.fileId), tS)).status === 404, `schema 1: chunk ${e.fileId} is not found under a timestamp it never had`);
-  }
-  r = await fetch(`${srv.url}/glaze/v1/hosts/${hS}/max-file-id`, { headers: { authorization: sS.session } });
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.maxFileId === hex16(6n) && j.chunks === 2, 'schema 1: max-file-id still works', JSON.stringify(j));
-  r = await uploadBatch(srv.url, hS, tS, before); // same ids and bytes, now under a timestamp
-  check(r.status === 200 && (await getChunk(srv.url, hS, hex16(5n), tS)).status === 200 && (await getChunk(srv.url, hS, hex16(5n), tS, null)).status === 200,
-    'schema 1: the same fileId is stored again under a timestamp, next to the migrated row');
-  await srv.stop(); srv = await start(dirS); // a second start leaves the migrated database alone
-  check((await getChunk(srv.url, hS, hex16(5n), await syncToken(srv.url, sS.session, hS), null)).status === 200, 'schema 1: a second start keeps the migrated rows');
-  await srv.stop(); srv = null;
-
-  // a legacy file that is not JSON stops the server rather than starting empty
-  fs.writeFileSync(path.join(dirM, 'live.json'), '{ truncated');
-  let refused = false, why = '';
-  try { srv = await start(dirM); } catch (e) { refused = true; why = (e as { output?: string }).output ?? ''; }
-  check(refused && /not valid JSON/.test(why) && fs.existsSync(path.join(dirM, 'live.json')), 'a corrupt legacy live.json stops the server and is left in place', why.slice(0, 300));
-  if (srv) { await srv.stop(); srv = null; }
-  fs.rmSync(path.join(dirM, 'live.json'));
-
   // ---------------------------------------------------------------- durability: kill -9 after the ack
   const dirD = path.join(base, 'durable');
   fs.mkdirSync(dirD);
@@ -272,7 +136,7 @@ try {
   const hD = 'd'.repeat(24);
   const tD = await addHost(srv.url, sD, hD);
   const sent = [chunk(hD, 1n, 0, 4000), chunk(hD, 2n, 1, 9000), chunk(hD, 3n, 1, 100)];
-  r = await uploadBatch(srv.url, hD, tD, sent);
+  let r = await uploadBatch(srv.url, hD, tD, sent);
   check(r.status === 200, 'upload acknowledged');
   const envelope = crypto.randomBytes(777);
   await fetch(`${srv.url}/glaze/v1/blobs/envelope`, { method: 'PUT', headers: { authorization: tD }, body: envelope });

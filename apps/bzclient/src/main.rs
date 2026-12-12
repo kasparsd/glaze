@@ -14,7 +14,7 @@ use bzengine::app::{
 use bzengine::backup::{flush_catalog, upload_pass, BackupOptions, CatalogOptions};
 use bzengine::daemon::{self, DaemonState, Supervisor, Turns};
 use bzengine::excludes::Excludes;
-use bzengine::index::{Counts, Index};
+use bzengine::index::Index;
 use bzengine::profile::{
     self, CatalogOutcome, MachineCheck, Profile, ProfileMeta, RecoverOutcome, RecoveryOutcome,
     RecoveryState, SigninRequest, Store, VersionSelector,
@@ -1251,7 +1251,7 @@ fn status_all(store: &Store, active: &str, options: StatusOptions<'_>) -> AnyRes
         let completed = upload_completion_label(backblaze);
         let mark = if n == active { "*" } else { " " };
         let counts = Index::open(&dir.join("index.sqlite"))
-            .and_then(|ix| upload_counts(&ix, backblaze))
+            .and_then(|ix| ix.counts())
             .map(|c| {
                 format!(
                     "{} files, {} {completed}, {} pending",
@@ -1813,14 +1813,6 @@ fn upload_completion_label(backblaze: bool) -> &'static str {
     }
 }
 
-fn upload_counts(index: &Index, backblaze: bool) -> bzengine::Result<Counts> {
-    if backblaze {
-        index.counts_backblaze()
-    } else {
-        index.counts()
-    }
-}
-
 /// One upload pass. `catalog_interval` throttles catalog publication (watch and daemon pass the
 /// configured interval); one-off commands pass zero, so the backup is recoverable when they end.
 ///
@@ -1845,13 +1837,8 @@ fn pass(
         s.set_phase(&ctx.profile.name, DaemonState::Uploading);
     }
     if args.dry_run {
-        let backblaze = ctx.profile.targets_backblaze();
         // Chunks are compressed on both destinations, so the size is an upper bound.
-        let p = if backblaze {
-            upload::preview_backblaze(ix, &opts)?
-        } else {
-            upload::preview(ix, &opts)?
-        };
+        let p = upload::preview(ix, &opts)?;
         say!(
             ctx,
             "dry run: would upload {} file(s), {} bytes → {} chunk(s) in {} batch(es), at most {} bytes on the wire",
@@ -1907,7 +1894,7 @@ fn pass(
         },
         |_| {},
     ))?;
-    let c = upload_counts(ix, backblaze)?;
+    let c = ix.counts()?;
     let accepted = if backblaze {
         "files recorded as accepted by the upload service"
     } else {

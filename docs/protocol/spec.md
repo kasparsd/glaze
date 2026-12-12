@@ -56,8 +56,7 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   links and ages out Glaze versions is unverified: its pruning reads the uploaded `bz_done`,
   which Glaze writes locally (§4) but does not yet publish
   ([destinations open questions](../apps/destinations.md#open-questions)). Glaze now splits
-  files as the stock client does (below); versions uploaded earlier used 62,096-byte chunks
-  and stay readable.
+  files as the stock client does (below).
 
 ## 2. `bz_many_files_2` batch
 
@@ -145,9 +144,7 @@ A tab or newline in a path can't sit in a line. How the official client records 
 Production accepts any plaintext (it validates framing only), so this matters to whatever reads
 the record later (View/Restore, USB restore). On a self-hosted server in `backblaze` mode the
 local emulator opens the chunk when the data key is the registered key, and refuses a record whose
-length, columns, SHA-1, size or fileId disagree with the bytes. It still accepts chunks written
-by older Glaze clients (raw bytes, always zlib), and so does the Glaze restore: a chunk is a
-record only if the whole record checks out.
+length, columns, SHA-1, size or fileId disagree with the bytes. A chunk that is not a record that checks out is refused on restore.
 
 ## 4. Payload formats and pod acceptance
 
@@ -232,7 +229,7 @@ plaintext bytes; files go in ascending size order.
   99 MiB (whole) and 120 MiB (parts) is not known: Glaze keeps 100 MiB (REPORTED by the author in
   2019, 2022, 2025).
 - The `thread` column of a whole-file `+` line is a number per upload request (`u00` to `u19`
-  seen), not the worker index and not per file. Glaze numbers its requests `batch % 20` (ASSUMED).
+  seen), not the worker index and not per file. Glaze always writes `u00` (an accepted difference: production accepted it, P13).
 - A request that fails (HTTP 500 on `upload_batch_of_files`, 503 `tome unavailable` on
   `upload_to_vault`) is retried once with the same body on the fallback pod; the line's fguid
   carries the cvt of the pod that accepted it.
@@ -398,7 +395,7 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 nowhere else):
 - flags and thread: CONFIRMED by the capture: `+ k0` in a batch is `m--` and alone by vault is
   `---`, both with thread `u<NN>` (`u00` to `u19`, equal on every line of one request, different
-  between requests; what NN counts is unknown, Glaze writes `batch % 20`); `+ k5` and `!` are
+  between requests; what NN counts is unknown, Glaze always writes `u00`); `+ k5` and `!` are
   `---` / `u--`; `=` is `d--` or `dp-` with `u--`; `-` is `---` / `u--`. A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
   column, `0123456789abcdef` in the fileId column) also exists; Glaze neither writes nor parses it.
 - timestamp: the official line's time is the fguid's `m` time, which is the batch's own time
@@ -488,19 +485,12 @@ why the uploaded `bz_done` is a contract and not a private client file.
   mentioned in his accounts
   ([source](https://www.reddit.com/r/backblaze/comments/opvc2t/_/h6hhs7k/)).
 
-### Glaze payload (legacy, read-only)
+### Glaze payload (removed)
 
-Earlier self-hosted uploads used a one-byte flag `0x7d`, a 16-byte plaintext IV,
-and AES-128-CBC ciphertext over the raw slice (no zlib), followed by `qbzend`. The
-file key was sealed separately with RSA-OAEP(SHA-1) and kept in the local index and
-the encrypted catalog (256 bytes per version).
-
-Nothing writes this layout any more. It does not match the official client, so it
-could not be read by Backblaze's tools. The client still reads it, so chunks stored
-this way stay restorable. It tells the two layouts apart by the version key in the
-index: a 256-byte sealed file key is this layout, a 16-byte random tag is the official
-envelope. Native file and catalog records and end-to-end production restore remain
-unverified.
+Earlier self-hosted test builds used a one-byte flag `0x7d`, a 16-byte plaintext IV, and
+AES-128-CBC ciphertext over the raw slice (no zlib). Glaze neither writes nor reads it any more
+(removed 2026-12-12: no such build ran outside test hosts). The capture log's early sections
+describe it.
 
 ### Pod acceptance
 
@@ -1098,7 +1088,7 @@ CONFIRMED *in code* but ASSUMED on the wire unless marked):
 | value | what Glaze sends | label |
 |---|---|---|
 | `bzVolumeGuid` | `v` + 3-hex short id + a 24-character id made like an hguid (the id is made once per volume and kept) | format CONFIRMED (Windows sample `v0006207041630016326a4230111`); that the id is not derived from the disk CONFIRMED |
-| short id | the boot volume is `000`; the next volume `001`, then up; `999` is skipped and the counter wraps to `001` above `ff9` | CONFIRMED in code |
+| short id | the boot volume is `000`; the next volume `001`, then up (the official counter skips `999` and wraps to `001` above `ff9`; Glaze just counts up, an accepted difference) | CONFIRMED in code |
 | `mountPointNameHex` | hex of the mount path with a trailing separator: `2f` for `/`, hex of `/Volumes/Photos SSD/` for a drive | CONFIRMED in code. **When the user has a private encryption key (PEK) the official client sends hex(`Drive_<n>`) instead, for every volume, included or not, with `<n>` a decimal counter from 1 in list order** (CONFIRMED in code: `DoHttpPostHostTestimony` in `bztransmit.exe`, the same predicate as "user has a passphrase set"; never seen on the wire, no PEK host was captured). Reason, INFERRED: the datacenter must not see the folder or drive names of a host whose file names it cannot read. Glaze has no PEK support and does not do this (R23). Without a PEK the hex of the mount path is sent (`C:\\` on Windows, CONFIRMED on the wire) |
 | `typeOfVolumeTwoCharCode` | `gm` for every volume Glaze reports (`em` empty, `tm` Time Machine, `bc` Boot Camp are not sent) | CONFIRMED for `gm`; others not built |
 | `top_level_drive_name_hex` | testimony: hex of the boot volume's name. `sync_host_info`: the same hex, or `none` when the name is empty or `none`. macOS: `Macintosh HD` unless exactly one entry of `/Volumes` holds a `System` folder, which names it. Windows: `none` | CONFIRMED in code; Windows `none` CONFIRMED on the wire. Glaze sent `none` on every platform before |
@@ -1110,10 +1100,11 @@ CONFIRMED *in code* but ASSUMED on the wire unless marked):
 Where the ids live: the official client writes `bzdata/bzvolumes.xml`,
 `bzdata/bzvol_system_volume/bzvol_id.xml` (boot) and `<mount>/.bzvol/bzvol_id.xml` on every other
 drive. Glaze **does not write into the user's drives**. It keeps each id in its own state,
-`bzdata/glaze_volumes.json`, keyed by the volume's identity from the OS (UUID where there is one),
-and writes the two official files under `bzdata` from it. The difference: an id is not on the drive,
-so a reformatted drive, or the drive read on another computer, gets a new id. The `bzvolumes.xml`
-that goes into the extras zip is the same file. Which volume a file belongs to is its path: a file
+`bzdata/glaze_volumes.json` in Glaze's own profile, keyed by the volume's identity from the OS
+(UUID where there is one). It writes none of the official files: the server sees the ids only in
+the testimony and in the extras zip, whose `bzvolumes.xml` is built from that state. The
+difference: an id is not on the drive, so a reformatted drive, or the drive read on another
+computer, gets a new id. Which volume a file belongs to is its path: a file
 under a drive's mount point is that drive's, every other file is the boot volume's. The
 official client writes `bz_done` paths for other drives as absolute `/Volumes/<name>/...` paths
 (INFERRED). **How the client log names a volume.** Windows, CONFIRMED in logs (machine 3, 2026-12-11): by its mount path, `mountPointPath=C:\`, `mountName=C:\`, `defcon_volume_index=0`, the per-volume list file `bzfilelists/<bzVolumeGuid>_c____filelist.dat`, and "Connected and selected hard drive state: YesBackedUp_con,gm,t3u2,C:\__NotBackedUp_..." (the type code `gm` is in it). The `bz_done` paths use the same `C:\...` spelling. macOS: UNKNOWN (no macOS capture); experiment E6. Glaze's guids changed on 2026-12-11: before

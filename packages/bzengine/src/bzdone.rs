@@ -86,18 +86,12 @@ fn base(f: &FileFacts<'_>, action: Action, fguid: &str) -> Line {
     }
 }
 
-/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1. `thread` is the upload
-/// request's number ([`bzdone::request_thread`]), the same on every line of one request. A file
+/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1. The thread is
+/// [`bzdone::THREAD_WHOLE`]. A file
 /// inside an `upload_batch_of_files` has flags `m--`; one sent alone by `upload_to_vault` has
 /// `---` (CONFIRMED, capture).
 #[must_use]
-pub fn added_whole(
-    f: &FileFacts<'_>,
-    sha1: [u8; 20],
-    fguid: &str,
-    thread: &str,
-    vault: bool,
-) -> Line {
+pub fn added_whole(f: &FileFacts<'_>, sha1: [u8; 20], fguid: &str, vault: bool) -> Line {
     Line {
         flags: if vault {
             bzdone::FLAGS_DEFAULT
@@ -105,7 +99,7 @@ pub fn added_whole(
             bzdone::FLAGS_WHOLE
         }
         .into(),
-        thread: thread.into(),
+        thread: bzdone::THREAD_WHOLE.into(),
         chunk: ChunkInfo::Whole,
         sha1: Some(sha1),
         ..base(f, Action::Added, fguid)
@@ -700,27 +694,11 @@ impl Index {
         Ok(day)
     }
 
-    /// Drop held part lines: of one path, or all of them. An upload plan does not call this: it
-    /// keeps the lines of unfinished versions it resumes and drops the rest
-    /// ([`Index::discard_orphan_done_parts`]).
-    ///
-    /// # Errors
-    /// On a database error.
-    pub fn discard_done_parts(&self, path: Option<&str>) -> Result<()> {
-        match path {
-            Some(p) => self
-                .conn
-                .execute("DELETE FROM done_parts WHERE path = ?1", [p])?,
-            None => self.conn.execute("DELETE FROM done_parts", [])?,
-        };
-        Ok(())
-    }
-
     /// Log a new modification time on a file whose bytes did not change: a `=` line with flags
     /// `dp-` (CONFIRMED, capture), the path's own fileId and the fguid of its latest upload,
     /// the new time, the SHA-1 and size unchanged. Nothing is uploaded. Returns whether a line
-    /// was written: not for a version in the older Glaze payload, a large file (no whole-file
-    /// hash line to point at) or a path with no recorded upload.
+    /// was written: not for a large file (no whole-file hash line to point at) or a path with no
+    /// recorded upload.
     ///
     /// # Errors
     /// On a database error.
@@ -752,11 +730,7 @@ impl Index {
         // from the official client (`inherit` keeps no chunk rows), from the log line that
         // uploaded it (the official client does the same: it names the old line's fguid).
         let target = match chunks.first() {
-            Some(chunk)
-                if chunks.len() == 1
-                    && chunk.sealed_key.len() == crate::index::NATIVE_VERSION_TAG_SIZE
-                    && !chunk.batch_fguid.is_empty() =>
-            {
+            Some(chunk) if chunks.len() == 1 && !chunk.batch_fguid.is_empty() => {
                 file_fguid(&chunk.batch_fguid, chunk.file_id, &chunk.stamp)
             }
             Some(_) => return Ok(false),

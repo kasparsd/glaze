@@ -18,10 +18,9 @@ client and verified against production. That makes it a server you can run yours
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
 | upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
 | catalog | `POST /api/upload_bzcomb` (multipart: `bzdata` and `dstfilename=bz_comb_YYYYMMDD_N.bzcf`; `Authorization: <bz_auth_token>`). In `backblaze` mode the emulator checks the framing, every SHA-1 and the index against the `bz_done` file; the bytes are stored as sent (blob `bzcomb/<name>`). `bzclient` sends it after each pass on a Backblaze destination ([protocol-parity.md](../../docs/approach/protocol-parity.md)) |
-| restore | `POST /glaze/v1/get_chunk` (**glaze extension, transitional**) with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without `timestamp` reads a chunk stored before stamps existed |
+| restore | `POST /glaze/v1/get_chunk` (**glaze extension, transitional**) with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without a valid `timestamp` is HTTP 400 |
 | blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
 | hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
-| max id | `GET /glaze/v1/hosts/<hguid>/max-file-id` (**glaze extension**; session authToken of the owning account, or the host's own write token) → `{hguid,maxFileId,chunks}` |
 
 The blob and hosts endpoints support recoverable backups; see
 [docs/approach/recovery.md](../../docs/approach/recovery.md) §3.
@@ -29,7 +28,7 @@ The blob and hosts endpoints support recoverable backups; see
 **Every `/glaze/v1/*` endpoint is transitional.** The project rule is not to invent endpoints, so
 each one stays only until the official call it stands in for can be implemented faithfully:
 `get_chunk` for `download_b1_files_from_vault`, `hosts` for `list_b1_computers`, the catalog blobs
-and `max-file-id` for `bz_comb` and `inherit_backup_state_*`. Each route's doc comment in
+for `bz_comb` and `inherit_backup_state_*`. Each route's doc comment in
 `src/routes/glaze.ts` and `src/routes/live.ts` names the call and the missing evidence; the
 full table and the captures that unblock them are in
 [protocol-parity.md](../../docs/approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review).
@@ -44,14 +43,11 @@ Nothing is removed yet because the official requests and responses aren't captur
   indexed per `(hguid, fileId, stamp)`, the stamp being the header's 14-digit timestamp; the bytes are one pack file per batch under `$BZ_DATA_DIR/live-vault/<hguid>/packs/`. A token can only read or write
   its own host's chunks. Metadata is SQLite (`$BZ_DATA_DIR/live.db`, WAL, `synchronous=FULL`):
   one transaction per upload batch, bytes fsynced and renamed before their row commits, so an
-  acknowledged batch survives power loss. An old `live.json` is imported on first start and kept
-  as `live.json.migrated`.
+  acknowledged batch survives power loss.
 - **No silent overwrite.** A chunk re-sent with identical content is accepted; a `(fileId, stamp)`
   that already holds different content refuses the whole batch (409, `reason="conflict"`, the
   offending ids in `glaze_detail`). The same fileId under a new stamp is a new version and is
-  accepted. Rows from before stamps existed (stamp empty) stay readable by a `get_chunk` with no
-  `timestamp`. `GET /glaze/v1/hosts/<hguid>/max-file-id` returns the highest
-  stored id so a client taking over an identity can pick safe ones.
+  accepted.
 - **Accounts.** `BZ_AUTH_MODE=owner` (default): one account, the owner. Set
   `BZ_OWNER_PASSWORD` (or `_FILE`), or let the first start generate one and print it once.
   `BZ_OWNER_TOTP_SECRET` adds a real TOTP challenge; `BZ_OWNER_EMAIL` restricts the email.
@@ -73,7 +69,7 @@ older **stand-in** format the Swift CLI's emulator verbs use. They are slated fo
 
 ## Running it for a family
 
-Durability rules, the `live.json` migration, **backing the server up** (`npm run -w @glaze/emulator
+Durability rules, **backing the server up** (`npm run -w @glaze/emulator
 backup -- <dest>`: SQLite online backup plus the vault, safe while running), getting that copy
 offsite, and running the server as a systemd or launchd service are in
 [docs/apps/server.md](../../docs/apps/server.md). `npm run -w @glaze/emulator load-test` drives a

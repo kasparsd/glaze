@@ -55,7 +55,9 @@ Rules:
 
 - The engine picks the protocol from the destination's setting, in one place, never from a
   per-chunk guess. A Backblaze destination is always `backblaze` and can't be switched.
-- Data already written to a self-hosted server in either protocol stays readable.
+- Data written by a shipped build, in either protocol, stays readable. No Glaze build has run
+  outside test hosts (decided 2026-12-12), so readers and migrations for earlier test formats were
+  removed. From the first release on, keep every format a release has written readable.
 - Document any `glaze`-only format in `docs/protocol/` as Glaze's own, clearly separated from the
   reverse-engineered Backblaze spec.
 

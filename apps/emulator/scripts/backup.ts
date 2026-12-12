@@ -144,14 +144,14 @@ if (prune) {
 const copy = new DatabaseSync(path.join(DEST, 'live.db'), { readOnly: true });
 const problems: string[] = [];
 let chunkRows = 0, blobRows = 0;
-for (const r of copy.prepare('SELECT hguid, file_id, size, pack, off FROM chunks').iterate() as Iterable<{ hguid: string; file_id: string; size: number; pack: string | null; off: number | null }>) {
+for (const r of copy.prepare('SELECT hguid, file_id, size, pack, off FROM chunks').iterate() as Iterable<{ hguid: string; file_id: string; size: number; pack: string; off: number }>) {
   chunkRows++;
-  // pack rows live inside <hguid>/packs/<pack>.pack at `off`; NULL pack is the legacy <fileId>.bzff file
-  const p = r.pack === null ? path.join(dstVault, r.hguid, `${r.file_id}.bzff`) : path.join(dstVault, r.hguid, 'packs', `${r.pack}.pack`);
-  const need = r.pack === null ? Number(r.size) : Number(r.off) + Number(r.size);
+  // rows live inside <hguid>/packs/<pack>.pack at `off`
+  const p = path.join(dstVault, r.hguid, 'packs', `${r.pack}.pack`);
+  const need = Number(r.off) + Number(r.size);
   try {
     const size = fs.statSync(p).size;
-    if (r.pack === null ? size !== need : size < need) problems.push(`chunk ${r.hguid}/${r.file_id}: ${size} bytes in the copy, row needs ${need}`);
+    if (size < need) problems.push(`chunk ${r.hguid}/${r.file_id}: ${size} bytes in the copy, row needs ${need}`);
   } catch { problems.push(`chunk ${r.hguid}/${r.file_id}: missing from the copy`); }
 }
 for (const r of copy.prepare('SELECT hguid, name, size, sha256 FROM blobs').iterate() as Iterable<{ hguid: string; name: string; size: number; sha256: string }>) {

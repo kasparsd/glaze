@@ -95,11 +95,11 @@ switched or removed, and each is marked transitional. They stay in the table wit
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
-| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
+| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_official_chunk`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) reader was removed on 2026-12-12 (no Glaze build had run outside test hosts) | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed (capture 2026-12-11).** Both destinations plan as the client does (`pack::plan_official_records`): files up to 15,000,000 B batch (sent at 10 MiB plaintext or 999 files; a file that would pass 15,000,000 B sends the batch and goes alone), larger files whole and alone by `upload_to_vault` up to 100 MiB, files over 100 MiB in 10 MiB parts. Constants are in `bzkit/src/pack.rs` | CONFIRMED by the capture except the large cutoff (between 99 and 120 MiB) ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
 | 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`), with the state extras (`upload_backup_state_extras`), `host_testimony` and `filecheck`. Read by View/Restore, version pruning, USB restore, "Inherit Backup State" and the mobile apps | **Closed (production, P9 and P10).** The log is written locally, append-only ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)) and, after each pass, the changed days go up as `bz_comb` with the extras, testimony and file check, in the official order (`bzengine::publish`; [spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery until the official one is read back; nothing on Backblaze | `bz_comb`, extras, testimony and file check CONFIRMED from two machines of the official client and re-derived by Glaze's code; Mac values of the extras ASSUMED; what the server does with a shrunk comb or a non-clean check UNKNOWN |
-| 5 | Server endpoints | the datacenter API only | **Reviewed, not closed (step 4).** Self-hosted still adds `/glaze/v1/get_chunk`, `blobs`, `hosts` and `max-file-id`. None has an official replacement documented well enough to implement, so each stays, marked transitional in code, with the capture that unblocks it ([table below](#glaze-only-endpoints-and-behaviours-step-4-review)) | request of `list_b1_computers` CONFIRMED, its non-empty response and the whole vault download (`download_b1_files_from_vault`) and `inherit_backup_state_*` are not captured |
+| 5 | Server endpoints | the datacenter API only | **Reviewed, not closed (step 4).** Self-hosted still adds `/glaze/v1/get_chunk`, `blobs` and `hosts`. None has an official replacement documented well enough to implement, so each stays, marked transitional in code, with the capture that unblocks it ([table below](#glaze-only-endpoints-and-behaviours-step-4-review)) | request of `list_b1_computers` CONFIRMED, its non-empty response and the whole vault download (`download_b1_files_from_vault`) and `inherit_backup_state_*` are not captured |
 | 6 | Key custody | public key on the client; private key on Backblaze's servers (escrow, or PEK-protected) | self-hosted: the private key never leaves the client (recovery key) | REPORTED |
 
 Gap 6 is about who holds the private key, not about the bytes uploaded. Keeping the private key on
@@ -121,7 +121,7 @@ Nothing here was sent to production by the change that follows from it.
 | hguid | timestamp and node id layout | same |
 | `get_b1_upload_urls` | no `Authorization`; JSON body with the official layout, labelled form-urlencoded | same body and label (it already sent no `Authorization`; the old body was compact JSON labelled `application/json`) |
 | large-file parts | `upload_to_vault`, multipart `bz_auth_token`, `fguid`, `bz_sha1`, `bzdata`; one bare chunk; fguid has the part's id and the header's time | same (`LiveClient::upload_to_vault`); the part's fguid time is its header timestamp |
-| `bz_done` `+` whole file | `m--` in a batch, `---` alone by vault; thread `u<NN>` per request | same; the NN is `batch % 20` (ASSUMED, the meaning is unexplained) |
+| `bz_done` `+` whole file | `m--` in a batch, `---` alone by vault; thread `u<NN>` per request | `u00` always: an accepted difference (D-8). The official NN is unexplained; production accepted `u00` and the official client read it back after the round trip (P13) |
 | `bz_done` `+` part | flags `---`, `u--`, size = part size | same; the size was the whole file's |
 | `-` lines | one daily check (stamp, 24 h); then `-` for every gone file, `r_h` fguid, size 0, dashes for times | same: the stamp is in the index, the lines are written at the check (index tombstone and restore unchanged) |
 | inner record | `<len>_<own bz_done + line>`, NUL, file bytes | same, built after the fguid and time are chosen; legacy raw chunks still restore |
@@ -132,7 +132,7 @@ Nothing here was sent to production by the change that follows from it.
 
 The local server (`apps/emulator`) accepts and checks the official `sync_host_info` (the `bzpostp`
 key must be the public half of the host's registered key), `get_b1_upload_urls` and
-`upload_to_vault` forms, and still accepts the older Glaze forms.
+`upload_to_vault` forms. The older Glaze forms were removed on 2026-12-12.
 
 **Still open, in the order that matters:**
 
@@ -199,14 +199,12 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
 Each step lands on its own and keeps both destinations restorable.
 
 1. **One envelope (gap 1). Done.** The self-hosted destination uploads the official envelope too.
-   The client unseals the key with its own private key on restore, so the index keeps no file keys
-   for new versions. Existing Glaze-payload chunks stay readable, found by the version key's length.
-   - Both destinations name a version with a random 16-byte tag. Older self-hosted versions keep
-     their 256-byte sealed file key.
+   The client unseals the key with its own private key on restore, so the index keeps no file keys.
+   - Both destinations name a version with a random 16-byte tag.
    - The tag's length no longer says which destination a row is for. Step 2 removed the column that
      once did (`chunks.shared_file_id`).
    - The encrypted catalog is unchanged. It lists the tag as the version key, and recovery restores
-     from the chunks with the data key. Old versions still carry their sealed key there.
+     from the chunks with the data key.
    - Chunk size (62,096 bytes) and fresh self-hosted fileIds were untouched by step 1. Step 2
      changes them.
 2. **Official sizing and fileIds (gaps 2, 3). Done.** Both destinations plan, batch and name files
@@ -287,7 +285,6 @@ Each step lands on its own and keeps both destinations restorable.
 | `PUT/GET/DELETE /glaze/v1/blobs/catalog/<drive>` (encrypted catalog) | the uploaded `bz_done` in `bz_comb` (`upload_bzcomb`), read back by `inherit_backup_state_*` | `bz_comb` layout CONFIRMED and sent ([spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). No `inherit_backup_state_*` download captured by Glaze; the emulator's handlers for them are placeholders | Kept, transitional | E1 (the `bz_comb` capture below) and E5 (inherit flow) |
 | blobs `envelope` (data and catalog keys wrapped by the recovery key) | none: Backblaze escrows the private key (or re-wraps it with a PEK via `set_pek`) | Gap 6: Glaze keeps the private key off the server on purpose | Kept. Not a protocol gap to close: no wire format is invented for the official side, and Backblaze never sees it | Nothing. It stays unless the official `set_pek` model is judged enough for self-hosting |
 | blobs `meta` (name, drive counts; plaintext) | none | Lets `recover` name a backup before keys are entered | Kept, transitional (rides on `hosts`) | Same as `hosts` |
-| `GET /glaze/v1/hosts/<hguid>/max-file-id` | the client's `bzfileids.dat`, and the state "inherit backup state" hands a new machine | No client calls it (only the emulator's checks and the load test); recover and takeover use the catalog maximum plus a gap | Kept, transitional, unused by the client | E5, then delete |
 | Encrypted catalog and `recover` / `takeover` reading it (`catalog.rs`, `profile.rs`) | rebuild state from the uploaded `bz_done` via inherit | `bz_comb` is sent (`bzengine::publish`); inherit flow undocumented | Kept | E1 and E5 |
 | `GET /glaze/v1/info` (proposed in `destinations.md`) | none; discovery would need an official call | Not built, not called by any client | Not built; the proposal conflicts with the rule and is withdrawn until an official call serves it | Evidence of what a Glaze server can answer with official calls alone |
 
@@ -309,9 +306,7 @@ local file as input (a restored Time Machine copy, say). It would not help a los
 `bz_done` is gone. The only way to put it on the server today is a Glaze-only blob of the raw log,
 which is a Glaze wire format that leaks paths in the clear, so it was not built. When E1 and E5
 land, recovery reads `bz_done` through inherit, for versions written with the official envelope.
-Versions written with the older Glaze payload (a sealed key in the index) have no official
-record of their key, so the encrypted catalog would have to keep serving them, or those
-versions be re-uploaded.
+
 
 ### Captures that unblock step 4
 
@@ -361,11 +356,9 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
    - **Compares** live paths with the disk (`stat` only: missing, same size and modification
      time, or different; `--verify-sha1` hashes matching whole files and compares with the logged
      SHA-1) and with Glaze's index (read-only, no id allocated).
-   - **Census.** For each action, every distinct flag, thread, chunkInfo, timestamp, filler
-     width and fguid shape in the log, and a verdict for each ASSUMED value in
-     [spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3): matches, differs (with what
-     the log shows), not seen, or unchecked where a log cannot settle it (is the timestamp UTC?).
-     Run it on real logs (capture-plan E6) and then fix the differences in `bzkit::bzdone`.
+   - **No census.** An earlier build also reported every distinct column shape and a verdict for
+     each ASSUMED value. It was removed on 2026-12-12: those values are now accepted differences
+     (see "Accepted differences" below) and nothing in takeover used it.
    - **What it already settled.** Real lines quoted in the author's archive (a 2019 `+ k5` part
      line, `!` records from 2022 and 2023 on three different hguids:
      [2022](../plan/brianwski/archive/2022.md), [2023](../plan/brianwski/archive/2023.md)) all
@@ -442,11 +435,45 @@ planned Glaze-to-Glaze move in [destinations.md](../apps/destinations.md)) are d
 
 ## Accepted differences
 
-Differences from the official client that Glaze keeps on purpose, under the rule in
-[AGENTS.md](../../AGENTS.md#protocol-on-backblaze-upload-exactly-what-the-official-client-uploads) ("Match where it matters"): no
-effect on correctness, data safety or what the user sees, so not copied. The protocol items the
-[relaxation review](parity-relaxation-review.md#g-accepted-differences-to-record-in-protocol-paritymd)
-lists are still to be moved here.
+Decided 2026-12-12, under the AGENTS.md rule "Match where it matters, not every internal". In each
+row production already accepts Glaze's form, or the official internal is not read by anything the
+user sees, so Glaze does not copy it. **Reopen a row only if production starts refusing the form or
+a visible difference appears** (the website, the restore app, or the official client after a
+switch back). The review behind it is [parity-relaxation-review.md](parity-relaxation-review.md);
+its row numbers are used here.
+
+Rows that need no code (nothing built, or main already keeps Glaze's form):
+
+| Row | Official form | Glaze form | Evidence | Reopen if |
+|---|---|---|---|---|
+| P9c | three publish steps about 10 s apart, two testimonies per pass, hourly idle testimony, closing `sync_host_info` | one publish step after the uploads | production accepted it (P9, P13) | the dashboard lags |
+| P18, R27 | `clientversion.xml` and `bzpostinfo` posted | skipped unless `--post-client-info` | a pass without it was accepted; the reply never depends on the post | a refusal names it |
+| R7 | a moved large file is found again by its part hashes | re-uploaded | resource use only; no visible difference except bandwidth | bandwidth on moved large images matters (then add Glaze's own dedup, not a copy) |
+| R10, R28 | speed tests; `kbitspersec=201` after one | none | replies identical with and without; no server effect seen | `choke_level` changes |
+| R11 | `application/x-www-form-urlencoded` labels and the official key order on JSON bodies, restore stats keys | `application/json`, alphabetical keys. Main keeps this form; the implementation branch is not merged | production accepted both (P1, P17); scenarios `official-shapes` and `restore-seeded` pin the known gap | a refusal, or a change in what the server shows |
+| R21, D-7 | catalog days named by the official rule | days named by the UTC date of the lines. Main keeps this form; the implementation branch is not merged | production accepted Glaze combs (P9, P13); web listing unaffected (P9, P10) | the web listing or a comb is refused |
+| G-3a, D-9 | fileIds count up from `0x08` | counter seeded from `unix_ms * 1000` | accepted by production and by the official client on the round trip (P13) | the official client mishandles a large `bzlastassignedfileid` |
+| D-1 | a large file edited in place: unknown | all parts re-sent | official behaviour unknown; Glaze's way is correct and costs only bandwidth | bandwidth |
+| D-2 | type digit at the edges | see G-2a | see G-2a | see G-2a |
+| D-5b | skip conditions beyond the 24 h stamp; `x` expiry lines | not written | unknown officially; the server expires files itself | files are not expired |
+| V-5 | `bzreports/bzlist_bzdone_bloat.txt`, `bz_sent` stats | not written | local reports no server reads | none seen |
+
+Rows whose code or state was removed on 2026-12-12 (each is also an accepted difference):
+
+| Row | Official form | Glaze form | Evidence | Reopen if |
+|---|---|---|---|---|
+| V-2 | `bzdata/bzvolumes.xml` and `bzvol_system_volume/bzvol_id.xml` on disk; the short-id counter skips `0x999` and wraps above `0xff9` | Glaze's own profile no longer writes the two files (the extras zip still builds `bzvolumes.xml` from memory); the counter is `last + 1` | nothing read the files; the server sees only the guid and the extras zip. The official client's own bzdata is never touched | a volume's short id is refused (needs about 4,000 volumes) |
+| D-8 | request number `u<NN>` = `batch % 20` | always `u00` | Glaze's `u00` line was accepted and read back by the official client (P13) | the official client misreads a line |
+| I-1b | n/a (research tooling) | the format census in `inherit --dry-run` is gone, `REPORT_VERSION` is 2; the rest of the dry-run stays | no wire effect, no state | a real official log needs comparing with Glaze's assumed values (use a capture) |
+| E-3 | n/a (Glaze emulator endpoint) | `GET /glaze/v1/hosts/<hguid>/max-file-id` removed | nothing in the client called it | none |
+| R25b | n/a (Glaze's own earlier state) | the `bloat:<day>` migration and the other index migrations are removed | no Glaze build ran outside test hosts (user decision, 2026-12-12) | a build ships with such state |
+
+Kept on purpose, although the review listed them as RELAX: the retry slot and fallback rules (R26b,
+X2) and the 24 h deletion-check stamp (D-5a, X1) and the compression type-digit rules (G-2a, X3)
+in code, R20 lower-casing, the daily log files and `bz_published.json`, the drive list and the
+extras push. They stay as built until the user asks otherwise.
+
+Platform differences:
 
 | Difference | Why it is accepted | Evidence | Reopen if |
 |---|---|---|---|

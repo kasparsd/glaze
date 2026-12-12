@@ -180,7 +180,7 @@ Settings…, "Review issues…", restores "(N ready)". The app pauses until you 
 ### Issues (Future, except Full Disk Access)
 
 In the macOS app today an issue is a health condition from `status --check` (`unregistered`,
-`recovery`, `catalog`, `unverified`, `stale`, `pending`, `rejected`, `unreadable`, `drives`), shown
+`recovery`, `catalog`, `stale`, `pending`, `rejected`, `unreadable`, `drives`), shown
 as a line on the backup row, with unreadable files promoted to the Full Disk Access state. The
 richer issue model below, with severities, per-OS libraries and actions, is the Future design.
 

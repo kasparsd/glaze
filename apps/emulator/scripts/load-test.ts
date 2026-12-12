@@ -160,17 +160,15 @@ try {
     }
   }
   const end = ps(proc.pid!);
-  const stored = (await (await fetch(`${url}/glaze/v1/hosts/${hguid}/max-file-id`, { headers: { authorization: session } })).json().catch(() => ({}))) as J;
   const dbBytes = ['live.db', 'live.db-wal', 'live.json'].reduce((n, f) => n + (fs.existsSync(path.join(data, f)) ? fs.statSync(path.join(data, f)).size : 0), 0);
   const summary = {
     label: LABEL, records: done, requested: FILES, truncated, batch: BATCH, chunkBytes: totalBytes, serverSeconds: Math.round(serverMs / 100) / 10, wallSeconds: Math.round((Date.now() - wall) / 100) / 10,
     avgRecordsPerS: Math.round(done / (serverMs / 1000)),
     firstWindowRecordsPerS: samples[0]?.recordsPerS, lastWindowRecordsPerS: samples.at(-1)?.recordsPerS,
     rssStartMiB: Math.round(start.rssMiB), rssEndMiB: Math.round(end.rssMiB), serverCpuS: Math.round(end.cpuS * 10) / 10,
-    metadataBytes: dbBytes, storedChunks: stored.chunks ?? null, samples,
+    metadataBytes: dbBytes, samples,
   };
   console.log(`[${LABEL}] done${truncated ? ` (stopped at ${done} of ${FILES} records after ${MAX_SECS} s)` : ''}: ${summary.avgRecordsPerS} rec/s average over ${summary.serverSeconds} s of server time; first window ${summary.firstWindowRecordsPerS} rec/s, last ${summary.lastWindowRecordsPerS} rec/s; rss ${summary.rssStartMiB} → ${summary.rssEndMiB} MiB; metadata ${(dbBytes / 1048576).toFixed(1)} MiB; ${(totalBytes / 1e9).toFixed(2)} GB of chunks; vault ${(dirBytes(path.join(data, 'live-vault')) / 1e9).toFixed(2)} GB on disk`);
-  if (stored.chunks !== undefined && stored.chunks !== done) { console.error(`[${LABEL}] expected ${done} stored chunks, server reports ${stored.chunks}`); exitCode = 1; }
   if (OUT) fs.writeFileSync(OUT, JSON.stringify(summary, null, 2));
 } catch (e) {
   console.error(e instanceof Error ? e.stack : e);

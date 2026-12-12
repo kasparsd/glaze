@@ -15,7 +15,6 @@
 //! file's access time, as any read does.
 
 mod apply;
-mod census;
 mod compare;
 mod fold;
 mod report;
@@ -28,10 +27,9 @@ pub use apply::{
 };
 
 pub use report::{
-    ActionCensus, Anomalies, BzFileIds, Census, ChunkNumbers, ConflictList, Conflicts, Counted,
-    DayFileReport, Days, Disk, DiskSample, GlazeCompare, IdDiff, IdElsewhere, IdPaths,
-    InheritReport, Lines, PathCounts, PathIds, Sha1Check, Source, Unparsed, UnparsedSample,
-    Verdict, NOTHING_CHANGED, REPORT_KIND, REPORT_VERSION,
+    Anomalies, BzFileIds, ConflictList, Conflicts, Counted, DayFileReport, Days, Disk, DiskSample,
+    GlazeCompare, IdDiff, IdElsewhere, IdPaths, InheritReport, Lines, PathCounts, PathIds,
+    Sha1Check, Source, Unparsed, UnparsedSample, NOTHING_CHANGED, REPORT_KIND, REPORT_VERSION,
 };
 
 use std::io::{BufRead, BufReader};
@@ -288,7 +286,6 @@ pub fn inherit_dry_run(bzdata: &Path, opts: &Options) -> Result<InheritReport, I
         anomalies: folded.anomalies,
         disk,
         glaze,
-        census: folded.census,
     })
 }
 
@@ -343,6 +340,5 @@ pub fn inherit_from_text(text: &str, samples: usize) -> InheritReport {
             ..Disk::default()
         },
         glaze: compare::glaze(&folded.paths, None, samples),
-        census: folded.census,
     }
 }

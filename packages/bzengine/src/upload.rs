@@ -18,9 +18,7 @@
 //! * **Seal** ([`UploadJob::seal`]): per batch, read each chunk sequentially (I/O), then
 //!   compress, encrypt and frame them in parallel (CPU, rayon). Both destinations get the
 //!   official envelope, `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))` (docs/protocol/spec.md §4),
-//!   so the key travels inside each chunk and the index keeps none. The older Glaze payload
-//!   (`0x7d ‖ IV ‖ AES-CBC(data)`, file key sealed in the index) is read on restore only.
-//!   Each file's stat is re-checked before every read:
+//!   so the key travels inside each chunk and the index keeps none. Each file's stat is re-checked before every read:
 //!   a file that changes mid-job is dropped from the job and stays queued for the next pass,
 //!   rather than being uploaded torn.
 //! * **Memory.** A batch is read into memory whole, and a medium file is one batch, as in the
@@ -150,8 +148,6 @@ pub struct SealedBatch {
     /// whole medium file, or a part of a large file. A whole file's `+` line then has flags
     /// `---` instead of `m--`.
     pub vault: bool,
-    /// The upload request's thread number, written on every whole-file `+` line of the batch.
-    pub thread: String,
     /// The job's chunk-header timestamp, which `=` lines carry as their time.
     pub stamp: String,
     /// Files in this batch that need no upload: see [`Dedup`].
@@ -208,16 +204,7 @@ pub struct Preview {
 /// # Errors
 /// On an index error or invalid options.
 pub fn preview(index: &Index, opts: &UploadOptions) -> Result<Preview> {
-    preview_format(index, opts, false)
-}
-
-/// Estimate the Backblaze experiment without reserving IDs or reading files.
-pub fn preview_backblaze(index: &Index, opts: &UploadOptions) -> Result<Preview> {
-    preview_format(index, opts, true)
-}
-
-fn preview_format(index: &Index, opts: &UploadOptions, backblaze: bool) -> Result<Preview> {
-    let pending = pending_files(index, backblaze)?;
+    let pending = pending_files(index)?;
     let sizes: Vec<u64> = pending.iter().map(|(_, s)| s.size).collect();
     let record_extra: Vec<usize> = pending
         .iter()
@@ -233,12 +220,8 @@ fn preview_format(index: &Index, opts: &UploadOptions, backblaze: bool) -> Resul
     })
 }
 
-fn pending_files(index: &Index, backblaze: bool) -> Result<Vec<(String, Stat)>> {
-    let mut raw = if backblaze {
-        index.pending_backblaze()?
-    } else {
-        index.pending()?
-    };
+fn pending_files(index: &Index) -> Result<Vec<(String, Stat)>> {
+    let mut raw = index.pending()?;
     if raw.len() <= 1 {
         return Ok(raw);
     }
@@ -409,8 +392,7 @@ impl UploadJob {
     }
 
     /// Plan Backblaze uploads. Same chunking, fileIds and envelope as [`UploadJob::plan`]; the
-    /// difference is the destination: nothing is catalogued, and legacy Glaze-payload versions
-    /// are queued again. A pod acknowledgement records local transport progress only.
+    /// difference is the destination: nothing is catalogued.
     pub fn plan_backblaze(
         index: &Index,
         hguid: &str,
@@ -435,7 +417,7 @@ impl UploadJob {
         backblaze: bool,
         now: i64,
     ) -> Result<Option<Self>> {
-        let files: Vec<PendingFile> = pending_files(index, backblaze)?
+        let files: Vec<PendingFile> = pending_files(index)?
             .into_iter()
             .map(|(path, stat)| PendingFile { path, stat })
             .collect();
@@ -703,7 +685,6 @@ impl UploadJob {
             sha1s.retain(|_| *flags.next().unwrap_or(&true));
         }
         let vault = self.plan[batch].vault;
-        let thread = bzkit::bzdone::request_thread(batch);
         let mut items = Vec::with_capacity(kept.len());
         let mut completed = Vec::new();
         for ((spec, buf), plain_sha1) in kept.into_iter().zip(sha1s) {
@@ -745,7 +726,6 @@ impl UploadJob {
         Ok(PreparedBatch {
             batch,
             vault,
-            thread,
             stamp: self.stamps.issue(),
             hguid: self.hguid.clone(),
             public_key: self.public_key.clone(),
@@ -783,7 +763,6 @@ struct PreparedChunk {
 pub struct PreparedBatch {
     pub batch: usize,
     vault: bool,
-    thread: String,
     stamp: String,
     hguid: String,
     public_key: RsaPublicKey,
@@ -860,7 +839,7 @@ impl PreparedBatch {
                     &fguid,
                 )
             } else {
-                bzdone::added_whole(&facts, c.plain_sha1, &fguid, &self.thread, self.vault)
+                bzdone::added_whole(&facts, c.plain_sha1, &fguid, self.vault)
             };
             texts.push(line.encode()?);
         }
@@ -915,7 +894,6 @@ impl PreparedBatch {
             target,
             cvt: cvt.to_string(),
             vault: self.vault,
-            thread: self.thread.clone(),
             stamp: self.stamp.clone(),
             dedups: self.dedups.clone(),
             catalog: self.catalog,
@@ -1073,13 +1051,7 @@ pub fn commit_batch(
         } else {
             index.log_done(
                 &day,
-                &[bzdone::added_whole(
-                    &facts,
-                    c.sha1,
-                    &file_fguid,
-                    &b.thread,
-                    b.vault,
-                )],
+                &[bzdone::added_whole(&facts, c.sha1, &file_fguid, b.vault)],
             )?;
         }
         if b.catalog {
@@ -1124,8 +1096,7 @@ pub fn reject_batch(index: &Index, b: &SealedBatch, reason: &str) -> Result<Hash
 
 /// Restore the last completed version of `path`: `fetch` returns a chunk's stored bzff32x bytes
 /// (from wherever they are held). Every chunk's whole-chunk SHA-1 and JAMCRC trailer, and the
-/// reassembled file's SHA-1, are verified. Reads the official envelope and, for versions written
-/// before it, the legacy Glaze payload. Returns the number of bytes written.
+/// reassembled file's SHA-1, are verified. Returns the number of bytes written.
 ///
 /// # Errors
 /// If no completed version exists, a chunk fails verification, or none of `keys` unseals it.
@@ -1180,18 +1151,6 @@ fn restore_chunks(
     mut fetch: impl FnMut(&ChunkRecord) -> Result<Vec<u8>>,
     out: &mut impl Write,
 ) -> Result<u64> {
-    // A 16-byte version tag means the official envelope: each chunk carries its own sealed key.
-    // Anything else is a version from the legacy Glaze payload, whose file key the index holds
-    // sealed to the account key. Nothing writes that payload any more; it is only read here.
-    let legacy_key = if chunks[0].sealed_key.len() == NATIVE_VERSION_TAG_SIZE {
-        None
-    } else {
-        Some(
-            keys.iter()
-                .find_map(|k| crypto::unseal_fek(&chunks[0].sealed_key, k).ok())
-                .ok_or_else(|| Error::Other(format!("{path}: no data key unseals this version")))?,
-        )
-    };
     let mut h = Sha1::new();
     let mut written = 0u64;
     for c in chunks {
@@ -1202,11 +1161,8 @@ fn restore_chunks(
                 c.file_id
             )));
         }
-        let plain = match &legacy_key {
-            Some(key) => pack::open_chunk(&bytes, key)?,
-            None => native::open_bzff_chunk(&bytes, keys, c.len + native::RECORD_FIXED_MAX + 8192)
-                .map_err(|e| Error::Other(format!("{path}: chunk {:x}: {e}", c.file_id)))?,
-        };
+        let plain = native::open_bzff_chunk(&bytes, keys, c.len + native::RECORD_FIXED_MAX + 8192)
+            .map_err(|e| Error::Other(format!("{path}: chunk {:x}: {e}", c.file_id)))?;
         if plain.len() != c.len {
             return Err(Error::Other(format!(
                 "chunk {:x}: length {} != {}",

@@ -14,6 +14,14 @@ export interface Journal {
 const ENUM_KEYS = new Set(['action', 'credentialsType', 'challengeType', 'clientType', 'identityType', 'os', 'method', 'dataType',
   'bzauthenticatemethod', 'bzchk', 'version', 'beginBackupTime', 'lastBackupTime', 'hexTopLevelDriveName', 'backup_stage', 'bz_comb_version',
   'reason', 'plat', 'result', 'enableTrustedClient', 'infoRequested', 'restoreSuccess', 'missingChunks', 'cluster_num', 'clusterNum', 'is_speed_test']);
+/**
+ * Fields that carry a random hex id (account id, host id). Their format is told by the field,
+ * not the value: a random 12-character hex id is all digits about once in 1,000 draws, and
+ * would class as `digits` and flake the snapshot.
+ */
+const HEX_ID_KEYS = new Set(['accountId', 'hexAccountId', 'hex_account_id', 'nqhostHex', 'nqhost_hex']);
+/** Fields whose value is a short hash (4 hex characters): the official shape says `text`; by value, an all-digit draw would class as `digits`. */
+const TEXT_KEYS = new Set(['bzsanity']);
 const SAFE_ENUM = /^[A-Za-z0-9_./:+-]{1,40}$/;
 
 /** The format token of one value (port of `leaf` in shape.py). */
@@ -26,6 +34,8 @@ export function leaf(key: string, v: unknown): string {
   if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s)) return 'email';
   if ((key === 'cluster_num' || key === 'clusterNum') && /^[0-9]{3}$/.test(s)) return 'cluster';
   if (ENUM_KEYS.has(key) && SAFE_ENUM.test(s) && !/^[0-9a-f]{16,}$/.test(s)) return `enum:${s}`;
+  if (TEXT_KEYS.has(key)) return 'text';
+  if (HEX_ID_KEYS.has(key) && /^[0-9a-f]{8,}$/.test(s)) return [16, 24, 32, 40, 64].includes(s.length) ? `hex${s.length}` : 'hex';
   if (/^[0-9]+$/.test(s)) return s.length === 14 ? 'digits14' : 'digits';
   if (/^[0-9a-f]{8,}$/.test(s)) return [16, 24, 32, 40, 64].includes(s.length) ? `hex${s.length}` : 'hex';
   if (/^-----BEGIN [A-Z ]+-----/.test(s)) return 'pem';

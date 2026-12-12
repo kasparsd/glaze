@@ -7,7 +7,7 @@ const scenario: Scenario = {
   snapshotShapes: false, // which retries and catalog checks happen depends on timing under faults
   name: 'faults',
   about: 'scripted server faults: HTTP 500 from an upload target, 429 from filecheck, incorrect_ibs_code, a refused vault upload',
-  source: 'wine-machine2 flows (HTTP 500 from two pods before the third accepted, R9; incorrect_ibs_code, P12). The official client\'s retry order and delays are UNKNOWN: these checks pin what Glaze does (R12: a refusal is retried on freshly fetched targets, never on the rest of the set that refused)',
+  source: 'wine-machine2 flows (HTTP 500 from two pods before the third accepted, R9; incorrect_ibs_code, P12). The official client\'s retry order and delays are UNKNOWN: these checks pin what Glaze does (R26: a refused batch goes at once to its slot\'s fallback target, then, if that refuses too, the pass fetches targets again)',
   async run() {
     await seedSignin('default');
     const c = await officialStyleClient();
