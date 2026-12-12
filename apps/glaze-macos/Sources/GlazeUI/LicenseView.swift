@@ -52,7 +52,7 @@ struct LicensePage: View {
             Section {
                 status
                 if let result = license.lastResult {
-                    Text(result).font(.callout).foregroundStyle(.secondary)
+                    NoticeLabel(.success, result)
                 }
             }
             if license.state.showsMarking { support }

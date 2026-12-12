@@ -14,11 +14,14 @@ enum NoticeKind {
     case attention
     /// Something that failed.
     case error
+    /// Something that just worked, after the person asked for it: a license added or checked.
+    case success
 
     var symbol: String {
         switch self {
         case .attention: return "exclamationmark.triangle.fill"
         case .error: return "xmark.octagon.fill"
+        case .success: return "checkmark.circle.fill"
         }
     }
 
@@ -26,6 +29,7 @@ enum NoticeKind {
         switch self {
         case .attention: return .orange
         case .error: return .red
+        case .success: return .green
         }
     }
 
@@ -34,6 +38,7 @@ enum NoticeKind {
         switch self {
         case .attention: return "Attention"
         case .error: return "Error"
+        case .success: return "Done"
         }
     }
 }

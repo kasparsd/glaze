@@ -32,7 +32,7 @@
       </span>
     {/if}
   </div>
-  {#if license.result}<p class="result">{license.result}</p>{/if}
+  {#if license.result}<p class="result" role="status"><span class="ok"><Icon name="check-circle" size={13} /></span> {license.result}</p>{/if}
 </Group>
 
 {#if !supporter}
@@ -82,7 +82,8 @@
   .texts { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .texts strong { font-size: var(--fs-head); }
   .texts span { color: var(--text-2); font-size: var(--fs-small); white-space: normal; overflow-wrap: anywhere; }
-  .result { margin: 0; padding: 0 12px 10px; font-size: var(--fs-small); color: var(--text-2); }
+  .result { margin: 0; padding: 0 12px 10px; }
+  .result .ok { color: var(--ok); }
   .heart { color: var(--text-2); padding-top: 2px; }
   .cmds { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; }
