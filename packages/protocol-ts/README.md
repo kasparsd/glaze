@@ -2,15 +2,17 @@
 
 An independent TypeScript implementation of the Backblaze backup protocol, used
 to **validate the reconstructed protocol end-to-end** — the thing that actually
-runs in CI here (the Swift client needs macOS). Node 24, no transpile step
-(native type stripping). Same wire format and engine design as the Swift client.
+runs in CI here (the Swift library needs macOS). Node 24, no transpile step
+(native type stripping). It is the canonical protocol codec: the Rust and Swift ports are held to
+its [conformance vectors](../../conformance). The backup engine is Rust ([one-engine.md](../../docs/approach/one-engine.md)); the
+TS engine here is an independent protocol client.
 
 ## Run the validation
 
 ```bash
 cd packages/protocol-ts && npm install            # typescript + @types/node + undici (proxy)
 
-# emulator must be up (from repo root): docker compose up -d ca-cluster b2-api
+# emulator must be up (from repo root): docker compose --profile legacy-tiers up -d ca-cluster b2-api
 CA_URL=http://localhost:8081 B2_URL=http://localhost:8082 npm run validate
 #   → 12 checks: codec round-trips, auth, set_pek, get_fguids,
 #     filecheck(before=false), upload, filecheck(after=true = dedup), restore+decrypt
@@ -29,7 +31,7 @@ Latest run: **20/20 passing** (12 emulator + 8 production).
   handshake gets through the unauthenticated version gate and halts at auth,
   exactly as expected.
 
-## CLI (same verbs as the Swift client)
+## CLI
 
 ```bash
 node src/cli.ts signin --email you@example.test --host my-box --ca http://localhost:8081 --b2 http://localhost:8082
@@ -82,11 +84,11 @@ payload remains available for the Glaze destination.
 
 `prod-flow` stops after obtaining an upload session. The experimental
 `prod-upload` file mode uses caller-supplied inner bytes and the registration
-public key set by `BZ_PUBLIC_KEY`. It defaults to a dry run. The native inner
-records, catalog publication, and Backblaze restore remain unverified.
+public key set by `BZ_PUBLIC_KEY`. It defaults to a dry run. It does not write the native inner
+records or publish the catalog; the Rust client does ([bzclient](../../apps/bzclient/README.md)).
 [Payload specification](../../docs/protocol/spec.md#4-payload-formats-and-pod-acceptance)
 
-## Design (same as Swift client, see ../BackblazeKit/README.md)
+## Design
 Event-driven (fs.watch, no periodic full scans), dirty-gated
 (`(inode,size,mtime,ctime)` in SQLite, no re-hashing unchanged files),
 bounded-parallel hashing/encryption, server-side dedup via `/api/filecheck`.

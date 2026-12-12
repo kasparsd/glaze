@@ -17,7 +17,7 @@ client and verified against production. That makes it a server you can run yours
 | session | `POST /api/sync_host_info` (multipart) → `bz_auth_token`, `bz_upload_url`, `bz_cvt` |
 | targets | `POST /api2/get_b1_upload_urls` → `uploadTargets` (this server) |
 | upload | `POST /api/upload_batch_of_files`: `bz_many_files_2`, validated like the real pod |
-| catalog | `POST /api/upload_bzcomb` (multipart: `bzdata` and `dstfilename=bz_comb_YYYYMMDD_N.bzcf`; `Authorization: <bz_auth_token>`). **Modelled, not verified**: the bytes are stored as sent (blob `bzcomb/<name>`), as the container layout is unknown. Nothing in Glaze calls it yet ([protocol-parity.md](../../docs/approach/protocol-parity.md)) |
+| catalog | `POST /api/upload_bzcomb` (multipart: `bzdata` and `dstfilename=bz_comb_YYYYMMDD_N.bzcf`; `Authorization: <bz_auth_token>`). In `backblaze` mode the emulator checks the framing, every SHA-1 and the index against the `bz_done` file; the bytes are stored as sent (blob `bzcomb/<name>`). `bzclient` sends it after each pass on a Backblaze destination ([protocol-parity.md](../../docs/approach/protocol-parity.md)) |
 | restore | `POST /glaze/v1/get_chunk` (**glaze extension, transitional**) with `hguid`, `fileId` and `timestamp` (**glaze extension**, not Backblaze; see below). A request without `timestamp` reads a chunk stored before stamps existed |
 | blobs | `PUT`/`GET`/`DELETE /glaze/v1/blobs/<name>`, `GET /glaze/v1/blobs` (**glaze extension**; `Authorization: <bz_auth_token>`, scoped to the token's host) |
 | hosts | `GET /glaze/v1/hosts` (**glaze extension**; `Authorization: <signed-in session authToken>`) → the account's hosts with `hasEnvelope` and parsed `meta` |
