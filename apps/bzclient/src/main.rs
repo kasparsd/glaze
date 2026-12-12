@@ -1547,6 +1547,17 @@ fn signin_json(
     }
 }
 
+/// The start of a host id, for output people paste into reports: the host id is one half of the
+/// installation data that can resume writes (docs/approach/backblaze-security-review.md).
+fn short_id(hguid: &str) -> String {
+    let head: String = hguid.chars().take(8).collect();
+    if hguid.chars().count() > 8 {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 /// `--password-stdin`: the first line of stdin, without its line ending (a password may start or
 /// end with spaces). The password never appears in `ps` or the shell history.
 fn read_password_stdin() -> AnyResult<String> {
@@ -2985,7 +2996,7 @@ fn status(ctx: &Ctx, options: StatusOptions<'_>) -> AnyResult<ExitCode> {
             "host: account={} cluster={} hguid={} server={}",
             id.account_id,
             id.cluster_num,
-            id.hguid,
+            short_id(&id.hguid),
             ctx.profile.meta().server.unwrap_or_else(|| "?".into())
         )),
         Err(_) => {
