@@ -3,8 +3,8 @@
 use crate::app::seal_pipeline;
 use crate::catalog;
 use crate::drives::DriveCache;
-use crate::index::Index;
 use crate::flight::{run_flights, Budget, FlightArgs, Trace, Wire, INFLIGHT_BYTES};
+use crate::index::Index;
 use crate::targets::TargetPolicy;
 use crate::upload::{SealedBatch, UploadJob, UploadOptions};
 use crate::{Error, Result};
@@ -433,7 +433,10 @@ impl Wire for LiveWire<'_> {
         } else {
             self.live
                 .upload_batch_of_files(self.hs, target, |t| {
-                    livewire::encode_bzmany2(&livewire::fguid(hguid, 0, &t.cvt, at)?, &sealed.entries)
+                    livewire::encode_bzmany2(
+                        &livewire::fguid(hguid, 0, &t.cvt, at)?,
+                        &sealed.entries,
+                    )
                 })
                 .await
         };

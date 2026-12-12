@@ -250,7 +250,10 @@ mod tests {
         let mut pool = TargetPool::new(TargetPolicy::default());
         pool.install(set("a", 4));
         let held: Vec<Assignment> = (0..4).map(|_| pool.assign().unwrap()).collect();
-        assert_eq!(held.iter().map(|a| a.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!(
+            held.iter().map(|a| a.slot).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
         let urls: HashSet<_> = held.iter().map(|a| a.primary.url.clone()).collect();
         assert_eq!(urls.len(), 4, "no two batches in flight share a target");
         assert!(!pool.has_free_slot());

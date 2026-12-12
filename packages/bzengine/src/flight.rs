@@ -84,11 +84,7 @@ impl Budget {
 
     /// Wait until `bytes` fit (or nothing is out, so one batch always goes), then take them.
     /// `None` when `give_up` says so while waiting (the pass ended).
-    pub fn acquire(
-        self: &Arc<Self>,
-        bytes: usize,
-        give_up: impl Fn() -> bool,
-    ) -> Option<Permit> {
+    pub fn acquire(self: &Arc<Self>, bytes: usize, give_up: impl Fn() -> bool) -> Option<Permit> {
         let mut used = self.used.lock().ok()?;
         while *used != 0 && *used + bytes > self.max {
             if give_up() {
@@ -556,5 +552,511 @@ pub(crate) async fn run_flights<W: Wire>(
     match fatal {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::seal_pipeline;
+    use crate::excludes::Excludes;
+    use crate::scan::scan_paths;
+    use crate::upload::{UploadJob, UploadOptions};
+    use bzkit::crypto::{self, KeyPair};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    const HGUID: &str = "0123456789abcdef01234567";
+
+    fn keys() -> &'static KeyPair {
+        static K: OnceLock<KeyPair> = OnceLock::new();
+        K.get_or_init(|| crypto::generate_rsa_keypair(2048).unwrap())
+    }
+
+    /// Three small files to a batch.
+    fn opts() -> UploadOptions {
+        UploadOptions {
+            small_max: 100,
+            batch_max_files: 3,
+            batch_max_bytes: 1_000_000,
+            batch_flush_bytes: 1_000_000,
+            large_min: 3000,
+            part_bytes: 1024,
+        }
+    }
+
+    fn indexed(n: usize) -> (tempfile::TempDir, Index) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..n {
+            std::fs::write(root.join(format!("f{i:03}.txt")), format!("file {i}")).unwrap();
+        }
+        let ix = Index::open_in_memory().unwrap();
+        let globs: Vec<String> = Vec::new();
+        scan_paths(
+            &ix,
+            std::slice::from_ref(&root),
+            &Excludes::with_defaults(&globs, &[]).unwrap(),
+        )
+        .unwrap();
+        (dir, ix)
+    }
+
+    #[derive(Clone, Debug)]
+    struct Sent {
+        batch: usize,
+        stamp: String,
+        cvt: String,
+        ok: bool,
+    }
+
+    #[derive(Default)]
+    struct Inner {
+        now: usize,
+        peak: usize,
+        sent: Vec<Sent>,
+        finished: Vec<usize>,
+        fetches: usize,
+        attempts: std::collections::HashMap<usize, usize>,
+    }
+
+    /// A pod stand-in: a delay and a verdict per (batch, attempt), and a count of what overlapped.
+    struct Fake {
+        inner: Mutex<Inner>,
+        delay_ms: Box<dyn Fn(usize, usize) -> u64 + Send + Sync>,
+        refuse: Box<dyn Fn(usize, usize) -> bool + Send + Sync>,
+    }
+
+    impl Fake {
+        fn new(
+            delay_ms: impl Fn(usize, usize) -> u64 + Send + Sync + 'static,
+            refuse: impl Fn(usize, usize) -> bool + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                inner: Mutex::default(),
+                delay_ms: Box::new(delay_ms),
+                refuse: Box::new(refuse),
+            }
+        }
+        fn plain() -> Self {
+            Self::new(|_, _| 5, |_, _| false)
+        }
+        fn sent(&self) -> Vec<Sent> {
+            self.inner.lock().unwrap().sent.clone()
+        }
+        fn accepted(&self) -> Vec<Sent> {
+            self.sent().into_iter().filter(|s| s.ok).collect()
+        }
+    }
+
+    impl Wire for Fake {
+        async fn fetch_targets(
+            &self,
+            count: u32,
+        ) -> std::result::Result<Vec<UploadTarget>, String> {
+            let set = {
+                let mut i = self.inner.lock().unwrap();
+                i.fetches += 1;
+                i.fetches
+            };
+            Ok((0..count)
+                .map(|t| UploadTarget {
+                    cvt: format!("c003_v{:07}_t{t:04}", 1000 + set * 10 + t as usize),
+                    url: format!("https://pod-{set}-{t}.example/x?token=secret"),
+                })
+                .collect())
+        }
+
+        async fn send(
+            &self,
+            sealed: &SealedBatch,
+            target: &UploadTarget,
+        ) -> std::result::Result<UploadTarget, String> {
+            let batch = sealed.batch;
+            let attempt = {
+                let mut i = self.inner.lock().unwrap();
+                i.now += 1;
+                i.peak = i.peak.max(i.now);
+                let a = i.attempts.entry(batch).or_default();
+                *a += 1;
+                *a
+            };
+            tokio::time::sleep(Duration::from_millis((self.delay_ms)(batch, attempt))).await;
+            let ok = !(self.refuse)(batch, attempt);
+            let mut i = self.inner.lock().unwrap();
+            i.now -= 1;
+            i.finished.push(batch);
+            i.sent.push(Sent {
+                batch,
+                stamp: sealed.stamp.clone(),
+                cvt: target.cvt.clone(),
+                ok,
+            });
+            if ok {
+                Ok(target.clone())
+            } else {
+                Err("interrupted, version: 10.0.4.1081".into())
+            }
+        }
+    }
+
+    struct Run {
+        report: PassReport,
+        accepted_order: Vec<usize>,
+        result: Result<()>,
+    }
+
+    fn pass(
+        ix: &Index,
+        wire: &Fake,
+        in_flight: usize,
+        max_failures: usize,
+        budget: usize,
+        stop: Option<&dyn Fn() -> bool>,
+    ) -> Run {
+        let job = UploadJob::plan_backblaze(ix, HGUID, &keys().public_key, &opts())
+            .unwrap()
+            .unwrap();
+        let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
+        let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed), Budget::new(budget));
+        let mut report = PassReport::default();
+        let mut accepted_order = Vec::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let trace = Trace(false);
+        let result = rt.block_on(run_flights(
+            wire,
+            FlightArgs {
+                ix,
+                hguid: HGUID,
+                policy: TargetPolicy::default(),
+                in_flight,
+                max_failures,
+                failed: &failed,
+                stop,
+                trace: &trace,
+            },
+            &mut rx,
+            &mut report,
+            &mut |e| {
+                if let BackupEvent::BatchAccepted { batch, .. } = e {
+                    accepted_order.push(batch);
+                }
+            },
+            &mut |_| {},
+        ));
+        drop(rx);
+        producer.join().unwrap();
+        Run {
+            report,
+            accepted_order,
+            result,
+        }
+    }
+
+    /// The `d<date>_m<time>` of each logged line's fguid, in log order.
+    fn log_times(ix: &Index) -> Vec<String> {
+        ix.done_lines()
+            .unwrap()
+            .into_iter()
+            .map(|(_, line)| {
+                let at = line.find("_d").expect("a line names its fguid");
+                line[at + 2..at + 2 + 8 + 2 + 6].to_string()
+            })
+            .collect()
+    }
+
+    const BIG: usize = INFLIGHT_BYTES;
+
+    #[test]
+    fn four_batches_overlap_finish_out_of_order_and_are_recorded_in_batch_order() {
+        let (_dir, ix) = indexed(36); // twelve batches
+                                      // The earlier the batch, the longer it takes: they finish in nearly reverse order.
+        let wire = Fake::new(|b, _| (12 - b as u64) * 10, |_, _| false);
+        let paths: Vec<String> = ix.pending().unwrap().into_iter().map(|(p, _)| p).collect();
+        let r = pass(&ix, &wire, 4, 1, BIG, None);
+        r.result.unwrap();
+        assert_eq!(r.report.batches_ok, 12);
+        assert_eq!(r.report.peak_in_flight, 4);
+        assert_eq!(wire.inner.lock().unwrap().peak, 4, "four really overlapped");
+        let finished = wire.inner.lock().unwrap().finished.clone();
+        assert_ne!(
+            finished,
+            (0..12).collect::<Vec<_>>(),
+            "the fake finished them out of order"
+        );
+        // Recorded in batch order whatever order they finished in.
+        assert_eq!(r.accepted_order, (0..12).collect::<Vec<_>>());
+        let times = log_times(&ix);
+        assert_eq!(times.len(), 36);
+        assert!(
+            times.windows(2).all(|w| w[0] <= w[1]),
+            "the bz_done log is in batch (stamp) order: {times:?}"
+        );
+        // Every batch has its own stamp, and no (stamp, cvt) pair repeats.
+        let sent = wire.accepted();
+        let stamps: HashSet<_> = sent.iter().map(|s| s.stamp.clone()).collect();
+        assert_eq!(stamps.len(), 12);
+        let pairs: HashSet<_> = sent
+            .iter()
+            .map(|s| (s.stamp.clone(), s.cvt.clone()))
+            .collect();
+        assert_eq!(pairs.len(), 12);
+        let mut by_batch = sent.clone();
+        by_batch.sort_by_key(|s| s.batch);
+        assert!(by_batch.windows(2).all(|w| w[0].stamp < w[1].stamp));
+        // Four different targets at once; fileIds are one per path.
+        let c = ix.counts().unwrap();
+        assert_eq!((c.uploaded, c.pending, c.rejected), (36, 0, 0));
+        let ids: HashSet<u64> = paths
+            .iter()
+            .map(|p| ix.latest_version(p).unwrap()[0].file_id)
+            .collect();
+        assert_eq!(ids.len(), 36, "one fileId per path, none shared");
+    }
+
+    #[test]
+    fn one_in_flight_is_the_sequential_pass() {
+        let (_dir, ix) = indexed(15);
+        let wire = Fake::new(|_, _| 3, |_, _| false);
+        let r = pass(&ix, &wire, 1, 1, BIG, None);
+        r.result.unwrap();
+        assert_eq!(r.report.peak_in_flight, 1);
+        assert_eq!(wire.inner.lock().unwrap().peak, 1);
+        assert_eq!(wire.inner.lock().unwrap().finished, vec![0, 1, 2, 3, 4]);
+        assert_eq!(ix.counts().unwrap().uploaded, 15);
+    }
+
+    #[test]
+    fn one_slow_slot_does_not_hold_the_others_back() {
+        let (_dir, ix) = indexed(36);
+        // Batch 0 takes far longer than all of the rest together.
+        let wire = Fake::new(|b, _| if b == 0 { 500 } else { 5 }, |_, _| false);
+        let r = pass(&ix, &wire, 4, 1, BIG, None);
+        r.result.unwrap();
+        let finished = wire.inner.lock().unwrap().finished.clone();
+        assert_eq!(
+            finished.last(),
+            Some(&0),
+            "the slow one finished last: {finished:?}"
+        );
+        assert_eq!(r.report.batches_ok, 12);
+        assert_eq!(r.accepted_order, (0..12).collect::<Vec<_>>());
+        assert_eq!(ix.counts().unwrap().uploaded, 36);
+    }
+
+    #[test]
+    fn a_refused_first_try_goes_to_the_fallback_with_the_same_stamp_while_others_fly() {
+        let (_dir, ix) = indexed(36);
+        let wire = Fake::new(|b, _| 20 + b as u64, |b, attempt| b == 2 && attempt == 1);
+        let r = pass(&ix, &wire, 4, 1, BIG, None);
+        r.result.unwrap();
+        assert_eq!(r.report.batch_retries, 1);
+        assert_eq!(r.report.batches_ok, 12);
+        assert_eq!(r.report.batches_refused, 0);
+        assert!(r.report.peak_in_flight >= 3);
+        let two: Vec<_> = wire.sent().into_iter().filter(|s| s.batch == 2).collect();
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].stamp, two[1].stamp, "a resend keeps its stamp");
+        assert_ne!(
+            two[0].cvt, two[1].cvt,
+            "and goes to the slot's other target"
+        );
+        assert!(!two[0].ok && two[1].ok);
+        assert_eq!(
+            wire.inner.lock().unwrap().fetches,
+            1,
+            "a fallback needs no fetch"
+        );
+        assert_eq!(ix.counts().unwrap().uploaded, 36);
+    }
+
+    #[test]
+    fn a_double_failure_lets_the_batches_in_flight_finish_and_ends_the_pass() {
+        let (_dir, ix) = indexed(36);
+        // Batch 1 is refused twice, quickly; 0, 2 and 3 are still on the wire when it is.
+        let wire = Fake::new(|b, _| if b == 1 { 5 } else { 150 }, |b, _| b == 1);
+        let r = pass(&ix, &wire, 4, 1, BIG, None);
+        r.result.unwrap();
+        assert!(r.report.stopped_early);
+        assert_eq!(r.report.batches_refused, 1);
+        assert_eq!(r.report.batches_ok, 3, "the three in flight were kept");
+        assert_eq!(r.accepted_order, vec![0, 2, 3]);
+        assert_eq!(
+            r.report.target_fetches, 2,
+            "one more fetch after the double failure"
+        );
+        assert!(
+            wire.sent().iter().all(|s| s.batch < 4),
+            "no new batch started after the pass gave up"
+        );
+        let c = ix.counts().unwrap();
+        assert_eq!((c.uploaded, c.rejected, c.pending), (9, 3, 24));
+        assert_eq!(log_times(&ix).len(), 9);
+    }
+
+    #[test]
+    fn with_more_failures_allowed_the_pass_goes_on_with_the_new_set() {
+        let (_dir, ix) = indexed(36);
+        let wire = Fake::new(|_, _| 10, |b, _| b == 1);
+        let r = pass(&ix, &wire, 4, 2, BIG, None);
+        r.result.unwrap();
+        assert!(!r.report.stopped_early);
+        assert_eq!(r.report.batches_refused, 1);
+        assert_eq!(r.report.batches_ok, 11);
+        assert_eq!(r.report.target_fetches, 2);
+        let c = ix.counts().unwrap();
+        assert_eq!((c.uploaded, c.rejected), (33, 3));
+        // Batches after the failure used the new set's targets.
+        let first_set = |cvt: &str| cvt.contains("_v000101");
+        assert!(wire
+            .accepted()
+            .iter()
+            .filter(|s| s.batch >= 8)
+            .all(|s| !first_set(&s.cvt)));
+    }
+
+    #[test]
+    fn a_crash_between_accept_and_record_loses_and_duplicates_nothing() {
+        let (_dir, ix) = indexed(36);
+        // Batch 0 never answers; 1, 2 and 3 are accepted at once. Nothing is recorded for them:
+        // an earlier batch is unresolved. Then the process dies (the pass is dropped).
+        let wire = Fake::new(|b, _| if b == 0 { 3_600_000 } else { 5 }, |_, _| false);
+        {
+            let job = UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts())
+                .unwrap()
+                .unwrap();
+            let failed: Arc<Mutex<HashSet<usize>>> = Arc::default();
+            let (mut rx, producer) = seal_pipeline(job, Arc::clone(&failed), Budget::new(BIG));
+            let mut report = PassReport::default();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let trace = Trace(false);
+            let died = rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_millis(400),
+                    run_flights(
+                        &wire,
+                        FlightArgs {
+                            ix: &ix,
+                            hguid: HGUID,
+                            policy: TargetPolicy::default(),
+                            in_flight: 4,
+                            max_failures: 1,
+                            failed: &failed,
+                            stop: None,
+                            trace: &trace,
+                        },
+                        &mut rx,
+                        &mut report,
+                        &mut |_| {},
+                        &mut |_| {},
+                    ),
+                )
+                .await
+            });
+            assert!(died.is_err(), "the pass was still running when it died");
+            drop(rx);
+            producer.join().unwrap();
+        }
+        let first = wire.accepted();
+        assert!(
+            first.len() >= 3,
+            "the pod accepted the batches that answered"
+        );
+        let c = ix.counts().unwrap();
+        assert_eq!(
+            (c.uploaded, c.pending, c.chunks),
+            (0, 36, 0),
+            "nothing half recorded"
+        );
+        assert!(ix.done_lines().unwrap().is_empty());
+
+        // The next pass uploads everything, under stamps no earlier pass used.
+        let again = Fake::plain();
+        let r = pass(&ix, &again, 4, 1, BIG, None);
+        r.result.unwrap();
+        assert_eq!(r.report.batches_ok, 12);
+        let c = ix.counts().unwrap();
+        assert_eq!((c.uploaded, c.pending), (36, 0));
+        assert_eq!(ix.done_lines().unwrap().len(), 36, "each file logged once");
+        let used: HashSet<String> = first.iter().map(|s| s.stamp.clone()).collect();
+        let new: Vec<String> = again.accepted().into_iter().map(|s| s.stamp).collect();
+        assert!(
+            new.iter().all(|s| !used.contains(s)),
+            "a stamp the pod accepted before the crash is never used again"
+        );
+        let highest_old = used.iter().max().unwrap();
+        assert!(new.iter().all(|s| s > highest_old));
+    }
+
+    #[test]
+    fn stopping_lets_the_batches_in_flight_finish_and_records_them() {
+        let (_dir, ix) = indexed(36);
+        let wire = Fake::new(|_, _| 40, |_, _| false);
+        let gone = AtomicBool::new(false);
+        let stop = || {
+            // After the first accept the user pauses.
+            if wire.inner.lock().unwrap().finished.len() >= 1 {
+                gone.store(true, Ordering::SeqCst);
+            }
+            gone.load(Ordering::SeqCst)
+        };
+        let r = pass(&ix, &wire, 4, 1, BIG, Some(&stop));
+        r.result.unwrap();
+        assert!(r.report.interrupted);
+        let ok = wire.accepted().len();
+        assert_eq!(
+            r.report.batches_ok, ok,
+            "everything the pod accepted is recorded"
+        );
+        assert!((1..12).contains(&ok));
+        let c = ix.counts().unwrap();
+        assert_eq!(c.uploaded as usize, ok * 3);
+        assert_eq!(c.pending as usize, 36 - ok * 3);
+    }
+
+    #[test]
+    fn a_small_budget_bounds_how_many_batches_are_out_at_once() {
+        let (_dir, ix) = indexed(36);
+        let job = UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts())
+            .unwrap()
+            .unwrap();
+        let one = job.planned_len(0);
+        drop(job);
+        let wire = Fake::new(|_, _| 15, |_, _| false);
+        // Room for two batches: never more than two on the wire, though four slots exist.
+        let r = pass(&ix, &wire, 4, 1, one * 2 + one / 2, None);
+        r.result.unwrap();
+        assert_eq!(wire.inner.lock().unwrap().peak, 2);
+        assert_eq!(ix.counts().unwrap().uploaded, 36);
+        // Room for less than one: a batch still goes, alone.
+        let (_d2, ix2) = indexed(9);
+        let wire = Fake::new(|_, _| 5, |_, _| false);
+        let r = pass(&ix2, &wire, 4, 1, 1, None);
+        r.result.unwrap();
+        assert_eq!(wire.inner.lock().unwrap().peak, 1);
+        assert_eq!(ix2.counts().unwrap().uploaded, 9);
+    }
+
+    #[test]
+    fn the_budget_hands_bytes_back_when_a_permit_is_dropped() {
+        let b = Budget::new(100);
+        let a = b.acquire(60, || false).unwrap();
+        assert_eq!(b.used(), 60);
+        // 60 more do not fit: the wait gives up when told to.
+        assert!(b.acquire(60, || true).is_none());
+        // A batch larger than the whole budget goes only when nothing else is out.
+        drop(a);
+        let big = b.acquire(500, || false).unwrap();
+        assert_eq!(b.used(), 500);
+        assert!(b.acquire(1, || true).is_none());
+        drop(big);
+        assert_eq!(b.used(), 0);
     }
 }
