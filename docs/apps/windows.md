@@ -7,8 +7,8 @@ Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks lik
 
 **Status: Not implemented yet: the engine and CLI run on Windows and Linux; native UI pending.** The mock is guidance, aligned with the macOS app
 ([`apps/glaze-macos`](../../apps/glaze-macos/README.md), [macos-app.md](../approach/macos-app.md)): the same eight
-state names and headlines, the Backblaze safety wording ("Uploaded to Backblaze … Backblaze app still protects
-this computer", never "backed up"), the same button set (sentence case, Quit is "Exit Glaze"), the same recovery
+state names and headlines, the Backblaze safety wording ("Uploaded to Backblaze", never
+"backed up"), the same button set (sentence case, Quit is "Exit Glaze"), the same recovery
 key format (32 base32 characters, 8 groups of 4) and the same setup steps. The macOS app is the source of truth;
 where it changes, this page and the mock follow. Full Disk Access doesn't exist on Windows: unreadable files read
 as "Needs attention".
@@ -50,7 +50,7 @@ exist in the macOS app yet. Account is where the setup flow appears while the co
 ### Setup
 
 The mock embeds the macOS app's flow (`SetupFlow`) in Settings › Account while the computer isn't set up:
-destination (My Glaze server or Backblaze experimental), email, password, code, folders, recovery key
+destination (Backblaze or My Glaze server), email, password, code, folders, recovery key
 (Glaze server only), finishing, done. Folder paths read `C:\Users\alex` and `E:\Photos SSD`. See
 [destinations.md](destinations.md#setup-step-by-step).
 

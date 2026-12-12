@@ -14,7 +14,7 @@
 
 export type DaemonState = 'stopped' | 'idle' | 'scanning' | 'uploading' | 'paused';
 
-/** Where a backup goes. `backblaze` is experimental and runs alongside the Backblaze app. */
+/** Where a backup goes. `backblaze` is an upload to the person's Backblaze account. */
 export type DestinationKind = 'glaze' | 'backblaze';
 
 export type RecoveryState = 'ready' | 'not_set_up' | 'unsupported' | 'unregistered';
@@ -93,7 +93,7 @@ export type Overall =
   | { kind: 'moved'; backup: string }
   /** Registered, but setup stopped before any folder was chosen. */
   | { kind: 'needs-setup-finish'; backup: string }
-  /** Every upload is to Backblaze, where restore is unverified: never shown as "backed up". */
+  /** Every upload is to Backblaze: shown as uploaded, never as "backed up". */
   | { kind: 'uploaded-to-backblaze'; lastUploadAt: number | null }
   | { kind: 'needs-full-disk-access' }
   | { kind: 'needs-attention'; reason: string }
@@ -201,7 +201,7 @@ export function deriveOverall(report: StatusReport | null, fetchError: string | 
   const latest = (l: BackupStatus[]) => Math.max(0, ...l.map((b) => lastProtectedAt(b) ?? 0)) || null;
   // A Glaze backup that never completed isn't "backed up", whatever sits beside it.
   if (glaze.some((b) => lastProtectedAt(b) === null)) return { kind: 'first-backup', filesLeft: pending };
-  // Green only when every registered backup is a Glaze destination (Backblaze restore is unverified).
+  // Green only when every registered backup is a Glaze destination (a Backblaze upload is "uploaded", never "backed up").
   if (!bb.length) return { kind: 'backed-up', lastBackupAt: latest(glaze) };
   if (!glaze.length) return { kind: 'uploaded-to-backblaze', lastUploadAt: latest(bb) };
   return { kind: 'backed-up-and-uploaded', lastBackupAt: latest(glaze), lastUploadAt: latest(bb) };
@@ -209,8 +209,6 @@ export function deriveOverall(report: StatusReport | null, fetchError: string | 
 
 // ── Wording (Strings.swift) ─────────────────────────────────────────────────
 
-export const backblazeNote = 'Running alongside Backblaze (verification pending)';
-export const backblazeStillProtects = 'Backblaze app still protects this Mac';
 export const fullDiskAccessHint =
   'In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn’t listed, click + and choose Glaze from Applications.';
 export const recoveryKeyNotSavedTitle = 'Your recovery key hasn’t been saved yet';
@@ -291,7 +289,7 @@ export function detailOf(o: Overall, nowMs: number): string {
     case 'paused': return 'Resume to keep your files protected';
     case 'uploaded-to-backblaze': {
       const when = o.lastUploadAt === null ? 'Nothing uploaded yet' : `Uploaded ${relativeTime(o.lastUploadAt, nowMs)}`;
-      return `${when} · ${backblazeStillProtects}`;
+      return when;
     }
     case 'needs-full-disk-access': return 'Some of your files can\'t be read yet';
     case 'needs-attention': return o.reason;
@@ -368,7 +366,6 @@ export const backUpNowFinished = (anyBackblaze: boolean) => (anyBackblaze ? 'Upl
 // ── Setup wording ───────────────────────────────────────────────────────────
 
 export const glazeChoiceTitle = 'My Glaze server';
-export const backblazeChoiceTitle = 'Backblaze (experimental — runs alongside the Backblaze app)';
 export const serverPlaceholder = 'https://backup.example.com';
 export const recoveryKeyExplanation =
   'Keep this somewhere safe, like a password manager. With your sign-in, it restores your files on a new Mac.';
@@ -377,7 +374,7 @@ export const setupDoneTitleBackblaze = 'Glaze is uploading in the background.';
 export const setupDoneDetailGlaze =
   'You can close this window. Glaze lives in your menu bar and tells you if anything needs attention.';
 export const setupDoneDetailBackblaze =
-  'Glaze runs alongside the Backblaze app. Your Backblaze backup keeps protecting this Mac while Glaze does its work.';
+  'Glaze uploads these folders to your Backblaze account.';
 
 export function challengePrompt(type: string): string {
   switch (type) {

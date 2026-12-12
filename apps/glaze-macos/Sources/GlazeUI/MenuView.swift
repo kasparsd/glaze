@@ -99,9 +99,6 @@ public struct MenuView: View {
         ForEach(backup.absentDriveTexts, id: \.self) { t in
             StatusItem(t, symbol: "externaldrive")
         }
-        if !several, let note = backup.destinationNote {
-            StatusItem(note, symbol: "info.circle")
-        }
     }
 
     private func detailLine(_ backup: BackupStatus) -> String {

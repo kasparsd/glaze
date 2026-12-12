@@ -58,7 +58,7 @@
       ? [{ id: 'takeover' as const, title: 'Take over from the Backblaze app', detail: `Carry on this ${machine}’s backup without uploading everything again.` }]
       : []),
     // Always offered. Beside an existing backup it says what a second one costs.
-    { id: 'backup', title: setup.backblazeApp ? 'Start a new backup' : `Back up this ${machine}`, detail: setup.backblazeApp ? 'Upload everything again as a separate computer, which may need its own license.' : 'Start a new backup.' },
+    { id: 'backup', title: setup.backblazeApp ? 'Start a new backup' : `Back up this ${machine}`, detail: setup.backblazeApp ? 'Upload everything again, beside the Backblaze app.' : 'Start a new backup.' },
     { id: 'restore', title: 'Restore files', detail: `Get files from any computer on your account. This ${machine} isn’t backed up.` },
     { id: 'replace', title: 'Replace a computer', detail: `Bring your old computer’s files here and carry on its backup.` },
   ]);
@@ -110,7 +110,7 @@
   const destinations = $derived([
     {
       id: 'backblaze' as const, title: 'Backblaze',
-      detail: viewer ? 'See the computers on your Backblaze account.' : restoring ? 'Get files back from a computer on your Backblaze account.' : `Upload to your Backblaze Personal Backup account. Experimental: keep the Backblaze app installed.${setup.purpose === 'add' || setup.backblazeApp ? ' Each backup counts as a separate computer, which may need its own license.' : ''}`,
+      detail: viewer ? 'See the computers on your Backblaze account.' : restoring ? 'Get files back from a computer on your Backblaze account.' : `Upload to your Backblaze Personal Backup account.${setup.purpose !== 'add' && setup.backblazeApp ? ' This starts a new backup beside the Backblaze app. To replace the app, go back and choose Take over.' : ''}`,
       link: 'About Backblaze', href: 'https://www.backblaze.com/',
     },
     {

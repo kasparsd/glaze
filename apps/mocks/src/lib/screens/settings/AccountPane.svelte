@@ -37,12 +37,12 @@
   </Group>
 
   <Group title="Encryption">
-    <Row title="Recovery key" subtitle={store.report.backups[0]?.recovery === 'ready' ? 'Shown once at setup. With your sign-in, it restores your files on a new computer.' : 'Not available: restore for a Backblaze destination is unverified.'} icon="key" iconTone="ok">
+    <Row title="Recovery key" subtitle={store.report.backups[0]?.recovery === 'ready' ? 'Shown once at setup. With your sign-in, it restores your files on a new computer.' : 'Not used for a Backblaze destination.'} icon="key" iconTone="ok">
       {#snippet trailing()}<Badge tone={store.report.backups[0]?.recovery === 'ready' ? 'ok' : 'muted'}>{store.report.backups[0]?.recovery === 'ready' ? 'Ready' : 'Unsupported'}</Badge>{/snippet}
     </Row>
   </Group>
 
-  <Group title="Destination" footer={store.settings.destination === 'backblaze' ? 'Backblaze is experimental: Glaze runs alongside the Backblaze app, which keeps protecting this computer.' : 'Moving to another destination starts a new backup there.'}>
+  <Group title="Destination" footer={store.settings.destination === 'backblaze' ? 'Glaze uploads these folders to your Backblaze account.' : 'Moving to another destination starts a new backup there.'}>
     <Row title="Where backups go" icon="server">
       {#snippet trailing()}
         <Badge tone={store.settings.destination === 'backblaze' ? 'warn' : 'ok'}>{store.settings.destination === 'backblaze' ? 'Backblaze' : 'My Glaze server'}</Badge>

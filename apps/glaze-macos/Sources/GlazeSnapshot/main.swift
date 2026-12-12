@@ -56,7 +56,7 @@ let fixtures: [(String, StatusReport?, String?)] = [
                      health: [HealthProblem(condition: "full_disk_access",
                                             detail: "Glaze needs Full Disk Access to back up Mail and Photos"),
                               HealthProblem(condition: "pending", detail: "45 files waiting")])]), nil),
-    ("backblaze-alongside", report(DaemonInfo(), [
+    ("backblaze-upload", report(DaemonInfo(), [
         BackupStatus(name: "Mum's MacBook", destination: "backblaze", recovery: "unsupported",
                      sources: home, files: 98000, uploaded: 98000, lastBackupAt: at(1500),
                      health: [HealthProblem(condition: "unverified", detail: "Backblaze destination: restore is unverified")])]), nil),

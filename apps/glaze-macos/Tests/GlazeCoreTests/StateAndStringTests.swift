@@ -125,22 +125,18 @@ final class StateAndStringTests: XCTestCase {
         XCTAssertEqual(OverallState.backedUp(lastBackupAt: Date(timeIntervalSince1970: ago(300))).detail(now: now), "Backed up 5 minutes ago")
     }
 
-    func testBackblazeSafetyWording() {
-        let b = BackupStatus.fx(name: "a", destination: "backblaze", recovery: "unsupported", lastBackupAt: ago(60))
-        XCTAssertEqual(b.destinationNote, "Running alongside Backblaze (verification pending)")
-        XCTAssertNil(BackupStatus.fx(name: "a", destination: "glaze").destinationNote)
-
-        // Nothing we can show may tell the user to stop, quit, remove or replace Backblaze.
-        let states: [OverallState] = [.backedUp(lastBackupAt: nil), .backingUp(filesLeft: 2), .paused,
-                                      .needsAttention("x"), .notSetUp, .daemonStopped,
-                                      .uploadedToBackblaze(lastUploadAt: nil), .needsFullDiskAccess,
-                                      .firstBackup(filesLeft: 1), .backedUpAndUploaded(lastBackupAt: nil, lastUploadAt: nil),
-                                      .movedToAnotherMac(backup: "a"), .needsSetupFinish(backup: "a")]
-        var texts = states.flatMap { [$0.headline, $0.detail(now: now)] }
-        texts += [b.destinationNote ?? "", b.lastBackupText(now: now)]
+    /// One factual rule: a Backblaze upload is "uploaded", never "backed up". No caveats ride along.
+    func testBackblazeUploadWording() {
+        let upload = OverallState.uploadedToBackblaze(lastUploadAt: Date(timeIntervalSince1970: ago(60)))
+        for t in [upload.headline, upload.detail(now: now)].map({ $0.lowercased() }) {
+            XCTAssertFalse(t.contains("backed up"), t)
+        }
+        // Texts about Backblaze carry no hedge about the app's own state.
+        let texts = [Strings.backblazeChoiceDetail, Strings.backblazeBesideDetail, Strings.setupDoneDetailBackblaze,
+                     Strings.takeoverDoneDetail, upload.headline, upload.detail(now: now)]
         for t in texts.map({ $0.lowercased() }) {
-            for bad in ["quit backblaze", "uninstall", "stop backblaze", "remove backblaze", "turn off backblaze", "replace backblaze", "cancel backblaze"] {
-                XCTAssertFalse(t.contains(bad), "\(t) contains \(bad)")
+            for hedge in ["experimental", "pending", "beta", "unofficial", "unverified", "still protects", "license"] {
+                XCTAssertFalse(t.contains(hedge), "\(t) contains \(hedge)")
             }
         }
     }
@@ -150,7 +146,7 @@ final class StateAndStringTests: XCTestCase {
         let s = OverallState.derive(report: report([bb]))
         XCTAssertEqual(s, .uploadedToBackblaze(lastUploadAt: Date(timeIntervalSince1970: ago(1500))))
         XCTAssertEqual(s.headline, "Uploaded to Backblaze")
-        XCTAssertEqual(s.detail(now: now), "Uploaded 25 minutes ago · Backblaze app still protects this Mac")
+        XCTAssertEqual(s.detail(now: now), "Uploaded 25 minutes ago")
         XCTAssertNotEqual(s.symbolName, "checkmark.circle.fill")
         // Mixed: never green, even when the Glaze backup is fine (I8).
         let g = BackupStatus.fx(name: "g", destination: "glaze", lastBackupAt: ago(60))

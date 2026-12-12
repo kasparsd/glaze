@@ -112,12 +112,11 @@ final class SetupHelpersTests: XCTestCase {
     }
 
     func testBackblazeChoiceWording() {
-        XCTAssertTrue(Strings.backblazeChoiceDetail.contains("keep the Backblaze app installed"))
-        let d = Strings.setupDoneDetailBackblaze
-        XCTAssertTrue(d.contains("runs alongside the Backblaze app"))
-        for word in ["remove", "uninstall", "quit", "delete", "stop using"] {
-            XCTAssertFalse(d.lowercased().contains(word), word)
-        }
+        // Taking over (quit the Backblaze app, Glaze uploads) is the usual path; a new backup beside it is the other.
+        XCTAssertEqual(Strings.backblazeChoiceDetail, "Upload to your Backblaze Personal Backup account.")
+        XCTAssertTrue(Strings.backblazeBesideDetail.contains("choose Take over"))
+        XCTAssertTrue(Strings.takeoverDoneDetail.contains("uploads this backup now"))
+        XCTAssertEqual(Strings.setupDoneDetailBackblaze, "Glaze uploads these folders to your Backblaze account.")
         XCTAssertFalse(Strings.backgroundHint.contains("Backblaze"))
     }
 }

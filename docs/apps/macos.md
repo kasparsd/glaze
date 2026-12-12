@@ -19,8 +19,7 @@ A menu bar app (`Glaze.app`, SwiftUI `MenuBarExtra`) that holds no engine logic:
 
 1. **Status header.** An SF Symbol per state, the headline and a one-line subtitle.
 2. **One row per backup.** Name, a "Backblaze" capsule on that destination, "Backed up 5 minutes ago"
-   (or "Uploaded …" for Backblaze) and "45 files waiting", each health problem with a warning glyph, and
-   for Backblaze "Running alongside Backblaze (verification pending)".
+   (or "Uploaded …" for Backblaze) and "45 files waiting", each health problem with a warning glyph.
 3. **Hint** (Full Disk Access only): "Add Glaze (and bzclient) in Full Disk Access, then click Back Up Now."
 4. **One primary button** for the state.
 5. **Back Up Now** (Full Disk Access only), **Pause Backups** (hidden while paused), **Restore Files…**,
@@ -37,7 +36,7 @@ Eight states (`OverallState`), each with its own shape so status never relies on
 | Full Disk Access | Glaze needs Full Disk Access | Some of your files can't be read yet | Open Privacy Settings… |
 | Daemon stopped | Glaze backups are stopped | Backups are not running. | Start Glaze Backups |
 | Not set up | Glaze isn't set up yet | Sign in to start your first backup | Set Up Glaze… |
-| Backblaze alongside | Uploaded to Backblaze | Uploaded 25 minutes ago · Backblaze app still protects this Mac | Back Up Now |
+| Backblaze upload | Uploaded to Backblaze | Uploaded 25 minutes ago | Back Up Now |
 
 Restore of Glaze uploads from Backblaze is verified ([macos-app.md](../approach/macos-app.md#backblaze-as-the-destination-restore-is-verified)),
 so Glaze may ask to quit the Backblaze app on takeover. The app still shows the older wording above and
@@ -54,7 +53,8 @@ destination, and it runs `bzclient --profile <name> restore <path> --to <dest>`.
 Glaze", opened from "Set Up Glaze…" and automatically at launch when nothing is registered. One step per
 screen:
 
-1. **Destination:** My Glaze server (address field) or Backblaze (experimental — runs alongside the Backblaze app).
+1. **Destination:** Backblaze (first and selected) or My Glaze server (address field). With the Backblaze app installed, setup
+   opens on Take over from the Backblaze app, and a new Backblaze backup beside it is the other choice.
 2. **Email.**
 3. **Password.** A wrong one: "That password didn't work. Please try again."
 4. **Code:** authenticator (6 digits), text message or email, as the server asks.
