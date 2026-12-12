@@ -89,7 +89,7 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
       ],
     },
     settings: {
-      availability: 'future',
+      availability: 'implemented',
       summary: 'Partly built. The sidebar of backups, each with its Destination and Folders, is in the app (SettingsView.swift). General, Performance, Activity, per-backup Exclusions, schedule and pause are the design only. Pick the “Several backups” scenario.',
       notes: [
         'A SwiftUI Settings window with a sidebar. General, Performance and Activity apply to the app. Under Backups there is a row per backup. Add Backup is in the toolbar; Remove Backup… is on the backup’s page and its row’s context menu. Each backup shows its Destination, Folders and Exclusions as sections of one scrolling pane.',

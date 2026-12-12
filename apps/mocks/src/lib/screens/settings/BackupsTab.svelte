@@ -60,7 +60,7 @@
           {/if}
           <h3>Destination</h3>
           <dl>
-            <div><dt>Type</dt><dd>{bb ? 'Backblaze (experimental)' : 'Glaze server'}</dd></div>
+            <div><dt>Type</dt><dd>{bb ? 'Backblaze' : 'Glaze server'}</dd></div>
             {#if !bb}<div><dt>Server</dt><dd>{destinationName(b)}</dd></div>{/if}
             <div><dt>Account</dt><dd>{b.account ?? '—'}</dd></div>
             <div><dt>{bb ? 'Last upload' : 'Last backup'}</dt><dd>{paused ? 'Paused' : backupDetailLine(b, nowMs).replace(/^(Backed up|Uploaded) /, '')}</dd></div>

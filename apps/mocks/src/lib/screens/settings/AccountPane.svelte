@@ -45,7 +45,7 @@
   <Group title="Destination" footer={store.settings.destination === 'backblaze' ? 'Backblaze is experimental: Glaze runs alongside the Backblaze app, which keeps protecting this computer.' : 'Moving to another destination starts a new backup there.'}>
     <Row title="Where backups go" icon="server">
       {#snippet trailing()}
-        <Badge tone={store.settings.destination === 'backblaze' ? 'warn' : 'ok'}>{store.settings.destination === 'backblaze' ? 'Backblaze (experimental)' : 'My Glaze server'}</Badge>
+        <Badge tone={store.settings.destination === 'backblaze' ? 'warn' : 'ok'}>{store.settings.destination === 'backblaze' ? 'Backblaze' : 'My Glaze server'}</Badge>
       {/snippet}
     </Row>
   </Group>

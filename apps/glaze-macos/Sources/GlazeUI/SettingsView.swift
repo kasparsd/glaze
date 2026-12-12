@@ -158,7 +158,7 @@ struct BackupPage: View {
 
     private var destination: some View {
         Section {
-            LabeledContent("Type", value: backup.isBackblaze ? "Backblaze (experimental)" : "Glaze server")
+            LabeledContent("Type", value: backup.isBackblaze ? "Backblaze" : "Glaze server")
             if !backup.isBackblaze { LabeledContent("Server", value: backup.destinationName) }
             LabeledContent("Account", value: backup.account ?? "—")
             LabeledContent(backup.isBackblaze ? "Last upload" : "Last backup", value: backup.lastActivityText(now: store.now()))
