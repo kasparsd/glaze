@@ -57,6 +57,14 @@ public protocol LicenseRefreshing {
 public enum LicenseRefreshError: Error, Equatable {
     case http(Int)
     case badResponse
+
+    /// The server answered and refuses this license: 400 (unreadable) and 404 (unknown license),
+    /// like any other 4xx except "try later" (408, 429). Everything else, and every network error,
+    /// reads as "couldn't reach the server".
+    public var isRejection: Bool {
+        guard case .http(let code) = self else { return false }
+        return (400...499).contains(code) && code != 408 && code != 429
+    }
 }
 
 /// `POST /v1/refresh` with the token and nothing else.
@@ -119,7 +127,12 @@ public final class LicenseController: ObservableObject {
     @Published public private(set) var isChecking = false
     /// Short and for people, after a failed Check License or a link that couldn't be added.
     @Published public private(set) var lastError: String?
-    /// A token that arrived through `glaze://license?token=…`, waiting for the person to confirm.
+    /// Short and for people, after Check License or a link worked: "Up to date. Paid through …",
+    /// "License renewed through …", "License added from the link you opened." Stays until the next
+    /// action. The background refresh never sets it.
+    @Published public private(set) var lastResult: String?
+    /// A token that arrived through `glaze://license?token=…` and waits for the person to confirm,
+    /// because another valid license is stored (or the link can't be added; the pane says why).
     @Published public private(set) var pendingLink: LicenseVerification?
     /// The token behind `pendingLink`.
     @Published public private(set) var pendingToken: String?
@@ -146,7 +159,7 @@ public final class LicenseController: ObservableObject {
         isFixed = false
     }
 
-    private init(fixed state: LicenseState, token: String?, available: Bool) {
+    private init(fixed state: LicenseState, token: String?, available: Bool, result: String? = nil) {
         product = LicenseProduct.glaze
         verifier = LicenseVerifier(publicKeys: [:])
         storage = MemoryLicenseStorage()
@@ -157,14 +170,15 @@ public final class LicenseController: ObservableObject {
         isFixed = true
         self.state = state
         self.token = token
+        lastResult = result
     }
 
     /// For views shown without licensing (snapshots, previews).
     public static let none = LicenseController(fixed: .unregistered, token: nil, available: false)
 
     /// A fixed state: no storage, no network.
-    public static func fixture(_ state: LicenseState, token: String? = nil) -> LicenseController {
-        LicenseController(fixed: state, token: token, available: true)
+    public static func fixture(_ state: LicenseState, token: String? = nil, result: String? = nil) -> LicenseController {
+        LicenseController(fixed: state, token: token, available: true, result: result)
     }
 
     /// Reads the stored token, works out the state, and refreshes in the background if due.
@@ -188,6 +202,7 @@ public final class LicenseController: ObservableObject {
         }
         do { try storage.save(trimmed) } catch { throw LicenseEntryError.cantSave }
         lastError = nil
+        lastResult = nil
         apply(trimmed)
         return state
     }
@@ -198,6 +213,7 @@ public final class LicenseController: ObservableObject {
         token = nil
         verification = nil
         lastError = nil
+        lastResult = nil
         state = .unregistered
     }
 
@@ -208,7 +224,18 @@ public final class LicenseController: ObservableObject {
         isChecking = true
         defer { isChecking = false }
         lastError = nil
-        do { try await refresh(token) } catch { lastError = Strings.licenseCheckFailed }
+        lastResult = nil
+        do {
+            switch try await refresh(token) {
+            case .upToDate: lastResult = state.payload.map { Strings.licenseUpToDate($0.pt) }
+            case .renewed: lastResult = state.payload.map { Strings.licenseRenewed($0.pt) }
+            case .unusable: lastError = Strings.licenseCheckUnusable
+            }
+        } catch let error as LicenseRefreshError where error.isRejection {
+            lastError = Strings.licenseCheckRejected
+        } catch {
+            lastError = Strings.licenseCheckFailed
+        }
     }
 
     /// Works the state out again for today. A Mac that stays on for weeks moves from supporter to
@@ -226,19 +253,23 @@ public final class LicenseController: ObservableObject {
               LicenseRefreshPolicy.isDue(payload, now: now(), lastAttempt: lastAttempt) else { return }
         isChecking = true
         defer { isChecking = false }
-        try? await refresh(token)
+        _ = try? await refresh(token)
     }
 
     private var lastAttempt: Date? { defaults.object(forKey: Self.lastAttemptKey) as? Date }
 
-    private func refresh(_ current: String) async throws {
-        guard let refresher else { return }
+    private enum RefreshOutcome { case upToDate, renewed, unusable }
+
+    private func refresh(_ current: String) async throws -> RefreshOutcome {
+        guard let refresher else { return .upToDate }
         defaults.set(now(), forKey: Self.lastAttemptKey)
-        guard let newer = try await refresher.refresh(current) else { return }
+        guard let newer = try await refresher.refresh(current) else { return .upToDate }
         let trimmed = newer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != current, case .valid(let payload) = verifier.verify(trimmed), payload.covers(product) else { return }
+        if trimmed == current { return .upToDate }
+        guard case .valid(let payload) = verifier.verify(trimmed), payload.covers(product) else { return .unusable }
         try? storage.save(trimmed)
         apply(trimmed)
+        return .renewed
     }
 
     private func apply(_ stored: String) {
@@ -250,27 +281,47 @@ public final class LicenseController: ObservableObject {
 
     // MARK: glaze://license
 
-    /// Handles `glaze://license?token=…`: the person confirms before anything is stored. Returns
-    /// false for any other URL.
+    /// Handles `glaze://license?token=…`. Returns false for any other URL.
+    ///
+    /// A valid token for this app is added at once when nothing is stored, or what is stored isn't a
+    /// current license for this app (unreadable, for another app, or not there): `lastResult` says
+    /// so. When a supporter license or an ended one is stored under another token, nothing is
+    /// replaced until the person confirms: the token waits in `pendingToken` for the pane to put
+    /// in the field. A token that can't be read or isn't for this app waits there too, so the pane
+    /// can say why.
     @discardableResult
     public func receive(url: URL) -> Bool {
         guard isAvailable, url.scheme?.lowercased() == "glaze", url.host?.lowercased() == "license" else { return false }
         let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "token" }?.value
         let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        pendingToken = text
-        pendingLink = verifier.verify(text)
+        let result = verifier.verify(text)
         lastError = nil
+        lastResult = nil
+        clearPending()
+        if case .valid(let payload) = result, payload.covers(product), replacesWithoutAsking(text) {
+            do {
+                try enter(text)
+                lastResult = Strings.licenseAddedFromLink
+            } catch let error as LicenseEntryError {
+                lastError = Strings.licenseEntryError(error)
+            } catch {}
+        } else {
+            pendingToken = text
+            pendingLink = result
+        }
         requestFocus()
         return true
     }
 
-    /// The person agreed: store the pending token.
-    public func confirmPendingLink() {
-        guard let text = pendingToken else { return }
-        clearPending()
-        do { try enter(text) } catch let error as LicenseEntryError { lastError = Strings.licenseEntryError(error) } catch {}
+    /// Whether a link's token may be stored without asking: nothing stored that counts, or the very same token.
+    private func replacesWithoutAsking(_ text: String) -> Bool {
+        switch state {
+        case .unregistered, .notValid, .otherApp: return true
+        case .supporter, .ended: return token == text
+        }
     }
 
+    /// The pane has taken what the link left (the field and its note).
     public func dismissPendingLink() { clearPending() }
 
     private func clearPending() { pendingLink = nil; pendingToken = nil }

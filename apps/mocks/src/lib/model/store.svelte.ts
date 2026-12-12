@@ -40,7 +40,10 @@ export const scenarios = {
   'license-other-app': { label: 'License for another app', future: false, blurb: 'A valid license that doesn’t cover Glaze. Glaze stays unregistered and nothing else changes.' },
   'license-invalid': { label: 'License can’t be read', future: false, blurb: 'A pasted license whose signature doesn’t match. The pane says so and what to do.' },
   'license-entry-error': { label: 'Enter License, error', future: false, blurb: 'The Enter License field filled, and Add License couldn’t read the text: the reason shows under the field.' },
-  'license-from-link': { label: 'License from a link', future: false, blurb: 'A glaze://license link was opened. Its text is in the Enter License field with “From the license link you opened. Add it to Glaze?”. Nothing is stored until Add License.' },
+  'license-from-link': { label: 'License from a link, replacing', future: false, blurb: 'A glaze://license link was opened while another valid license is stored. Its text is in the Enter License field with “From the license link you opened. Add it to replace the current license?”. Nothing is replaced until Add License.' },
+  'license-link-added': { label: 'License added from a link', future: false, blurb: 'A glaze://license link was opened with no license stored (or one that doesn’t count). It was added at once, and a line under the status says “License added from the link you opened.”.' },
+  'license-check-up-to-date': { label: 'Check License, up to date', future: false, blurb: 'After Check License found nothing newer: “Up to date. Paid through 20 December 2027.” under the status. A newer license reads “License renewed through …”; a server that doesn’t answer or doesn’t know the license shows an error at the top.' },
+  'license-replace': { label: 'Use a Different License…', future: false, blurb: 'The Enter License field shown over a stored license, with Cancel and Add License; adding replaces the current license.' },
 } as const;
 
 export type ScenarioId = keyof typeof scenarios;

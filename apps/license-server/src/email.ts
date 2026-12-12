@@ -2,9 +2,9 @@
 // false, never thrown: a license must not be lost because a mail didn't go out (/recover can
 // resend it).
 import type { AppEnv } from './env.ts';
-import { appLink, escapeHtml } from './html.ts';
+import { escapeHtml } from './html.ts';
 import { type LicenseRow, productsOf } from './licenses.ts';
-import { coverageText, coverageWorks, planById, productsCovered, singleAppName } from './plans.ts';
+import { coverageText, coverageWorks, licensePageUrl, planById, productsCovered, singleAppName } from './plans.ts';
 
 export interface Mail {
   to: string;
@@ -46,21 +46,28 @@ export function pasteHint(env: AppEnv, license: Pick<LicenseRow, 'products'>): s
   return `${apps.length === 1 ? `${apps[0]!.name} ›` : 'the app’s'} Settings › License`;
 }
 
+/**
+ * The license in an email. The primary link is the https license page, whose button opens the
+ * app: mail clients (Gmail among them) strip or block custom-scheme links like glaze://, so
+ * none is used here. The token itself stays pasteable.
+ */
 function licenseBlock(env: AppEnv, license: LicenseRow, token: string): { text: string; html: string } {
-  const pageLink = `${env.PUBLIC_URL}/license#${token}`;
+  const pageLink = licensePageUrl(env, productsOf(license), token);
   const apps = productsCovered(env, productsOf(license));
+  const target = apps.length === 1 ? apps[0]!.name : 'your apps';
+  const name = license.display_name ? `, in the name of ${license.display_name}` : '';
   return {
-    text: `${licenseTitle(env, license)}, in the name of ${license.display_name}, paid through ${formatDay(license.paid_through)}.
+    text: `${licenseTitle(env, license)}${name}, paid through ${formatDay(license.paid_through)}.
 
-Open this link to add it to ${apps.length === 1 ? apps[0]!.name : 'your apps'}:
+Add it to ${target}:
 ${pageLink}
 
 Or paste the license in ${pasteHint(env, license)}:
 ${token}
 `,
-    html: `<p><strong>${escapeHtml(licenseTitle(env, license))}</strong>, in the name of ${escapeHtml(license.display_name)}, paid through ${escapeHtml(formatDay(license.paid_through))}.</p>
-<p>${apps.map((a) => `<a href="${escapeHtml(appLink(a.url_scheme, token))}">Add to ${escapeHtml(a.name)}</a>`).join(' · ')} · <a href="${escapeHtml(pageLink)}">Open in the browser</a></p>
-<p>Or paste it in ${escapeHtml(pasteHint(env, license))}:</p>
+    html: `<p><strong>${escapeHtml(licenseTitle(env, license))}</strong>${escapeHtml(name)}, paid through ${escapeHtml(formatDay(license.paid_through))}.</p>
+<p style="margin:20px 0"><a href="${escapeHtml(pageLink)}" style="display:inline-block;padding:10px 20px;border-radius:8px;background:#0a64d6;color:#ffffff;font-weight:600;text-decoration:none">Add to ${escapeHtml(apps.length === 1 ? apps[0]!.name : 'your apps')}</a></p>
+<p>Or paste the license in ${escapeHtml(pasteHint(env, license))}:</p>
 <pre style="white-space:pre-wrap;word-break:break-all;font-size:12px">${escapeHtml(token)}</pre>`,
   };
 }
@@ -105,7 +112,10 @@ export function manageMail(env: AppEnv, email: string, link: string): Mail {
   };
 }
 
-/** At most `perHour` request-triggered emails to one address; old rows are pruned as we go. */
+/**
+ * At most `perHour` request-triggered emails to one address; old rows are pruned as we go. Call it
+ * only once an email is really going out: an address with no license leaves no row.
+ */
 export async function allowRequestMail(env: AppEnv, email: string, kind: 'recover' | 'manage', perHour = 3): Promise<boolean> {
   const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
   await env.DB.prepare('DELETE FROM mail_log WHERE sent_at < ?').bind(new Date(Date.now() - 86_400_000).toISOString()).run();

@@ -105,6 +105,11 @@ PSS1<base58(payload ‖ signature)>
 - Readers drop all whitespace first (a license broken across lines in an email still works),
   refuse anything over 4096 characters, and decode strictly. `PSS2`–`PSS9` read as a newer
   format ("Update Glaze"), not as damage.
+- Readers require only `v`, `kid`, `lid`, `products` and `pt`. `plan`, `seats`, `to` and `iat` are
+  optional display fields, checked only when present (same rules as when required), and a
+  reader shows what it has. **Unknown fields are ignored**, and the signature covers the raw
+  payload bytes as signed. Format v1 had shipped nowhere when this was decided, so it was
+  redefined rather than versioned. The server still writes every field.
 - A typical license is about 310 characters.
 
 Payload, compact JSON:
@@ -117,11 +122,11 @@ Payload, compact JSON:
 |---|---|
 | `kid` | Which signing key. The app has a table of public keys by `kid` |
 | `lid` | Our license id (ULID). Never the provider's id |
-| `plan` | Plan id from the catalog (`[a-z0-9-]`), shown in the app |
+| `plan` | Optional. Plan id from the catalog (`[a-z0-9-]`), shown in the app |
 | `products` | The apps it covers: stable product ids such as `backups`, never display names, or `["*"]` for every Psss app, including later ones |
-| `seats` | Shown in the app; not enforced |
-| `to` | Display name the buyer gave at checkout. **No email address**: tokens get pasted into bug reports |
-| `iat` | Issued at |
+| `seats` | Optional. Shown in the app; not enforced |
+| `to` | Optional. Display name: the Stripe customer name (cleaned, "Supporter" when there is none). **No email address**: tokens get pasted into bug reports |
+| `iat` | Optional. Issued at |
 | `pt` | Paid through (end of the paid year). The app adds the grace period, not the server |
 
 - Signing key: Ed25519 (Web Crypto in Workers; CryptoKit on macOS; `ed25519-dalek` in Rust).
@@ -132,17 +137,18 @@ Payload, compact JSON:
 - One signing key for every Psss app; each app has the same public key table.
 - Each app has a fixed product id (Glaze: `backups`). Renaming an app changes its display name
   in `PRODUCTS`, never its id.
-- Test vectors (valid, bad signature, unknown `kid`, future `v`, bad `products`, and the states
-  below for one-app and all-apps licenses) live in `conformance/license/v1.json`, and every
-  verifier runs them.
+- Test vectors (valid, a payload with only the required fields, an unknown extra field, bad
+  signature, unknown `kid`, future `v`, missing or bad `products` and `pt`, bad optional fields, and
+  the states below for one-app and all-apps licenses) live in `conformance/license/v1.json`, and
+  every verifier runs them.
 
 ### App states
 
 | State | When | What shows |
 |---|---|---|
 | Unregistered | No token | "Unregistered" in Settings › License and one line in the menu |
-| Supporter | Valid token, today ≤ `pt` + 30 days | "Supporter: Family, through 20 Dec 2027". No marking |
-| Ended | Valid token, today > `pt` + 30 days | "Supporter license ended on 20 Dec 2027" with Renew…; same quiet marking as Unregistered |
+| Supporter | Valid token, today ≤ `pt` + 30 days | "Supporter license", "Family, through 20 December 2027 · The Bērziņš family" (a token without a plan or name reads "Supporter license, through 20 December 2027"). No marking |
+| Ended | Valid token, today > `pt` + 30 days | "Supporter license ended", "It ran until 20 December 2027"; same quiet marking as Unregistered, and the Support Glaze buy buttons show again (there is no separate Renew… button) |
 | Other app | Valid token whose `products` has neither this app's id nor `"*"` | "This license is for another app"; treated as Unregistered |
 | Not valid | Bad signature, unknown `kid` or `v` | "This license can't be read" with the reason; treated as Unregistered |
 
@@ -175,16 +181,31 @@ that now covers more apps. Add a new plan id rather than changing what an existi
 |---|---|
 | `GET /buy/:plan` | 303 to a checkout on `CHECKOUT_PROVIDER`; success URL is `/thanks` |
 | `GET /thanks?…` | Looks up the checkout with the provider's API, issues the license if the webhook hasn't yet, shows the token with an **Add to <app>** button per covered app (`<scheme>://license?token=…`) and a copy button |
-| `GET /license#<token>` | The page emails link to; the token stays in the URL fragment, so it never reaches the server |
+| `GET /license?apps=<ids>#<token>` | The page emails link to. The token stays in the URL fragment, so it never reaches the server; `apps` lists the covered app ids (`*` for all, unknown ids ignored, none means every app in the catalog) and picks the **Add to <app>** buttons, so the page doesn't decode the token |
 | `POST /webhooks/stripe` | Verifies, records the event, normalizes it, applies it |
 | `POST /webhooks/polar` | Same for Polar; only if the fallback is ever used |
-| `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer) |
-| `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour |
+| `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a new key, a new name or a changed plan or apps) |
+| `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour, and no `mail_log` row for an address without a license |
 | `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal |
 | `GET`/`POST /manage/open` | GET only shows a button (mail scanners fetch links); POST uses the link up and redirects to the portal |
 
 A token is not a secret and is never enough to manage a subscription: `/manage` always goes
 through the buyer's email.
+
+**Emails link to the https `/license` page, not to `glaze://`.** Gmail and other clients strip
+custom-scheme links, so the email's primary link ("Add to Glaze") opens `/license?apps=…#<token>`,
+whose button opens the app; the token is also in the email to paste. The `/thanks` page, which is
+a browser page, still has the `glaze://` buttons directly.
+
+**Rate limits (per IP, Workers Rate Limiting):** `POST /recover` and `POST /manage` 5 a minute,
+`GET /buy/*` 10 a minute (each creates a Stripe session), `POST /v1/refresh` 30 a minute. Over the
+limit answers 429 (a short page, or `{"error":"rate_limited"}`). On top of that, 3 emails per
+address per hour. Details in the server README.
+
+**CSP:** every page sends `form-action 'self'`; only the `/manage/open` button page adds
+`https://billing.stripe.com`, because browsers apply `form-action` to the redirect the POST ends
+in (Chrome blocked the hop to Stripe's portal otherwise). Worker logs keep request URLs without
+query strings, since `/manage/open?t=` and `/thanks?session_id=` carry one-time secrets.
 
 ### Provider interface
 
@@ -227,7 +248,7 @@ licenses (lid TEXT PRIMARY KEY, plan TEXT, products TEXT /* JSON */, seats INT, 
           created_at TEXT, updated_at TEXT)
 events   (provider TEXT, event_id TEXT, received_at TEXT, PRIMARY KEY (provider, event_id))
 logins   (token_hash TEXT PRIMARY KEY, provider TEXT, customer_ref TEXT, expires_at TEXT)  -- /manage links
-mail_log (email TEXT, kind TEXT, sent_at TEXT)  -- rate limit for /recover and /manage
+mail_log (email TEXT, kind TEXT, sent_at TEXT)  -- emails really sent on request, for the per-address limit
 ```
 
 Webhooks are idempotent through `events`. `/thanks` and the webhook can race; both upsert on
@@ -242,8 +263,15 @@ Webhooks are idempotent through `events`. `/thanks` and the webhook can race; bo
   public beta, so keep a fallback (Resend or Postmark) behind the same `sendMail` function.
 - Backups: D1 Time Travel, plus a weekly export. If D1 were lost, every token in the wild still
   works offline; only refresh and recovery would need rebuilding from provider data.
-- Tests: Vitest in `workerd` (`@cloudflare/vitest-plugin`) with a fake Stripe API and email
-  binding, and the shared token vectors. Before launch, a full run in Stripe test mode.
+- The signing key is checked before first use: its `kid` must be in `LICENSE_PUBLIC_KEYS` with
+  the same public key, or every path that issues a token fails with a 500 and an error in the
+  log.
+- A plan change inside a paid year (Stripe moves the subscription to another price) updates the
+  license row's plan, apps and seats without moving `paid_through` and without an email; the
+  next refresh carries the change.
+- Tests: Vitest in `workerd` (`@cloudflare/vitest-plugin`) with a fake Stripe API, a fake email
+  binding and fake rate limiters, 83 tests including the shared token vectors. Before launch, a
+  full run in Stripe test mode.
 
 ## The apps
 
@@ -254,25 +282,36 @@ Webhooks are idempotent through `events`. `/thanks` and the webhook can race; bo
   `backups`. Pure functions, tested against every case in `conformance/license/v1.json`.
 - `GlazeCore/LicenseController.swift`: storage, refresh and what the interface reads. Enter
   License refuses a token that can't be read or that covers other apps only, so a wrong paste
-  isn't saved; a valid license whose year has ended is accepted. The state is worked out again
+  isn't saved; a valid license whose year has ended is accepted. Check License says what
+  happened: "Up to date. Paid through …", "License renewed through …", or an error ("Couldn’t
+  reach the license server", or, for a 4xx answer such as 404, "The license server doesn’t know
+  this license"; the license is unchanged either way). The state is worked out again
   about once a day, so a Mac that stays on moves from supporter to ended without a relaunch.
 - Production keys: `LicenseVerifier.productionKeys` is empty until the first key is made with
   `npm run keygen`. Until then every real license reads as "This license can't be read". The
   RFC 8032 test key must never be added; a test checks that.
 - Storage: the token as a plain file, `~/Library/Application Support/Glaze/license.txt`. It isn't
   secret, so no Keychain.
-- `glaze://license?token=…` URL scheme. Opening it shows Settings › License with a confirmation
-  ("Add the supporter license for The Bērziņš family?") rather than applying it silently.
+- `glaze://license?token=…` URL scheme, opened by the button on the `/license` page. A valid
+  token for this app is **added at once** when no license is stored or the stored one doesn't
+  count (unreadable, for another app), and the pane says "License added from the link you
+  opened." When a supporter or ended license is stored under a different token, nothing is
+  replaced: the field is filled and a note asks "Add it to replace the current license?" until
+  Add License is pressed. A link that can't be read, or is for another app, fills the field with
+  the reason.
 - Refresh: only when there is a token and today is within 14 days of `pt` or after it, at most
   once a day, up to `pt` + 90 days; also on **Check License**. The request carries the token and
   nothing else. Any failure keeps the current state.
 - **Settings › License** pane (`Form`, `.formStyle(.grouped)`):
-  - status as `LabeledContent`
+  - status: a headline and detail text row (not `LabeledContent`) with Check License at its
+    trailing edge, and the result of Check License or of a link added at once as a line below
   - Personal, $9 a year… / Family, $18 a year… (open `/buy/:plan` in the browser)
-  - an inline License field with Add License; no sheet. A `glaze://license` link fills the field
-    and says where it came from; nothing is stored until Add License is pressed
-  - Check License, Manage Subscription…, Remove License… (with a confirmation) and Find My
-    License… (`/manage` and `/recover` open in the browser)
+  - an inline License field with Add License; no sheet. It shows while Glaze is unregistered or
+    marked, for a link that waits for a yes (see above), and after **Use a Different License…**
+    (with Cancel; adding replaces the stored license)
+  - Manage Subscription…, Use a Different License…, Remove License… (with a confirmation) in
+    one row while a license is stored, and Find My License… (`/manage` and `/recover` open in
+    the browser)
 - Marking while Unregistered or Ended: the License pane status and one standard menu item at the
   bottom of the menu bar extra ("Unregistered · Support Glaze…"). No launch dialog, no
   countdown, no notification at first; consider at most one reminder a month later.
@@ -309,8 +348,10 @@ self-hosted server show no marking.
   receive), and a support address. With Managed Payments (or Polar) the provider's buyer terms
   cover the sale itself.
 - Stripe: confirm Managed Payments eligibility for the Latvian account and turn it on; two
-  yearly Prices; Billing portal configuration; webhook endpoint to `/webhooks/stripe`; a full
-  run in test mode first.
+  yearly Prices; Billing portal configuration (cancel allowed; plan switching off unless wanted);
+  Smart Retries, failed-payment emails and renewal reminder emails; webhook endpoint to
+  `/webhooks/stripe`; the Worker's custom domain `my.psss.app`; a full run in test mode first.
+  The checklist is in the server README.
 - Only if not eligible: Polar organization, two yearly products, webhook to `/webhooks/polar`,
   sandbox run first.
 

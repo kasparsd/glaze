@@ -11,7 +11,9 @@ interface FakeSub { id: string; price: string; periodEnd: number; customer: { id
 let subs: Map<string, FakeSub>;
 let sessions: Map<string, object>;
 let stripeCalls: { method: string; path: string; body: URLSearchParams }[];
-let mails: { to: string; subject: string; text: string }[];
+let mails: { to: string; subject: string; text: string; html: string }[];
+let limits: Record<'LIMIT_MAIL' | 'LIMIT_BUY' | 'LIMIT_REFRESH', number>;
+let limitCalls: { limiter: string; key: string }[];
 let env: AppEnv;
 
 const YEAR = 365 * 86_400;
@@ -77,9 +79,17 @@ beforeEach(() => {
   sessions = new Map();
   stripeCalls = [];
   mails = [];
+  limitCalls = [];
+  // Allowances left per limiter, a fake of the Workers Rate Limiting bindings.
+  limits = { LIMIT_MAIL: 1000, LIMIT_BUY: 1000, LIMIT_REFRESH: 1000 };
+  const limiter = (name: keyof typeof limits) =>
+    ({ limit: async ({ key }: { key: string }) => (limitCalls.push({ limiter: name, key }), { success: limits[name]-- > 0 }) }) as unknown as RateLimit;
   env = {
     ...(testEnv as unknown as AppEnv),
-    EMAIL: { send: async (m: { to: string; subject: string; text: string }) => (mails.push(m), { messageId: 'm' }) } as unknown as SendEmail,
+    EMAIL: { send: async (m: { to: string; subject: string; text: string; html: string }) => (mails.push(m), { messageId: 'm' }) } as unknown as SendEmail,
+    LIMIT_MAIL: limiter('LIMIT_MAIL'),
+    LIMIT_BUY: limiter('LIMIT_BUY'),
+    LIMIT_REFRESH: limiter('LIMIT_REFRESH'),
   };
   vi.stubGlobal('fetch', vi.fn(fakeStripe));
 });
@@ -138,6 +148,11 @@ describe('webhooks', () => {
     const first = await verifyToken(tokenFrom(mails[0]!.text), keys());
     expect(first.ok && first.payload).toMatchObject({ plan: 'family', products: ['backups'], seats: 6, to: 'The Bērziņš family', pt: '2027-12-12' });
     expect(mails[0]!.text).not.toContain('sub_a@example.com');
+    // The primary link is the https license page; no custom-scheme link that mail clients strip.
+    expect(mails[0]!.text).toContain(`https://licenses.test/license?apps=backups#${tokenFrom(mails[0]!.text)}`);
+    expect(mails[0]!.html).toContain(`href="https://licenses.test/license?apps=backups#${tokenFrom(mails[0]!.text)}"`);
+    expect(mails[0]!.html).toContain('>Add to Glaze</a>');
+    expect(mails[0]!.text + mails[0]!.html).not.toContain('glaze://');
 
     await webhook(invoicePaid('evt_1', 'sub_a')); // redelivery
     await webhook({ id: 'evt_2', type: 'checkout.session.completed', data: { object: { id: 'cs_1', mode: 'subscription', payment_status: 'paid', subscription: 'sub_a' } } });
@@ -170,7 +185,9 @@ describe('webhooks', () => {
     expect(html).toContain('the app’s Settings › License');
     const result = await verifyToken(tokenFrom(html), keys());
     expect(result.ok && result.payload.products).toEqual(['*']);
-    expect(mails[0]!.text).toContain('add it to your apps');
+    expect(mails[0]!.text).toContain('Add it to your apps:');
+    expect(mails[0]!.text).toContain(`https://licenses.test/license?apps=*#PSS1`);
+    expect(mails[0]!.html).not.toContain('psss-passwords://');
     expect(mails[0]!.subject).toBe('Your supporter license');
     expect(mails[0]!.text).toContain('Every app from Psss works fully without a license; yours pays for their development.');
   });
@@ -225,6 +242,42 @@ describe('/thanks', () => {
   });
 });
 
+describe('plan changes', () => {
+  it('follows a plan change in the middle of a year without a new email, and refresh hands out the new plan', async () => {
+    addSub('sub_pc', { price: 'price_personal' });
+    await webhook(invoicePaid('evt_pc1', 'sub_pc'));
+    const old = tokenFrom(mails[0]!.text);
+    subs.get('sub_pc')!.price = 'price_family'; // same period end: only the plan moved
+    await webhook(invoicePaid('evt_pc2', 'sub_pc'));
+    const row = await env.DB.prepare('SELECT plan, seats, paid_through FROM licenses WHERE subscription_ref = ?').bind('sub_pc').first();
+    expect(row).toEqual({ plan: 'family', seats: 6, paid_through: '2027-12-12' });
+    expect(mails).toHaveLength(1);
+    const response = await call('/v1/refresh', { method: 'POST', body: JSON.stringify({ token: old }) });
+    expect(response.status).toBe(200);
+    const result = await verifyToken(((await response.json()) as { token: string }).token, keys());
+    expect(result.ok && result.payload).toMatchObject({ plan: 'family', seats: 6, pt: '2027-12-12' });
+  });
+});
+
+describe('signing key', () => {
+  it('refuses to issue tokens when its kid is not in LICENSE_PUBLIC_KEYS, or the public half differs', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    addSub('sub_k', { price: 'price_personal' });
+    sessions.set('cs_test_k', { id: 'cs_test_k', mode: 'subscription', status: 'complete', payment_status: 'paid', subscription: 'sub_k' });
+    env = { ...env, LICENSE_PUBLIC_KEYS: '{}' };
+    expect((await call('/thanks?session_id=cs_test_k')).status).toBe(500);
+    addSub('sub_k2');
+    expect((await webhook(invoicePaid('evt_k', 'sub_k2'))).status).toBe(500);
+    expect(error.mock.calls.flat().join(' ')).toContain('kid missing');
+    env = { ...env, LICENSE_PUBLIC_KEYS: '{"test":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}' };
+    expect((await call('/thanks?session_id=cs_test_k')).status).toBe(500);
+    expect(error.mock.calls.flat().join(' ')).toContain('different public key');
+    error.mockRestore();
+    env = { ...env, LICENSE_PUBLIC_KEYS: testEnv.LICENSE_PUBLIC_KEYS };
+    expect((await call('/thanks?session_id=cs_test_k')).status).toBe(200);
+  });
+});
+
 describe('/v1/refresh', () => {
   it('returns a newer token after a renewal and nothing when current', async () => {
     addSub('sub_r');
@@ -267,6 +320,63 @@ describe('/recover', () => {
     await recover('sub_rc@example.com');
     await recover('sub_rc@example.com');
     expect(mails).toHaveLength(3);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM mail_log WHERE email = ?').bind('sub_rc@example.com').first('n')).toBe(3);
+  });
+
+  it('writes no mail_log row for an address without a license', async () => {
+    await recover('nobody@example.com');
+    await call('/manage', { method: 'POST', body: new URLSearchParams({ email: 'nobody@example.com' }) });
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM mail_log WHERE email = ?').bind('nobody@example.com').first('n')).toBe(0);
+  });
+});
+
+describe('content security policy', () => {
+  it('lets only the manage page submit a form on to Stripe, whose redirect form-action also governs', async () => {
+    const manage = await call('/manage/open?t=abc');
+    expect(manage.headers.get('content-security-policy')).toContain("form-action 'self' https://billing.stripe.com;");
+    for (const path of ['/license', '/recover', '/manage', '/thanks?session_id=cs_test_none']) {
+      const csp = (await call(path)).headers.get('content-security-policy');
+      expect(csp, path).toContain("form-action 'self';");
+      expect(csp, path).not.toContain('stripe.com');
+    }
+  });
+});
+
+describe('rate limits', () => {
+  const post = (path: string, body: object) => call(path, { method: 'POST', body: new URLSearchParams(body as Record<string, string>), headers: { 'cf-connecting-ip': '203.0.113.7' } });
+
+  it('limits /recover and /manage per IP, with the same answer for any address', async () => {
+    limits.LIMIT_MAIL = 1;
+    expect((await post('/recover', { email: 'a@example.com' })).status).toBe(200);
+    const limited = await post('/recover', { email: 'a@example.com' });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).toBe('60');
+    expect(await limited.text()).toContain('Too many requests');
+    expect((await post('/manage', { email: 'a@example.com' })).status).toBe(429);
+    expect(limitCalls.every((c) => c.limiter === 'LIMIT_MAIL' && c.key === '203.0.113.7')).toBe(true);
+    // Showing the form costs nothing and is not counted.
+    expect((await call('/recover')).status).toBe(200);
+    expect(limitCalls).toHaveLength(3);
+  });
+
+  it('limits /buy before any Stripe session is created', async () => {
+    limits.LIMIT_BUY = 1;
+    expect((await call('/buy/family')).status).toBe(303);
+    expect((await call('/buy/family')).status).toBe(429);
+    expect(stripeCalls).toHaveLength(1);
+  });
+
+  it('limits /v1/refresh with a JSON answer', async () => {
+    limits.LIMIT_REFRESH = 0;
+    const response = await call('/v1/refresh', { method: 'POST', body: JSON.stringify({ token: 'PSS1nope' }) });
+    expect(response.status).toBe(429);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.json()).toEqual({ error: 'rate_limited' });
+  });
+
+  it('keeps serving when the limiter itself fails', async () => {
+    env = { ...env, LIMIT_BUY: { limit: async () => { throw new Error('down'); } } as unknown as RateLimit };
+    expect((await call('/buy/family')).status).toBe(303);
   });
 });
 
@@ -299,6 +409,19 @@ describe('pages', () => {
     const html = await (await call('/license')).text();
     expect(html).toContain('location.hash');
     expect(html).not.toMatch(/PSS1[1-9A-Za-z]/);
+  });
+
+  it('shows buttons for the apps in ?apps= without reading the token', async () => {
+    const page = async (query: string) => (await call(`/license${query}`)).text();
+    const names = (html: string) => (html.match(/"name":"[^"]+"/g) ?? []).sort();
+    expect(names(await page('?apps=backups'))).toEqual(['"name":"Glaze"']);
+    expect(names(await page('?apps=*'))).toEqual(['"name":"Glaze"', '"name":"Psss Passwords"']);
+    expect(names(await page('?apps=passwords,nonsense'))).toEqual(['"name":"Psss Passwords"']);
+    expect(names(await page('?apps=nonsense'))).toEqual([]);
+    expect(names(await page(''))).toEqual(['"name":"Glaze"', '"name":"Psss Passwords"']);
+    const html = await page('?apps=backups');
+    expect(html).not.toContain('BigInt');
+    expect(html).not.toContain('123456789ABCDEFGH');
   });
 
   it('redirects home to the website', async () => {

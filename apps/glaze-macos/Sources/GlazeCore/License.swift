@@ -11,27 +11,30 @@ public enum LicenseProduct {
     public static let glaze = "backups"
 }
 
-/// What a token says, as signed by the server.
+/// What a token says, as signed by the server. Only `v`, `kid`, `lid`, `products` and `pt` are
+/// required; `plan`, `seats`, `to` and `iat` are optional display fields, checked only when present.
+/// Fields this version doesn't know are ignored (the signature covers the raw bytes).
 public struct LicensePayload: Equatable, Codable {
     public var v: Int
     /// Which signing key.
     public var kid: String
     /// The license id (ULID).
     public var lid: String
-    /// Plan id, such as "family".
-    public var plan: String
     /// Product ids the license covers, or "*" for every Psss app.
     public var products: [String]
-    /// Shown, never enforced.
-    public var seats: Int
-    /// The display name the buyer gave. No email address.
-    public var to: String
-    /// Issued at, Unix seconds.
-    public var iat: Int
     /// Paid through, a UTC day "YYYY-MM-DD".
     public var pt: String
+    /// Plan id, such as "family". Shown when present.
+    public var plan: String?
+    /// Shown, never enforced.
+    public var seats: Int?
+    /// The display name the buyer gave. No email address.
+    public var to: String?
+    /// Issued at, Unix seconds.
+    public var iat: Int?
 
-    public init(v: Int = 1, kid: String, lid: String, plan: String, products: [String], seats: Int, to: String, iat: Int, pt: String) {
+    public init(v: Int = 1, kid: String, lid: String, plan: String? = nil, products: [String], seats: Int? = nil,
+                to: String? = nil, iat: Int? = nil, pt: String) {
         self.v = v; self.kid = kid; self.lid = lid; self.plan = plan; self.products = products
         self.seats = seats; self.to = to; self.iat = iat; self.pt = pt
     }
@@ -138,11 +141,15 @@ public struct LicenseVerifier {
 
     private static func payload(from o: [String: Any]) -> LicensePayload? {
         guard let kid = o["kid"] as? String, let lid = o["lid"] as? String,
-              let plan = o["plan"] as? String, isID(plan),
               let products = o["products"] as? [Any], (1...16).contains(products.count),
               let ids = products as? [String], ids.allSatisfy({ $0 == "*" || isID($0) }),
-              let seats = integer(o["seats"]), let to = o["to"] as? String,
-              let iat = integer(o["iat"]), let pt = o["pt"] as? String, isDay(pt) else { return nil }
+              let pt = o["pt"] as? String, isDay(pt) else { return nil }
+        // Optional fields: absent is fine; present (even null) must pass the same rules as before.
+        var plan: String?, seats: Int?, to: String?, iat: Int?
+        if let raw = o["plan"] { guard let text = raw as? String, isID(text) else { return nil }; plan = text }
+        if let raw = o["seats"] { guard let n = integer(raw) else { return nil }; seats = n }
+        if let raw = o["to"] { guard let text = raw as? String else { return nil }; to = text }
+        if let raw = o["iat"] { guard let n = integer(raw) else { return nil }; iat = n }
         return LicensePayload(v: 1, kid: kid, lid: lid, plan: plan, products: ids, seats: seats, to: to, iat: iat, pt: pt)
     }
 }

@@ -2,8 +2,11 @@
   /**
    * Mirrors LicensePage in apps/glaze-macos/Sources/GlazeUI/LicenseView.swift (docs/approach/licensing.md,
    * “The apps › macOS”): a grouped form. The status; Support Glaze while the Mac is marked
-   * Unregistered; the Enter License field (inline, with Add License) while marked or after a
-   * glaze://license link filled it; the stored license’s Manage and Remove buttons in one row (Check License sits in the status row); Find My License… always.
+   * Unregistered; the Enter License field (inline, with Add License) while marked, after a
+   * glaze://license link filled it (only when another valid license is stored; with none the link
+   * is added at once and a line under the status says so), and after Use a Different License…; the
+   * stored license’s Manage, Use a Different License… and Remove buttons in one row (Check License
+   * sits in the status row, its result under it); Find My License… always.
    * Nothing is locked in any state: a license only removes the Unregistered note.
    */
   import { Button, Group, Icon, TextField } from '../../ui';
@@ -29,6 +32,7 @@
       </span>
     {/if}
   </div>
+  {#if license.result}<p class="result">{license.result}</p>{/if}
 </Group>
 
 {#if !supporter}
@@ -41,10 +45,11 @@
 {/if}
 
 {#if license.entering}
-  <Group title="Enter License">
+  <Group title="Enter License" footer={license.marked ? undefined : 'Adding a license replaces the current one.'}>
     <div class="enter">
       <div class="field">
         <TextField placeholder="Paste your license" bind:value={license.text} />
+        {#if !license.marked}<Button small onclick={() => license.cancel()}>Cancel</Button>{/if}
         <Button small disabled={!license.text.trim()} onclick={() => license.add()}>Add License</Button>
       </div>
       {#if license.error}
@@ -60,6 +65,7 @@
   <Group>
     <div class="row">
       <Button small>Manage Subscription…</Button>
+      <Button small onclick={() => (license.replacing = true)}>Use a Different License…</Button>
       <Button small variant="destructive" onclick={() => (license.removing = true)}>Remove License…</Button>
     </div>
   </Group>
@@ -76,6 +82,7 @@
   .texts { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .texts strong { font-size: var(--fs-head); }
   .texts span { color: var(--text-2); font-size: var(--fs-small); white-space: normal; overflow-wrap: anywhere; }
+  .result { margin: 0; padding: 0 12px 10px; font-size: var(--fs-small); color: var(--text-2); }
   .heart { color: var(--text-2); padding-top: 2px; }
   .cmds { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; }

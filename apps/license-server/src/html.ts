@@ -11,6 +11,14 @@ export interface Page {
   script?: string;
   refreshSeconds?: number;
   status?: number;
+  /**
+   * An extra origin the page's forms may submit to, beyond this site. Browsers apply
+   * `form-action` to the redirects a POST ends in too, so the one page whose form redirects
+   * to the payment provider's portal names it; every other page stays on 'self'.
+   */
+  formActionOrigin?: string;
+  /** Extra response headers, such as Retry-After. */
+  headers?: Record<string, string>;
 }
 
 const STYLE = `
@@ -39,7 +47,8 @@ export function htmlResponse(page: Page): Response {
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+      ...page.headers,
+      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self'${page.formActionOrigin ? ` ${page.formActionOrigin}` : ''}; frame-ancestors 'none'; base-uri 'none'`,
     },
   });
 }

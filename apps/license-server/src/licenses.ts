@@ -2,7 +2,7 @@
 import type { AppEnv } from './env.ts';
 import { planById } from './plans.ts';
 import type { NormalizedEvent, ProviderName } from './provider.ts';
-import { importSigningKey, type Plan, type Product, type PublicKeys, signToken } from './token.ts';
+import { importSigningKey, type Plan, type Product, type PublicKeys, type Signer, signToken } from './token.ts';
 import { ulid } from './ulid.ts';
 
 export interface LicenseRow {
@@ -57,6 +57,17 @@ export async function applyPaid(env: AppEnv, provider: ProviderName, event: Extr
       .bind(event.paidThrough, plan.id, products, plan.seats, email, now, provider, event.subscriptionRef, event.paidThrough)
       .run();
     if (renewed.meta.changes === 1) change = 'renewed';
+    else {
+      // A plan change in the middle of a year (Stripe moves the subscription to another price)
+      // leaves paid_through where it is. The row follows the plan so the next refresh carries
+      // the new plan and apps; no email, since nothing was paid for.
+      await env.DB.prepare(
+        `UPDATE licenses SET plan = ?, products = ?, seats = ?, updated_at = ?
+         WHERE provider = ? AND subscription_ref = ? AND (plan != ? OR products != ? OR seats != ?)`,
+      )
+        .bind(plan.id, products, plan.seats, now, provider, event.subscriptionRef, plan.id, products, plan.seats)
+        .run();
+    }
   }
   const license = await env.DB.prepare('SELECT * FROM licenses WHERE provider = ? AND subscription_ref = ?')
     .bind(provider, event.subscriptionRef)
@@ -91,14 +102,28 @@ export async function licensesByEmail(env: AppEnv, email: string): Promise<Licen
   return results;
 }
 
-let signer: Promise<{ kid: string; key: CryptoKey }> | undefined;
+let signer: Promise<Signer> | undefined;
 let signerSource: string | undefined;
 
-/** The signing key, imported once per isolate. */
-export function currentSigner(env: AppEnv): Promise<{ kid: string; key: CryptoKey }> {
-  if (!signer || signerSource !== env.LICENSE_SIGNING_KEY) {
-    signerSource = env.LICENSE_SIGNING_KEY;
-    signer = importSigningKey(env.LICENSE_SIGNING_KEY);
+/**
+ * The signing key, imported once per isolate. Before it is used, its kid must be in
+ * LICENSE_PUBLIC_KEYS with the same public key: a key the apps can't verify would issue
+ * licenses that every app reads as "can't be read". A mismatch is logged and every path that
+ * issues a token fails (500) until the config is fixed.
+ */
+export function currentSigner(env: AppEnv): Promise<Signer> {
+  const source = `${env.LICENSE_SIGNING_KEY}\n${env.LICENSE_PUBLIC_KEYS}`;
+  if (!signer || signerSource !== source) {
+    signerSource = source;
+    signer = importSigningKey(env.LICENSE_SIGNING_KEY).then((imported) => {
+      const published = Object.hasOwn(publicKeys(env), imported.kid) ? publicKeys(env)[imported.kid] : undefined;
+      if (published !== imported.publicKey) {
+        const message = `LICENSE_SIGNING_KEY "${imported.kid}" does not match LICENSE_PUBLIC_KEYS (${published === undefined ? 'kid missing' : 'different public key'}); refusing to sign`;
+        console.error(message);
+        throw new Error(message);
+      }
+      return imported;
+    });
   }
   return signer;
 }

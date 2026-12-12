@@ -2,7 +2,7 @@
 //
 //   GET  /buy/:plan        → Stripe Checkout (plans and apps: PLANS, PRODUCTS in wrangler.jsonc)
 //   GET  /thanks           → the license right after paying
-//   GET  /license#<token>  → a license from an email link (token stays in the fragment)
+//   GET  /license?apps=…#<token> → a license from an email link (token stays in the fragment)
 //   POST /webhooks/stripe  → payments and cancellations
 //   POST /v1/refresh       → the newest token for a license (the apps call this)
 //   GET|POST /recover      → email me my licenses
@@ -12,6 +12,7 @@
 import { allowRequestMail, licenseMail, licenseTitle, manageMail, pasteHint, recoverMail, sendMail } from './email.ts';
 import type { AppEnv } from './env.ts';
 import { appLink, escapeHtml, htmlResponse } from './html.ts';
+import { allowed, tooManyJson, tooManyPage } from './limits.ts';
 import { applyEnded, applyPaid, currentSigner, eventSeen, issueToken, licenseById, licensesByEmail, productsOf, publicKeys, recordEvent, type LicenseRow } from './licenses.ts';
 import { catalog, coverageText, planById, productsCovered } from './plans.ts';
 import { type PaymentProvider, WebhookSignatureError } from './provider.ts';
@@ -106,9 +107,16 @@ async function handleThanks(url: URL, env: AppEnv, ctx: ExecutionContext): Promi
   return htmlResponse({ title: 'Thank you', body: `<h1>Thank you for supporting ${escapeHtml(coverageText(env, productsOf(license)))}</h1>${licenseHtml(env, license, token)}`, script: COPY_SCRIPT });
 }
 
-/** The token arrives in the fragment; the page reads which apps it covers to show their buttons. */
-function licensePage(env: AppEnv): Response {
-  const apps = Object.entries(catalog(env).products).map(([id, p]) => ({ id, name: p.name, scheme: p.url_scheme }));
+/**
+ * The token arrives in the fragment. Which apps get a button comes from `?apps=` (ids, or `*`
+ * for every app; unknown ids are ignored; no `apps` means every app in the catalog), so the page
+ * never has to read the token.
+ */
+function licensePage(url: URL, env: AppEnv): Response {
+  const all = Object.entries(catalog(env).products).map(([id, p]) => ({ id, name: p.name, scheme: p.url_scheme }));
+  const wanted = url.searchParams.get('apps');
+  const ids = wanted === null ? null : wanted.split(',').map((id) => id.trim());
+  const apps = all.filter((a) => ids === null || ids.includes('*') || ids.includes(a.id));
   return htmlResponse({
     title: 'Your license',
     body: `<h1>Your supporter license</h1>
@@ -118,16 +126,8 @@ function licensePage(env: AppEnv): Response {
     script: `var apps = ${JSON.stringify(apps).replace(/</g, '\\u003c')};
 var t = decodeURIComponent(location.hash.slice(1)).replace(/\\s+/g, '');
 document.getElementById('token').value = t;
-var products = [];
-try {
-  var A = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz', n = 0n;
-  for (var i = 4; i < t.length; i++) n = n * 58n + BigInt(A.indexOf(t[i]));
-  var hex = n.toString(16); if (hex.length % 2) hex = '0' + hex;
-  var bytes = []; for (var k = 0; k < hex.length; k += 2) bytes.push(parseInt(hex.slice(k, k + 2), 16));
-  products = JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes.slice(0, bytes.length - 64)))).products || [];
-} catch (e) {}
 var actions = document.getElementById('actions');
-apps.filter(function (a) { return products.indexOf('*') >= 0 || products.indexOf(a.id) >= 0; }).reverse().forEach(function (a) {
+apps.slice().reverse().forEach(function (a) {
   var link = document.createElement('a');
   link.className = 'button primary';
   link.href = a.scheme + '://license?token=' + encodeURIComponent(t);
@@ -145,7 +145,14 @@ async function handleRefresh(request: Request, env: AppEnv): Promise<Response> {
   const license = await licenseById(env, result.payload.lid);
   if (!license) return json({ error: 'unknown_license' }, 404);
   const { kid } = await currentSigner(env);
-  const newer = license.paid_through > result.payload.pt || result.payload.kid !== kid || license.display_name !== result.payload.to;
+  const payload = result.payload;
+  const newer =
+    license.paid_through > payload.pt ||
+    payload.kid !== kid ||
+    license.display_name !== payload.to ||
+    license.plan !== payload.plan ||
+    license.seats !== payload.seats ||
+    JSON.stringify(productsOf(license)) !== JSON.stringify(payload.products);
   if (!newer) return new Response(null, { status: 204 });
   return json({ token: await issueToken(env, license) });
 }
@@ -153,12 +160,11 @@ async function handleRefresh(request: Request, env: AppEnv): Promise<Response> {
 async function handleRecover(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
   const email = await formEmail(request);
   if (!email) return emailForm('/recover', 'Find my license', 'That email address doesn’t look right. Try again.', 'Email My License');
-  if (await allowRequestMail(env, email, 'recover')) {
-    const licenses = await licensesByEmail(env, email);
-    if (licenses.length > 0) {
-      const withTokens = await Promise.all(licenses.map(async (license) => ({ license, token: await issueToken(env, license) })));
-      ctx.waitUntil(sendMail(env, recoverMail(env, email, withTokens)));
-    }
+  // Unknown addresses do nothing and leave nothing (no mail_log row); the answer is the same.
+  const licenses = await licensesByEmail(env, email);
+  if (licenses.length > 0 && (await allowRequestMail(env, email, 'recover'))) {
+    const withTokens = await Promise.all(licenses.map(async (license) => ({ license, token: await issueToken(env, license) })));
+    ctx.waitUntil(sendMail(env, recoverMail(env, email, withTokens)));
   }
   return htmlResponse({ title: 'Check your email', body: `<h1>Check your email</h1><p>If ${escapeHtml(email)} bought a supporter license, it is on the way.</p>` });
 }
@@ -166,27 +172,29 @@ async function handleRecover(request: Request, env: AppEnv, ctx: ExecutionContex
 async function handleManage(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
   const email = await formEmail(request);
   if (!email) return emailForm('/manage', 'Manage subscription', 'That email address doesn’t look right. Try again.', 'Email Me a Link');
-  if (await allowRequestMail(env, email, 'manage')) {
-    const provider = providerFor(env);
-    const license = (await licensesByEmail(env, email)).find((l) => l.provider === provider.name);
-    if (license) {
-      const secret = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
-      const now = Date.now();
-      await env.DB.prepare('DELETE FROM logins WHERE expires_at < ?').bind(new Date(now).toISOString()).run();
-      await env.DB.prepare('INSERT INTO logins (token_hash, provider, customer_ref, expires_at) VALUES (?, ?, ?, ?)')
-        .bind(await sha256Hex(secret), provider.name, license.customer_ref, new Date(now + 30 * 60_000).toISOString())
-        .run();
-      ctx.waitUntil(sendMail(env, manageMail(env, email, `${env.PUBLIC_URL}/manage/open?t=${secret}`)));
-    }
+  const provider = providerFor(env);
+  const license = (await licensesByEmail(env, email)).find((l) => l.provider === provider.name);
+  if (license && (await allowRequestMail(env, email, 'manage'))) {
+    const secret = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
+    const now = Date.now();
+    await env.DB.prepare('DELETE FROM logins WHERE expires_at < ?').bind(new Date(now).toISOString()).run();
+    await env.DB.prepare('INSERT INTO logins (token_hash, provider, customer_ref, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(await sha256Hex(secret), provider.name, license.customer_ref, new Date(now + 30 * 60_000).toISOString())
+      .run();
+    ctx.waitUntil(sendMail(env, manageMail(env, email, `${env.PUBLIC_URL}/manage/open?t=${secret}`)));
   }
   return htmlResponse({ title: 'Check your email', body: `<h1>Check your email</h1><p>If ${escapeHtml(email)} has a supporter subscription, a link to manage it is on the way.</p>` });
 }
+
+const STRIPE_PORTAL_ORIGIN = 'https://billing.stripe.com';
 
 /** GET only shows a button: mail scanners fetch links, and that must not use up the link. */
 function manageOpenPage(url: URL): Response {
   const t = url.searchParams.get('t') ?? '';
   return htmlResponse({
     title: 'Manage subscription',
+    // The POST answers with a redirect to Stripe's portal, which form-action also governs.
+    formActionOrigin: STRIPE_PORTAL_ORIGIN,
     body: `<h1>Manage your subscription</h1><form method="post" action="/manage/open"><input type="hidden" name="t" value="${escapeHtml(t)}">
 <div class="actions"><button class="primary" type="submit">Continue to Billing</button></div></form>`,
   });
@@ -233,6 +241,7 @@ export default {
     const buy = /^GET \/buy\/([a-z0-9-]+)$/.exec(route);
     try {
       if (buy) {
+        if (!(await allowed(env, 'LIMIT_BUY', request))) return tooManyPage();
         const plan = planById(env, buy[1] ?? '');
         if (!plan) return new Response('unknown plan', { status: 404 });
         return Response.redirect(await providerFor(env).checkoutUrl(plan), 303);
@@ -243,18 +252,21 @@ export default {
         case 'GET /thanks':
           return await handleThanks(url, env, ctx);
         case 'GET /license':
-          return licensePage(env);
+          return licensePage(url, env);
         case 'POST /webhooks/stripe':
           return await handleWebhook(request, env, ctx);
         case 'POST /v1/refresh':
+          if (!(await allowed(env, 'LIMIT_REFRESH', request))) return tooManyJson();
           return await handleRefresh(request, env);
         case 'GET /recover':
           return emailForm('/recover', 'Find my license', 'Enter the email address you paid with. We’ll email every license bought with it.', 'Email My License');
         case 'POST /recover':
+          if (!(await allowed(env, 'LIMIT_MAIL', request))) return tooManyPage();
           return await handleRecover(request, env, ctx);
         case 'GET /manage':
           return emailForm('/manage', 'Manage subscription', 'Enter the email address you paid with. We’ll email you a link to change or cancel your subscription.', 'Email Me a Link');
         case 'POST /manage':
+          if (!(await allowed(env, 'LIMIT_MAIL', request))) return tooManyPage();
           return await handleManage(request, env, ctx);
         case 'GET /manage/open':
           return manageOpenPage(url);

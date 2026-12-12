@@ -21,15 +21,27 @@ cd apps/license-server && npm ci && npm test
 |---|---|
 | `GET /buy/:plan` | Creates a Checkout Session for a plan in `PLANS` (`mode=subscription`, `managed_payments[enabled]=true`) and redirects to it |
 | `GET /thanks?session_id=…` | After paying: looks the session up, issues the license if the webhook hasn't, shows it with **Add to <app>** per covered app (`<scheme>://license?token=…`) and **Copy License** |
-| `GET /license#<token>` | Page for the link in emails; the token stays in the fragment, so it never reaches the server or its logs. The page reads the token's `products` to show the right buttons |
+| `GET /license?apps=<ids>#<token>` | Page for the link in emails; the token stays in the fragment, so it never reaches the server or its logs. `apps` lists the app ids the license covers (comma separated, `*` for all; unknown ids are ignored, none means every app in the catalog) and decides which **Add to <app>** buttons show, so the page never decodes the token. Emails link here, not to `glaze://`, which mail clients strip |
 | `POST /webhooks/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` (first payment and renewals), `customer.subscription.deleted` |
-| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, re-signed with a new key, renamed), `204` when current, `400 {"error": reason}`, `404` for an unknown license |
+| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited |
 | `GET`/`POST /recover` | Emails every license bought with an address. Same answer whether or not it exists |
 | `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal |
-| `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal |
+| `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal. Only this page's CSP allows `form-action https://billing.stripe.com`: browsers apply `form-action` to the redirect a POST ends in, so without it Chrome blocks the hop to Stripe |
 
-`/recover` and `/manage` send at most 3 emails per address per hour. Add a Cloudflare rate
-limiting rule on those paths per IP as well.
+### Limits
+
+| What | Limit |
+|---|---|
+| `POST /recover`, `POST /manage` | 5 per minute per IP (`LIMIT_MAIL`), and 3 emails per address per hour |
+| `GET /buy/*` (each creates a Stripe Checkout Session) | 10 per minute per IP (`LIMIT_BUY`) |
+| `POST /v1/refresh` | 30 per minute per IP (`LIMIT_REFRESH`) |
+
+The per-IP limits are Workers Rate Limiting bindings (`ratelimits` in `wrangler.jsonc`; the key is
+`CF-Connecting-IP`, nothing is stored). They are counted per Cloudflare location and
+approximate, which is enough to bound abuse. Over the limit answers `429` with `Retry-After: 60`
+(a short page, or `{"error":"rate_limited"}` for refresh). A limiter that errors lets the request
+through. The per-address mail limit only counts emails really sent: an address with no license
+writes no `mail_log` row and gets the same page as one that has.
 
 What a payment does: the first one for a subscription creates the license; a later one moves
 `paid_through` forward. Only the caller that changed the row sends the email, so the webhook and
@@ -52,7 +64,12 @@ means. A broken catalog makes `/buy` fail rather than sell the wrong thing.
 `PSS1` followed by the base58 (Bitcoin alphabet) of the payload JSON and its 64-byte Ed25519
 signature over `PSS1` and the payload: letters and digits only, so a double-click selects all of
 it. Readers ignore all whitespace and refuse anything over 4096 characters. Public keys in the
-key tables stay base64url. The shared
+key tables stay base64url.
+
+Required fields: `v`, `kid`, `lid`, `products`, `pt`. `plan`, `seats`, `to` and `iat` are optional
+display fields: a reader checks them only when present (same rules), and shows what it has. The
+server still writes all of them. **Unknown fields are ignored** (so a later server can add more),
+and the signature covers the raw payload bytes as signed, never a re-serialization. The shared
 vectors are generated here and checked by every verifier:
 
 ```bash
@@ -70,7 +87,13 @@ npm run vectors   # writes conformance/license/v1.json (deterministic)
    - turn on Managed Payments (Settings › Managed Payments) and accept its terms;
    - a product per plan with an eligible digital tax code (for example `txcd_10103000`, SaaS
      for personal use), each with a yearly price; put the price ids in `PLANS`;
-   - configure the customer portal (cancel, update payment method, invoices);
+   - configure the customer portal (Settings › Billing › Customer portal): cancellation allowed,
+     update payment method and invoice history on; plan switching off unless you want
+     customers to move between Personal and Family themselves (the Worker follows a plan change,
+     but sells nothing outside `PLANS`);
+   - Billing: Settings › Billing › Subscriptions and emails: turn on **Smart Retries** for failed
+     payments, the failed-payment emails to customers, and the upcoming-renewal reminder emails
+     (a yearly subscription should be reminded before it renews; some countries require it);
    - a webhook endpoint `https://<host>/webhooks/stripe` with the four events above:
      `npx wrangler secret put STRIPE_WEBHOOK_SECRET`;
    - a restricted key with write access to Checkout Sessions and Customer portal, read access to
@@ -78,8 +101,13 @@ npm run vectors   # writes conformance/license/v1.json (deterministic)
 4. Cloudflare Email Service: onboard `psss.app` (Email Sending; it needs Cloudflare DNS), set
    `MAIL_FROM`.
    Needs Workers Paid to send to any address.
-5. Check `PUBLIC_URL` (`https://my.psss.app`), `SITE_URL`, `SUPPORT_EMAIL`; `npm run deploy`;
-   add the custom domain.
+5. Check `PUBLIC_URL` (`https://my.psss.app`), `SITE_URL`, `SUPPORT_EMAIL`. Put `psss.app` on
+   Cloudflare, uncomment `routes` in `wrangler.jsonc` (`{ "pattern": "my.psss.app",
+   "custom_domain": true }`; deploy then creates the DNS record and certificate), and
+   `npm run deploy`. The `ratelimits` bindings deploy with the Worker; check the numbers under
+   Limits. Logs keep request URLs without query strings (`redact_query_string`), because
+   `/manage/open?t=…` and `/thanks?session_id=…` carry one-time secrets; the code never logs them
+   either. If you ever add Logpush or a proxy that logs full URLs, redact those two as well.
 6. Buy each plan in test mode, cancel one in the portal, and run `/recover` and `/manage`.
 
 `npm run dev` runs it locally with a local D1 (`npm run migrate:local` first) and simulated

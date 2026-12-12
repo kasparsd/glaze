@@ -15,7 +15,13 @@ const EXPECTED: Record<string, string> = {
   'unknown kid': 'unknown_key',
   'wrong version in payload': 'unsupported_version',
   'newer format prefix PSS2': 'unsupported_version',
-  'missing fields (no pt)': 'malformed',
+  'minimal payload: only the required fields': 'ok',
+  'unknown extra field is ignored': 'ok',
+  'missing products': 'malformed',
+  'missing pt': 'malformed',
+  'optional seats present but not an integer': 'malformed',
+  'optional to present but not a string': 'malformed',
+  'optional plan present but null': 'malformed',
   'plan id with capitals': 'malformed',
   'no products': 'malformed',
   'product id that is a display name': 'malformed',
@@ -84,6 +90,14 @@ describe('tokens', () => {
     const token = await signToken({ lid: 'L1', plan: 'family', products: ['backups'], seats: 6, to: 'Ann', iat: 1, pt: '2027-01-01' }, signer);
     const result = await verifyToken(token, JSON.parse(env.LICENSE_PUBLIC_KEYS));
     expect(result).toEqual({ ok: true, payload: { v: 1, kid: 'test', lid: 'L1', plan: 'family', products: ['backups'], seats: 6, to: 'Ann', iat: 1, pt: '2027-01-01' } });
+  });
+
+  it('signs a minimal payload and drops unknown fields when reading', async () => {
+    const signer = await importSigningKey(env.LICENSE_SIGNING_KEY);
+    const token = await signToken({ lid: 'L2', products: ['*'], pt: '2027-01-01' }, signer);
+    expect(await verifyToken(token, JSON.parse(env.LICENSE_PUBLIC_KEYS))).toEqual({ ok: true, payload: { v: 1, kid: 'test', lid: 'L2', products: ['*'], pt: '2027-01-01' } });
+    const extra = vectors.tokens.find((c) => c.name === 'unknown extra field is ignored')!;
+    expect(JSON.stringify(extra.expect)).not.toContain('note');
   });
 
   it('refuses a signing key without a kid', async () => {

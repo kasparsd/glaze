@@ -91,3 +91,12 @@ export function singleAppName(env: AppEnv, products: Product[]): string | null {
   const apps = productsCovered(env, products);
   return apps.length === 1 ? apps[0]!.name : null;
 }
+
+/**
+ * The page that opens a license in its app: /license?apps=<ids>#<token>. The query names the apps
+ * the license covers ("*" for every app) so the page shows their buttons without reading the
+ * token; the token stays in the fragment, which never reaches the server or its logs.
+ */
+export function licensePageUrl(env: AppEnv, products: Product[], token: string): string {
+  return `${env.PUBLIC_URL}/license?apps=${products.map(encodeURIComponent).join(',')}#${token}`;
+}

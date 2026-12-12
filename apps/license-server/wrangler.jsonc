@@ -4,7 +4,12 @@
   "name": "psss-licenses",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  "observability": { "enabled": true },
+  // Logs keep request URLs but not their query strings: /manage/open?t=… and /thanks?session_id=…
+  // carry one-time secrets. Our own console calls never log them either.
+  "observability": { "enabled": true, "redact_query_string": true },
+  // The portal's address. Uncomment once psss.app is on Cloudflare; `wrangler deploy` then creates
+  // the DNS record and certificate for my.psss.app. Kept off until then so a deploy can't fail on it.
+  // "routes": [{ "pattern": "my.psss.app", "custom_domain": true }],
   // Fill in the real id after `wrangler d1 create psss-licenses`.
   "d1_databases": [
     {
@@ -17,6 +22,14 @@
   // Cloudflare Email Service. The sender domain must be onboarded in Email Sending.
   // Locally (wrangler dev, tests) sends are simulated and logged, never delivered.
   "send_email": [{ "name": "EMAIL" }],
+  // Per-IP limits (Workers Rate Limiting; counted per Cloudflare location, so approximate).
+  // Mail: POST /recover and POST /manage. Checkout: GET /buy/* (each creates a Stripe session).
+  // Refresh: POST /v1/refresh (apps call it about once a day).
+  "ratelimits": [
+    { "name": "LIMIT_MAIL", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_BUY", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LIMIT_REFRESH", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } }
+  ],
   "vars": {
     // Where this Worker is reachable; used for links in emails and Stripe return URLs.
     "PUBLIC_URL": "https://my.psss.app",

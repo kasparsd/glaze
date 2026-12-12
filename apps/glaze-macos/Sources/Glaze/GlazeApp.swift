@@ -30,7 +30,8 @@ struct GlazeApp: App {
             s.start()
             u.start()
             l.start()
-            // A glaze://license link fills the field in Settings › License; nothing is stored until Add License.
+            // A glaze://license link is added at once when no license counts; with a supporter or ended
+            // license stored it fills the field in Settings › License and waits for Add License.
             AppDelegate.handleURL = { url in
                 if l.receive(url: url) { AppDelegate.openSettings?() }
             }

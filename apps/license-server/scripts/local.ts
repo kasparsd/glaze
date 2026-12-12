@@ -63,7 +63,7 @@ async function license(plan: string, to: string, days: number): Promise<void> {
   );
   console.log(`${token}
 
-Page:  ${PORTAL}/license#${token}
+Page:  ${PORTAL}/license?apps=backups#${token}
 Link:  glaze://license?token=${encodeURIComponent(token)}`);
 }
 

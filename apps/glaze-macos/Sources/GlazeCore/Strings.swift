@@ -179,6 +179,16 @@ public enum Strings {
     public static let licensePlanFamily = "Family, $18 a year"
     public static let licenseEnterPlaceholder = "Paste your license"
     public static let licenseCheckFailed = "Couldn’t reach the license server. Your license is unchanged."
+    /// The server answered, but doesn't know the license (HTTP 4xx such as 404, 400).
+    public static let licenseCheckRejected = "The license server doesn’t know this license. Your license is unchanged."
+    /// The server sent a license this version can't use (another key, a newer format).
+    public static let licenseCheckUnusable = "The license server sent a license this version of Glaze can’t use. Your license is unchanged. Updating Glaze may help."
+    /// After Check License with nothing newer: "Up to date. Paid through 20 December 2027."
+    public static func licenseUpToDate(_ day: String) -> String { "Up to date. Paid through \(licenseDate(day))." }
+    /// After Check License found a newer license.
+    public static func licenseRenewed(_ day: String) -> String { "License renewed through \(licenseDate(day))." }
+    /// After a `glaze://license` link was added at once.
+    public static let licenseAddedFromLink = "License added from the link you opened."
 
     /// "Family": the plan id with a capital.
     public static func licensePlanName(_ plan: String) -> String { plan.prefix(1).uppercased() + plan.dropFirst() }
@@ -206,7 +216,11 @@ public enum Strings {
     public static func licenseStatusDetail(_ state: LicenseState) -> String {
         switch state {
         case .unregistered: return licenseUnregisteredDetail
-        case .supporter(let p): return "\(licensePlanName(p.plan)), through \(licenseDate(p.pt)) · \(p.to)"
+        case .supporter(let p):
+            // The plan and the name are optional in a token: without them, "Through 20 December 2027".
+            let through = p.plan.map { "\(licensePlanName($0)), through" } ?? "Through"
+            let name = (p.to ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(through) \(licenseDate(p.pt))" + (name.isEmpty ? "" : " · \(name)")
         case .ended(let p): return "It ran until \(licenseDate(p.pt)). Renewing removes the Unregistered note again."
         case .otherApp: return "It doesn’t cover Glaze, so Glaze stays unregistered. Nothing else changes."
         case .notValid(let failure): return licenseFailureReason(failure)
@@ -231,8 +245,9 @@ public enum Strings {
         }
     }
 
-    /// Under the License field after a `glaze://license` link put its text there.
-    public static let licenseLinkFilledNote = "From the license link you opened. Add it to Glaze?"
+    /// Under the License field after a `glaze://license` link put its text there while another valid
+    /// license is stored. With none (or one that doesn't count) the link is added at once.
+    public static let licenseLinkReplaceNote = "From the license link you opened. Add it to replace the current license?"
 
     // MARK: Updates (docs/approach/app-updates.md)
 

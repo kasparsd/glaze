@@ -100,7 +100,15 @@ final class LicenseVectorTests: XCTestCase {
         let p = LicensePayload(kid: "k", lid: "l", plan: "family", products: ["backups"], seats: 6, to: "The Bērziņš family", iat: 1, pt: "2027-12-20")
         XCTAssertEqual(Strings.licenseStatusDetail(.supporter(p)), "Family, through 20 December 2027 · The Bērziņš family")
         XCTAssertEqual(Strings.licenseStatusDetail(.ended(p)), "It ran until 20 December 2027. Renewing removes the Unregistered note again.")
-        XCTAssertEqual(Strings.licenseLinkFilledNote, "From the license link you opened. Add it to Glaze?")
+        XCTAssertEqual(Strings.licenseLinkReplaceNote, "From the license link you opened. Add it to replace the current license?")
+        XCTAssertEqual(Strings.licenseAddedFromLink, "License added from the link you opened.")
+        XCTAssertEqual(Strings.licenseUpToDate("2027-12-20"), "Up to date. Paid through 20 December 2027.")
+        XCTAssertEqual(Strings.licenseRenewed("2028-12-20"), "License renewed through 20 December 2028.")
+        // plan and name are optional in a token
+        XCTAssertEqual(Strings.licenseStatusDetail(.supporter(LicensePayload(kid: "k", lid: "l", products: ["*"], pt: "2027-12-20"))),
+                       "Through 20 December 2027")
+        XCTAssertEqual(Strings.licenseStatusDetail(.supporter(LicensePayload(kid: "k", lid: "l", products: ["*"], to: "Jane", pt: "2027-12-20"))),
+                       "Through 20 December 2027 · Jane")
         XCTAssertEqual(Strings.licenseStatusTitle(.otherApp(p)), "This license is for another app")
         XCTAssertEqual(Strings.licenseMenuItem, "Unregistered · Support Glaze…")
     }
@@ -251,34 +259,103 @@ final class LicenseControllerTests: XCTestCase {
         XCTAssertNil(storage.token)
     }
 
-    func testReceiveURL() {
+    func testReceiveIgnoresOtherURLs() {
         let c = controller()
         let t = mint()
         XCTAssertFalse(c.receive(url: URL(string: "https://example.com/license?token=\(t)")!))
         XCTAssertFalse(c.receive(url: URL(string: "glaze://other?token=\(t)")!))
         XCTAssertNil(c.pendingLink)
+        XCTAssertNil(storage.token)
+    }
+
+    func testLinkIsAddedAtOnceWhenNothingIsStored() {
+        let c = controller()
+        let t = mint()
         XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
-        XCTAssertEqual(c.pendingLink?.payload?.to, "Jane Doe")
+        XCTAssertEqual(storage.token, t)
+        XCTAssertEqual(stateName(c.state), "supporter")
+        XCTAssertEqual(c.lastResult, Strings.licenseAddedFromLink)
+        XCTAssertNil(c.lastError)
+        XCTAssertNil(c.pendingLink, "nothing waits for a yes")
+        XCTAssertNil(c.pendingToken)
         XCTAssertEqual(c.focusRequests, 1)
         XCTAssertTrue(c.consumeFocus())
         XCTAssertFalse(c.consumeFocus())
-        XCTAssertNil(storage.token, "nothing is stored before the person confirms")
-        c.confirmPendingLink()
-        XCTAssertNil(c.pendingLink)
-        XCTAssertEqual(storage.token, t)
-        XCTAssertEqual(stateName(c.state), "supporter")
     }
 
-    func testReceiveBadAndDismiss() {
+    func testLinkReplacesAStoredLicenseThatDoesNotCount() throws {
+        for stored in [mint(products: ["passwords"]), mint(key: other)] {
+            let c = controller(token: stored)
+            c.start()
+            XCTAssertTrue(c.state.showsMarking)
+            XCTAssertFalse({ if case .ended = c.state { return true } else { return false } }())
+            let t = mint(pt: "2028-12-20")
+            XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
+            XCTAssertEqual(storage.token, t)
+            XCTAssertEqual(c.state.payload?.pt, "2028-12-20")
+            XCTAssertEqual(c.lastResult, Strings.licenseAddedFromLink)
+            XCTAssertNil(c.pendingToken)
+        }
+    }
+
+    func testLinkAsksBeforeReplacingASupporterOrEndedLicense() throws {
+        for storedPt in ["2027-12-20", "2026-01-01"] {   // supporter, then ended (clock is 2027-12-10)
+            let stored = mint(pt: storedPt)
+            let c = controller(token: stored)
+            c.start()
+            let t = mint(pt: "2028-12-20", to: "Someone Else")
+            XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
+            XCTAssertEqual(storage.token, stored, "nothing is replaced before the person agrees")
+            XCTAssertEqual(c.token, stored)
+            XCTAssertEqual(c.pendingToken, t)
+            XCTAssertEqual(c.pendingLink?.payload?.to, "Someone Else")
+            XCTAssertNil(c.lastResult)
+            XCTAssertTrue(c.consumeFocus())
+            c.dismissPendingLink()
+            XCTAssertNil(c.pendingToken)
+            XCTAssertNil(c.pendingLink)
+            // The pane then offers Add License, which is the same `enter` as typing it.
+            try c.enter(t)
+            XCTAssertEqual(storage.token, t)
+        }
+    }
+
+    func testLinkWithTheStoredTokenNeedsNoQuestion() {
+        let t = mint()
+        let c = controller(token: t)
+        c.start()
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(t)")!))
+        XCTAssertNil(c.pendingToken)
+        XCTAssertEqual(storage.token, t)
+    }
+
+    func testLinkThatCantBeAddedKeepsItsReason() {
         let c = controller()
         XCTAssertTrue(c.receive(url: URL(string: "glaze://license")!))
         XCTAssertEqual(c.pendingLink, .invalid(.malformed))
+        XCTAssertEqual(c.pendingToken, "")
         c.dismissPendingLink()
         XCTAssertNil(c.pendingLink)
-        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(mint(products: ["passwords"]))")!))
-        c.confirmPendingLink()
+        // bad signature: unreadable, so nothing is stored and the reason is shown
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(mint(key: other))")!))
+        XCTAssertEqual(c.pendingLink, .invalid(.badSignature))
+        // a good license for another app is not added either
+        let passwords = mint(products: ["passwords"])
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(passwords)")!))
+        XCTAssertEqual(c.pendingToken, passwords)
+        XCTAssertEqual(c.pendingLink?.payload?.covers("passwords"), true)
         XCTAssertNil(storage.token)
-        XCTAssertNotNil(c.lastError)
+        XCTAssertNil(c.lastResult)
+        XCTAssertEqual(c.state, .unregistered)
+    }
+
+    func testLinkThatCantBeSavedSaysSo() {
+        let c = controller()
+        storage.failSaves = true
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(mint())")!))
+        XCTAssertEqual(c.lastError, Strings.licenseEntryError(.cantSave))
+        XCTAssertNil(c.lastResult)
+        XCTAssertEqual(c.state, .unregistered)
     }
 
     func testRefreshReplacesToken() async throws {
@@ -306,7 +383,7 @@ final class LicenseControllerTests: XCTestCase {
     func testRefreshNotDueFarFromPaidThrough() async {
         let r = FakeRefresher()
         let c = controller(refresher: r)
-        try? c.enter(mint(pt: "2028-12-12"))
+        _ = try? c.enter(mint(pt: "2028-12-12"))
         await c.refreshIfDue()
         XCTAssertTrue(r.calls.isEmpty)
     }
@@ -335,22 +412,84 @@ final class LicenseControllerTests: XCTestCase {
         XCTAssertFalse(c.isChecking)
     }
 
-    func testCheckNow() async throws {
+    func testCheckNowSaysWhatHappened() async throws {
         let c = controller()
         try c.enter(mint(pt: "2028-12-12"))   // not due: checkNow ignores the schedule
-        refresher.result = .failure(URLError(.timedOut))
         let before = c.state
+
+        // network trouble
+        refresher.result = .failure(URLError(.timedOut))
         await c.checkNow()
         XCTAssertEqual(refresher.calls.count, 1)
         XCTAssertEqual(c.lastError, Strings.licenseCheckFailed)
+        XCTAssertNil(c.lastResult)
         XCTAssertEqual(c.state, before)
+
+        // nothing newer (204): a line says so, with the date
         refresher.result = .success(nil)
         await c.checkNow()
         XCTAssertNil(c.lastError)
+        XCTAssertEqual(c.lastResult, "Up to date. Paid through 12 December 2028.")
         XCTAssertEqual(c.state, before)
+
+        // a newer token: the state moves and the line says so
         refresher.result = .success(mint(pt: "2029-12-12"))
         await c.checkNow()
         XCTAssertEqual(c.state.payload?.pt, "2029-12-12")
+        XCTAssertEqual(c.lastResult, "License renewed through 12 December 2029.")
+        XCTAssertNil(c.lastError)
+
+        // the same token again counts as up to date
+        refresher.result = .success(c.token)
+        await c.checkNow()
+        XCTAssertEqual(c.lastResult, "Up to date. Paid through 12 December 2029.")
+    }
+
+    func testCheckNowTellsRejectionFromNoConnection() async throws {
+        let c = controller()
+        try c.enter(mint(pt: "2028-12-12"))
+        for code in [400, 404] {
+            refresher.result = .failure(LicenseRefreshError.http(code))
+            await c.checkNow()
+            XCTAssertEqual(c.lastError, Strings.licenseCheckRejected, "HTTP \(code)")
+            XCTAssertEqual(Strings.licenseCheckRejected, "The license server doesn’t know this license. Your license is unchanged.")
+            XCTAssertNil(c.lastResult)
+        }
+        for failure in [LicenseRefreshError.http(500), .http(503), .http(429), .http(408), .badResponse] {
+            refresher.result = .failure(failure)
+            await c.checkNow()
+            XCTAssertEqual(c.lastError, Strings.licenseCheckFailed, "\(failure)")
+        }
+        XCTAssertTrue(LicenseRefreshError.http(404).isRejection)
+        XCTAssertFalse(LicenseRefreshError.http(500).isRejection)
+        XCTAssertFalse(LicenseRefreshError.badResponse.isRejection)
+        // an answer that can't be used is its own message, and the license stays
+        refresher.result = .success(mint(pt: "2029-12-12", key: other))
+        await c.checkNow()
+        XCTAssertEqual(c.lastError, Strings.licenseCheckUnusable)
+        XCTAssertEqual(c.state.payload?.pt, "2028-12-12")
+        // the next action clears what the last one said
+        c.remove()
+        XCTAssertNil(c.lastError)
+        XCTAssertNil(c.lastResult)
+    }
+
+    func testBackgroundRefreshStaysQuietEvenWhenItSucceeds() async throws {
+        let c = controller()
+        try c.enter(mint(pt: "2027-12-12"))
+        refresher.result = .success(mint(pt: "2028-12-12"))
+        await c.refreshIfDue()
+        XCTAssertEqual(c.state.payload?.pt, "2028-12-12")
+        XCTAssertNil(c.lastResult)
+        XCTAssertNil(c.lastError)
+    }
+
+    func testEnteringClearsThePreviousResult() throws {
+        let c = controller()
+        XCTAssertTrue(c.receive(url: URL(string: "glaze://license?token=\(mint())")!))
+        XCTAssertNotNil(c.lastResult)
+        try c.enter(mint(pt: "2028-12-20"))
+        XCTAssertNil(c.lastResult)
     }
 
     func testCheckNowWithoutTokenDoesNothing() async {

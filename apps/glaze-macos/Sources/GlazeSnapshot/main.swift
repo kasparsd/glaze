@@ -323,6 +323,8 @@ let familyPayload = LicensePayload(kid: "2026a", lid: "01JF000000000000000000000
                                    seats: 6, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
 let otherAppPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000001", plan: "passwords", products: ["passwords"],
                                      seats: 1, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
+/// A token with only the required fields: no plan, name, seats or issue time.
+let minimalPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000002", products: ["*"], pt: "2027-12-20")
 let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
 
 /// Every menu bar icon badge, as the system tints a template image: dark on a light bar, light on
@@ -431,10 +433,23 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
         ("settings-license-not-valid", .fixture(.notValid(.badSignature), token: fixtureToken), false, nil),
         ("settings-license-entry-error", .fixture(.unregistered), false,
          LicenseDraft(text: "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz", error: Strings.licenseEntryError(.invalid(.badSignature)))),
-        ("settings-license-from-link", .fixture(.unregistered), false,
-         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkFilledNote)),
-        ("settings-license-from-link-dark", .fixture(.unregistered), true,
-         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkFilledNote)),
+        // A link while another valid license is stored: the field is filled and asks before replacing.
+        ("settings-license-from-link", .fixture(.supporter(familyPayload), token: fixtureToken), false,
+         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkReplaceNote)),
+        ("settings-license-from-link-dark", .fixture(.supporter(familyPayload), token: fixtureToken), true,
+         LicenseDraft(text: fixtureToken, note: Strings.licenseLinkReplaceNote)),
+        // A link with nothing stored: added at once, and the pane says so.
+        ("settings-license-link-added", .fixture(.supporter(familyPayload), token: fixtureToken, result: Strings.licenseAddedFromLink), false, nil),
+        ("settings-license-link-added-dark", .fixture(.supporter(familyPayload), token: fixtureToken, result: Strings.licenseAddedFromLink), true, nil),
+        // Check License: nothing newer, and a renewal.
+        ("settings-license-check-up-to-date", .fixture(.supporter(familyPayload), token: fixtureToken, result: Strings.licenseUpToDate(familyPayload.pt)), false, nil),
+        ("settings-license-check-up-to-date-dark", .fixture(.supporter(familyPayload), token: fixtureToken, result: Strings.licenseUpToDate(familyPayload.pt)), true, nil),
+        ("settings-license-check-renewed", .fixture(.supporter(familyPayload), token: fixtureToken, result: Strings.licenseRenewed(familyPayload.pt)), false, nil),
+        // Use a Different License… pressed.
+        ("settings-license-replace", .fixture(.supporter(familyPayload), token: fixtureToken), false, LicenseDraft(replacing: true)),
+        ("settings-license-replace-dark", .fixture(.supporter(familyPayload), token: fixtureToken), true, LicenseDraft(replacing: true)),
+        // A token with only the required fields.
+        ("settings-license-supporter-minimal", .fixture(.supporter(minimalPayload), token: fixtureToken), false, nil),
         ("settings-license-unregistered-dark", .fixture(.unregistered), true, nil),
         ("settings-license-supporter-dark", .fixture(.supporter(familyPayload), token: fixtureToken), true, nil),
     ]

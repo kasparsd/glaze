@@ -4,6 +4,9 @@
 //
 //   PSS1 + base58(payload JSON ‖ Ed25519 signature over "PSS1" ‖ payload JSON)
 //
+// Readers require only v, kid, lid, products and pt. plan, seats, to and iat are optional display
+// fields, checked only when present. Unknown fields are ignored; the signature covers the raw bytes.
+//
 // Letters and digits only, so a double-click selects the whole token. The signature is the
 // last 64 bytes of the decoded data.
 //
@@ -28,12 +31,14 @@ export interface LicensePayload {
   v: number;
   kid: string;
   lid: string;
-  plan: Plan;
   products: Product[];
-  seats: number;
-  to: string;
-  iat: number;
+  /** Paid through, YYYY-MM-DD. */
   pt: string;
+  /** Optional, display only: */
+  plan?: Plan;
+  seats?: number;
+  to?: string;
+  iat?: number;
 }
 
 export type VerifyFailure = 'malformed' | 'unsupported_version' | 'unknown_key' | 'bad_signature';
@@ -53,22 +58,30 @@ export function cleanDisplayName(name: string): string {
 
 /** Serializes in a fixed key order so the same license always gives the same token. */
 function payloadJson(p: LicensePayload): string {
+  // Absent optional fields are left out (JSON.stringify skips undefined).
   return JSON.stringify({ v: p.v, kid: p.kid, lid: p.lid, plan: p.plan, products: p.products, seats: p.seats, to: p.to, iat: p.iat, pt: p.pt });
 }
 
-export async function importSigningKey(jwkText: string): Promise<{ kid: string; key: CryptoKey }> {
+export interface Signer {
+  kid: string;
+  key: CryptoKey;
+  /** The public half, raw 32 bytes as base64url (the JWK's x). */
+  publicKey: string;
+}
+
+export async function importSigningKey(jwkText: string): Promise<Signer> {
   const jwk = JSON.parse(jwkText) as JsonWebKey & { kid?: string };
   if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || !jwk.d || !jwk.kid) {
     throw new Error('LICENSE_SIGNING_KEY must be a private Ed25519 JWK with a kid');
   }
   const { kid, ...keyData } = jwk;
   const key = await crypto.subtle.importKey('jwk', keyData, { name: 'Ed25519' }, false, ['sign']);
-  return { kid, key };
+  return { kid, key, publicKey: jwk.x ?? '' };
 }
 
 export async function signToken(
   fields: Omit<LicensePayload, 'v' | 'kid'>,
-  signer: { kid: string; key: CryptoKey },
+  signer: Pick<Signer, 'kid' | 'key'>,
 ): Promise<string> {
   const payload: LicensePayload = { v: FORMAT_VERSION, kid: signer.kid, ...fields };
   return signPayloadJson(payloadJson(payload), signer.key);
@@ -88,24 +101,32 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function isPayload(value: unknown): value is LicensePayload {
-  if (typeof value !== 'object' || value === null) return false;
+/** The known fields of a checked payload, or null. Unknown fields are dropped; optional ones only when present. */
+function readPayload(value: unknown): LicensePayload | null {
+  if (typeof value !== 'object' || value === null) return null;
   const p = value as Record<string, unknown>;
-  return (
+  const required =
+    typeof p.v === 'number' &&
     typeof p.kid === 'string' &&
     typeof p.lid === 'string' &&
-    typeof p.plan === 'string' &&
-    ID.test(p.plan) &&
     Array.isArray(p.products) &&
     p.products.length >= 1 &&
     p.products.length <= 16 &&
     p.products.every((x) => typeof x === 'string' && (x === ALL_PRODUCTS || ID.test(x))) &&
-    Number.isInteger(p.seats) &&
-    typeof p.to === 'string' &&
-    Number.isInteger(p.iat) &&
     typeof p.pt === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(p.pt)
-  );
+    /^\d{4}-\d{2}-\d{2}$/.test(p.pt);
+  const optional =
+    (p.plan === undefined || (typeof p.plan === 'string' && ID.test(p.plan))) &&
+    (p.seats === undefined || Number.isInteger(p.seats)) &&
+    (p.to === undefined || typeof p.to === 'string') &&
+    (p.iat === undefined || Number.isInteger(p.iat));
+  if (!required || !optional) return null;
+  const out: LicensePayload = { v: p.v as number, kid: p.kid as string, lid: p.lid as string, products: p.products as string[], pt: p.pt as string };
+  if (p.plan !== undefined) out.plan = p.plan as string;
+  if (p.seats !== undefined) out.seats = p.seats as number;
+  if (p.to !== undefined) out.to = p.to as string;
+  if (p.iat !== undefined) out.iat = p.iat as number;
+  return out;
 }
 
 const MAX_TOKEN_CHARS = 4096;
@@ -137,14 +158,15 @@ export async function verifyToken(token: string, keys: PublicKeys): Promise<Veri
     return { ok: false, reason: 'malformed' };
   }
   if ((raw as { v: number }).v !== FORMAT_VERSION) return { ok: false, reason: 'unsupported_version' };
-  if (!isPayload(raw)) return { ok: false, reason: 'malformed' };
-  const publicKey = Object.hasOwn(keys, raw.kid) ? keys[raw.kid] : undefined;
+  const fields = readPayload(raw);
+  if (!fields) return { ok: false, reason: 'malformed' };
+  const publicKey = Object.hasOwn(keys, fields.kid) ? keys[fields.kid] : undefined;
   if (!publicKey) return { ok: false, reason: 'unknown_key' };
   const payload = data.subarray(0, data.length - SIGNATURE_BYTES);
   const signature = data.subarray(data.length - SIGNATURE_BYTES);
   const key = await crypto.subtle.importKey('raw', decodeBase64url(publicKey), { name: 'Ed25519' }, false, ['verify']);
   const valid = await crypto.subtle.verify({ name: 'Ed25519' }, key, signature, concat(encoder.encode(TOKEN_PREFIX), payload));
-  return valid ? { ok: true, payload: raw } : { ok: false, reason: 'bad_signature' };
+  return valid ? { ok: true, payload: fields } : { ok: false, reason: 'bad_signature' };
 }
 
 export type LicenseState = 'unregistered' | 'supporter' | 'ended' | 'other_app' | 'not_valid';

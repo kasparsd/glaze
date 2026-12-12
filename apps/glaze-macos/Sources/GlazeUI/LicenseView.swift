@@ -8,8 +8,10 @@ public struct LicenseDraft {
     public var note: String?
     /// The note is a reason the link can't be added, not a question.
     public var noteIsProblem: Bool
-    public init(text: String, error: String? = nil, note: String? = nil, noteIsProblem: Bool = false) {
-        self.text = text; self.error = error; self.note = note; self.noteIsProblem = noteIsProblem
+    /// "Use a Different License…" was pressed: the field shows while a license is stored.
+    public var replacing: Bool
+    public init(text: String = "", error: String? = nil, note: String? = nil, noteIsProblem: Bool = false, replacing: Bool = false) {
+        self.text = text; self.error = error; self.note = note; self.noteIsProblem = noteIsProblem; self.replacing = replacing
     }
 }
 
@@ -23,6 +25,8 @@ struct LicensePage: View {
     @State private var entryError: String?
     @State private var linkNote: String?
     @State private var linkNoteIsProblem = false
+    /// "Use a Different License…" shows the field while a license is stored.
+    @State private var replacing: Bool
     @FocusState private var fieldFocused: Bool
     @Environment(\.openURL) private var openURL
 
@@ -32,10 +36,12 @@ struct LicensePage: View {
         _entryError = State(initialValue: draft?.error)
         _linkNote = State(initialValue: draft?.note)
         _linkNoteIsProblem = State(initialValue: draft?.noteIsProblem ?? false)
+        _replacing = State(initialValue: draft?.replacing ?? false)
     }
 
-    /// The field is there while Glaze is unregistered, and for a license that arrived by link.
-    private var showsEntry: Bool { license.state.showsMarking || linkNote != nil }
+    /// The field is there while Glaze is unregistered, for a license that arrived by link and waits
+    /// for a yes, and after Use a Different License….
+    private var showsEntry: Bool { license.state.showsMarking || linkNote != nil || replacing }
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
@@ -43,7 +49,12 @@ struct LicensePage: View {
             if let error = license.lastError {
                 Section { NoticeLabel(.error, error) }
             }
-            Section { status }
+            Section {
+                status
+                if let result = license.lastResult {
+                    Text(result).font(.callout).foregroundStyle(.secondary)
+                }
+            }
             if license.state.showsMarking { support }
             if showsEntry { entry }
             if license.token != nil { stored }
@@ -112,7 +123,7 @@ struct LicensePage: View {
     }
 
     private var entry: some View {
-        Section("Enter License") {
+        Section {
             HStack {
                 TextField("License", text: $text, prompt: Text(Strings.licenseEnterPlaceholder))
                     .labelsHidden()
@@ -120,6 +131,9 @@ struct LicensePage: View {
                     .focused($fieldFocused)
                     .onSubmit(add)
                     .onChange(of: text) { _ in entryError = nil }
+                if !license.state.showsMarking {
+                    Button("Cancel", action: cancelEntry)
+                }
                 Button("Add License", action: add).disabled(isEmpty)
             }
             if let entryError {
@@ -131,6 +145,10 @@ struct LicensePage: View {
                     Text(linkNote).font(.callout).foregroundStyle(.secondary)
                 }
             }
+        } header: {
+            Text("Enter License")
+        } footer: {
+            if !license.state.showsMarking { FormFooter("Adding a license replaces the current one.") }
         }
     }
 
@@ -138,7 +156,7 @@ struct LicensePage: View {
         guard !isEmpty else { return }
         do {
             try license.enter(text)
-            text = ""; entryError = nil; linkNote = nil
+            text = ""; entryError = nil; linkNote = nil; replacing = false
         } catch let failure as LicenseEntryError {
             entryError = Strings.licenseEntryError(failure)
         } catch {
@@ -146,17 +164,26 @@ struct LicensePage: View {
         }
     }
 
-    /// A `glaze://license` link puts its text in the field and says so. Nothing is stored until
-    /// the person presses Add License.
+    private func cancelEntry() {
+        text = ""; entryError = nil; linkNote = nil; linkNoteIsProblem = false; replacing = false
+    }
+
+    /// A `glaze://license` link that wasn't added at once (another valid license is stored, or it
+    /// can't be added) puts its text in the field and says why. Nothing is stored until the person
+    /// presses Add License.
     private func takeLink() {
         guard let token = license.pendingToken else { return }
         text = token
         entryError = nil
-        if case .invalid(let failure) = license.pendingLink {
+        switch license.pendingLink {
+        case .invalid(let failure):
             linkNote = Strings.licenseFailureReason(failure)
             linkNoteIsProblem = true
-        } else {
-            linkNote = Strings.licenseLinkFilledNote
+        case .valid(let payload) where !payload.covers(license.product):
+            linkNote = Strings.licenseEntryError(.notForThisApp(payload))
+            linkNoteIsProblem = true
+        default:
+            linkNote = Strings.licenseLinkReplaceNote
             linkNoteIsProblem = false
         }
         license.dismissPendingLink()
@@ -169,6 +196,7 @@ struct LicensePage: View {
         Section {
             HStack {
                 Button("Manage Subscription…") { openURL(LicenseLinks.manage) }
+                Button("Use a Different License…") { replacing = true; fieldFocused = true }
                 Button("Remove License…", role: .destructive) { confirmsRemoval = true }
             }
         }
