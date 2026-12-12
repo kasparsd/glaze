@@ -1,0 +1,32 @@
+# part4: after the second official stall; Glaze now runs the fixed build (8503cb7), old Glaze results are in results/20261211-before-fix
+12:01:09 skip official rescan-baseline-empty: already measured
+12:01:09 rescan glaze baseline-empty
+12:01:09 preflight: caffeinate -dims is running, idle sleep prevented
+12:01:36 glaze-rescan-baseline-empty: wall_total=6.3 s, requests=3, req_body=13781
+12:01:36 skip official tiny-r1: already measured
+12:01:40 run glaze tiny-r1: 20000 files, 51.3 MB
+12:04:11 glaze-tiny-r1: wall_total=132.3 s, requests=30, req_body=30582910
+12:04:12 run official docs-r7: 1500 files, 76.4 MB
+12:04:36 settle official: loop 1, remaining files 2499
+12:07:00 skip official rescan-baseline-empty: already measured
+12:07:00 skip glaze rescan-baseline-empty: already measured
+12:07:00 skip official tiny-r1: already measured
+12:07:00 skip glaze tiny-r1: already measured
+12:07:21 settle official: loop 1, remaining files 999
+12:10:41 settle official: loop 2, remaining files 999
+12:13:12 skip official rescan-baseline-empty: already measured
+12:13:12 skip glaze rescan-baseline-empty: already measured
+12:13:12 skip official tiny-r1: already measured
+12:13:12 skip glaze tiny-r1: already measured
+12:13:27 settle official: loop 1, remaining files 0
+12:13:28 run official docs-r8: 1500 files, 76.4 MB
+12:13:28 preflight: caffeinate -dims is running, idle sleep prevented
+12:14:42 rescue official: started 1 orphaned -threadpush child(ren) (total 1)
+12:14:48 rescue official: started 3 orphaned -threadpush child(ren) (total 4)
+12:16:13 official-docs-r8: wall_total=141.4 s, requests=29, req_body=30725696
+12:16:26 run glaze docs-r8: 1500 files, 76.4 MB
+12:18:21 glaze-docs-r8: wall_total=91.9 s, requests=18, req_body=23257898
+12:18:50 settle official: loop 1, remaining files 0
+12:18:53 run official media-r1: 30 files, 98.7 MB
+12:20:05 rescue official: started 1 orphaned -threadpush child(ren) (total 5)
+12:20:11 rescue official: started 1 orphaned -threadpush child(ren) (total 6)

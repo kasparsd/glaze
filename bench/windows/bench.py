@@ -26,7 +26,7 @@ CPUS = os.environ.get("BENCH_CPUS", "2")
 MEM = os.environ.get("BENCH_MEM", "3g")
 DRIVE_C = "/home/wine/.wine/drive_c"
 BZDATA = DRIVE_C + "/ProgramData/Backblaze/bzdata"
-GLAZE_EXE = "/opt/bzclient-bench.exe"
+GLAZE_EXE = os.environ.get("BENCH_GLAZE_EXE", "/opt/bzclient-fixed.exe")   # 99916a1 build = /opt/bzclient-bench.exe
 GLAZE_DATA = os.environ.get("BENCH_GLAZE_DATA", r"C:\glaze-bench")
 GLAZE_PROFILE = os.environ.get("BENCH_GLAZE_PROFILE", "default")
 GLAZE_SERVER_ARGS = []   # e.g. a different --profile
@@ -80,10 +80,87 @@ class Stalled(Exception):
 def official_stalled(client):
     """The official bztransmit waits forever when the -threadpush children it starts never run (seen once,
     right after a Docker restart; it then blocks every later pass). 'All sub_threads busy for numMillis=N'
-    in the newest log line with N over 5 minutes means it is stuck."""
-    r = dx(client, f"f=$(ls -t {BZDATA}/bzlogs/bztransmit/bztransmit*.log | head -1); tail -n 1 \"$f\" | grep -o 'All sub_threads busy for numMillis=[0-9]*'", check=False)
+    or 'Some sub_threads busy' (the end-of-run wait) in the newest log line, with N over 5 minutes, means
+    it is stuck: the -threadpush children it launched never ran (seen at the start of a pass)."""
+    r = dx(client, f"f=$(ls -t {BZDATA}/bzlogs/bztransmit/bztransmit*.log | head -1); tail -n 1 \"$f\" | grep -o 'sub_threads busy for numMillis=[0-9]*'", check=False)
     m = re.search(r"numMillis=(\d+)", r.stdout)
     return bool(m and int(m.group(1)) > 300_000)
+
+
+def remaining_files(client):
+    r = dx(client, f"grep -o 'remainingnumfilesforbackup=\\\"[0-9]*' {BZDATA}/bzreports/bzstat_remainingbackup.xml | grep -o '[0-9]*$'", check=False)
+    return int(r.stdout.strip() or -1)
+
+
+def official_settle(client, max_loops=6):
+    """Before a measured official run the client must have nothing left to send. After the Docker crash and
+    the stale-state cleanup it re-sent 6,970 tiny-r1 files inside the docs-r6 window (its bz_done had lost
+    about 2,000 lines), which made that run unusable. So: kill leftovers, scan, update stats and let it
+    finish whatever it thinks is outstanding, unmeasured, until `remainingnumfilesforbackup` is 0."""
+    for i in range(max_loops):
+        if official_stalled(client):
+            official_recover(client)
+        trigger_official(client)
+        left = remaining_files(client)
+        log(f"settle {client}: loop {i+1}, remaining files {left}")
+        if left == 0:
+            return True
+        last, idle = done_count(client, "."), 0
+        t_end = time.time() + 3600
+        while time.time() < t_end and idle < 6:      # 6 x 30 s without a new bz_done line
+            time.sleep(30)
+            rescue_threadpush(client)
+            n = done_count(client, ".")
+            idle = idle + 1 if n == last else 0
+            last = n
+            if official_stalled(client):
+                break
+    log(f"settle {client}: still {remaining_files(client)} remaining after {max_loops} loops (continuing)")
+    return False
+
+
+RESCUED = {}
+
+
+def rescue_threadpush(client, min_age_s=25):
+    """Root cause of the official stalls (seen 4 times since the Docker restart, never before): some of the
+    `bztransmit -threadpush <instruction xml>` children that the uploading bztransmit starts at the start of a
+    pass are never created, so their instruction file stays in bzthread with no output file and the parent
+    waits for them for ever. We find them in the log (the parent logs "Gen SHM path ... size: N" for each
+    launch, a child that really started logs "about to threadpush N bytes") and start the missing child by
+    hand with the same command line once the instruction file is `min_age_s` old. Counted in run.json
+    (`rescued_threadpush`). Returns how many it started."""
+    r = dx(client, f"cd {BZDATA}/bzthread 2>/dev/null && now=$(date +%s) && for f in bzt_*_instru_*_bzt.xml; do "
+                   "[ -e \"$f\" ] || continue; o=$(echo $f | sed 's/_instru_/_output_/'); [ -e \"$o\" ] && continue; "
+                   "echo \"$f $((now-$(stat -c %Y $f)))\"; done", check=False)
+    cand = [(ln.split()[0], int(ln.split()[1])) for ln in r.stdout.splitlines() if len(ln.split()) == 2 and ln.split()[1].isdigit()]
+    cand = [(f, age) for f, age in cand if age >= min_age_s]
+    if not cand:
+        return 0
+    lg = dx(client, f"f=$(ls -t {BZDATA}/bzlogs/bztransmit/bztransmit*.log | head -1); "
+                    "grep -E 'Gen SHM path|about to threadpush' \"$f\" | tail -300", check=False).stdout
+    sizes = {}       # seq -> bytes  (parent's launches)
+    started = []     # bytes of children that really started
+    for ln in lg.splitlines():
+        m = re.search(r"Gen SHM path: bzt_\d+_(\d+)\.shm\s+size: (\d+)", ln)
+        if m:
+            sizes[int(m.group(1))] = int(m.group(2))
+        m = re.search(r"about to threadpush (\d+) bytes", ln)
+        if m:
+            started.append(int(m.group(1)))
+    n = 0
+    for f, age in cand:
+        m = re.search(r"_instru_\d+_(\d+)_bzt\.xml$", f)
+        size = sizes.get(int(m.group(1))) if m else None
+        if size is None or size in started:
+            continue          # unknown, or its child did start (still uploading)
+        dx(client, f"cd '{DRIVE_C}/Program Files/Backblaze' && (setsid wine bztransmit.exe -threadpush "
+                   f"'C:\\ProgramData\\Backblaze\\bzdata\\bzthread\\{f}' >/dev/null 2>&1 &)", check=False)
+        n += 1
+    if n:
+        RESCUED[client] = RESCUED.get(client, 0) + n
+        log(f"rescue {client}: started {n} orphaned -threadpush child(ren) (total {RESCUED[client]})")
+    return n
 
 
 def official_recover(client):
@@ -285,6 +362,7 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
     """One measured pass. Official: run bzfilelist by hand, then wait for `expect_new` new bz_done lines
     matching `pattern` and for its processes to go quiet. Glaze: `backup C:\\bench` to exit."""
     r = Run(client, name)
+    rescued0 = RESCUED.get(client, 0)
     base = done_count(client, pattern) if client == "official" else None
     r.start()
     t = r.mark("trigger")
@@ -299,6 +377,7 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
                 r.mark("files_done")
                 break
             time.sleep(5)
+            rescue_threadpush(client)
             if official_stalled(client):
                 r.mark("end")
                 r.finish({"invalid": "official bztransmit stalled (all sub_threads busy > 5 min)", **meta})
@@ -309,6 +388,14 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
             meta["timed_out"] = True
         meta["done_lines"] = done_count(client, pattern) - base
         meta["quiet"] = wait_quiet(client, minimum_s=45)
+        # After the last file the official bztransmit can hang in its end-of-run wait for -threadpush
+        # children that never started (docs-r6: still there 3 h later). Note it and clear it for the next run.
+        stuck = dx(client, "pgrep -f '[b]ztransmit.exe' >/dev/null && echo yes || echo no", check=False).stdout.strip() == "yes"
+        meta["bztransmit_still_running_after_quiet"] = stuck
+        meta["rescued_threadpush"] = RESCUED.get(client, 0) - rescued0
+        if stuck and official_stalled(client):
+            meta["end_of_run_hang"] = True
+            official_recover(client)
         r.mark("end")
         meta["wall_files_s"] = round(r.marks.get("files_done", r.marks["end"]) - t, 1)
     else:
@@ -342,6 +429,8 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
 def run_set(client, name, threads=None, tag=""):
     if finished(client, name + tag):
         return log(f"skip {client} {name}{tag}: already measured")
+    if client == "official":
+        official_settle(client)          # before staging: the staged files must not be part of the settling
     meta = stage(client, name)
     kind = name.split("-r")[0]
     pat = r"\\bench\\" + name + r"\\"
@@ -360,6 +449,8 @@ def run_rescan(client, tag, threads=None):
 def run_incr(client, threads=None):
     if finished(client, "incr"):
         return log(f"skip {client} incr: already measured")
+    if client == "official":
+        official_settle(client)
     meta = stage(client, "incr")
     pat = r"\\bench\\(tiny-r1|docs-r1|large-r1)\\"
     log(f"incr {client}: {meta['files']-1} changed/added files")
@@ -384,7 +475,7 @@ def run_idle(client, minutes, interval=5.0):
     time.sleep(minutes * 60)
     r.mark("end")
     if c == "glaze":
-        dx(c, "pkill -f bzclient-bench || true", user="root", check=False)
+        dx(c, "pkill -f '[b]zclient-' || true", user="root", check=False)
         time.sleep(2)
     return r.finish({"kind": "idle", "minutes": minutes, "wall_total_s": minutes * 60, "settled": quiet})
 
@@ -416,8 +507,8 @@ def main():
                 if kind == "large" and rep > 2:
                     continue
                 # official docs-r1 was contaminated by an unmeasured manual start while recovering the stall,
-                # so docs rep 1 is docs-r6 for both clients (Glaze's docs-r1 run is kept as an extra data point).
-                setname = f"{kind}-r6" if (kind, rep) == ("docs", 1) else f"{kind}-r{rep}"
+                # so docs rep 1 is docs-r8 for both clients (Glaze's docs-r1 run is kept as an extra data point).
+                setname = f"{kind}-r8" if (kind, rep) == ("docs", 1) else f"{kind}-r{rep}"
                 for cl in order:
                     run_set(cl, setname)
             for cl in order:

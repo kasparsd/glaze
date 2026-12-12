@@ -1,0 +1,24 @@
+{
+ "client": "official",
+ "name": "docs-r8",
+ "marks": {
+  "sampler_started": 1797070417.0868106,
+  "trigger": 1797070417.2128117,
+  "scan_returned": 1797070438.0338514,
+  "files_done": 1797070505.2616992,
+  "end": 1797070558.609417
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r8",
+ "files": 1500,
+ "bytes": 76400288,
+ "tar_sha256": "2c48297d667d60b5635c4fb4f59e44221229adc7a2918706887c48c6c700cfb5",
+ "done_lines": 1500,
+ "quiet": true,
+ "bztransmit_still_running_after_quiet": false,
+ "rescued_threadpush": 4,
+ "wall_files_s": 88.0,
+ "wall_total_s": 141.4
+}

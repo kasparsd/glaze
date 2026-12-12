@@ -2,9 +2,9 @@
  "client": "glaze",
  "name": "tiny-r1",
  "marks": {
-  "sampler_started": 1797021286.936038,
-  "trigger": 1797021287.0217516,
-  "end": 1797021632.3446283
+  "sampler_started": 1797069710.1846838,
+  "trigger": 1797069710.2919924,
+  "end": 1797069842.636618
  },
  "container": "glaze-bzwine2",
  "threads": null,
@@ -14,11 +14,11 @@
  "bytes": 51275018,
  "tar_sha256": "c2dce5d6e8d9f585bc41c5df4abefc36d0ef919356708e164183ea6ed2667c8d",
  "exit": 0,
- "passes": 5,
- "refused_batches": 12,
+ "passes": 1,
+ "refused_batches": 0,
  "complete": true,
- "stdout_tail": "o\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\nsent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2049-19.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261211_m203551_c003_v0312049_t0017; https://pod-031-2047-09.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\nsent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2050-17.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261211_m203709_c003_v0312050_t0059; https://pod-031-2051-10.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\nsent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2040-11.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261211_m203809_c003_v0312040_t0020; https://pod-031-2025-19.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\nscan: 20000 files \u2014 17982 unchanged, 0 new/changed, 2018 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: 3 batch(es) accepted (3673605 bytes), 0 refused; index: 20000 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n",
- "stderr_tail": "",
- "wall_files_s": 345.3,
- "wall_total_s": 345.3
+ "stdout_tail": "scan: 20000 files \u2014 0 unchanged, 20000 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nupload: 21 batch(es) accepted (29071039 bytes), 0 refused; index: 20000 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n  warning: the log, state and check could not be sent (the server says this backup is frozen (bzcf_missing_on_client); nothing was changed); the next pass retries\n",
+ "stderr_tail": "note: file check not clean (file_check_is_clean=false, safety_frozen=bzcf_missing_on_client); bz_comb_20261211_5632a122b3b46556a7280910.bzcf: bzcf_missing_on_client; instructions ignored: bzcomb_shrunk\n",
+ "wall_files_s": 132.3,
+ "wall_total_s": 132.3
 }

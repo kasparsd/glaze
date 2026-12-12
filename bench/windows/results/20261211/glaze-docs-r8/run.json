@@ -1,0 +1,24 @@
+{
+ "client": "glaze",
+ "name": "docs-r8",
+ "marks": {
+  "sampler_started": 1797070600.0555232,
+  "trigger": 1797070600.6418123,
+  "end": 1797070692.4998405
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r8",
+ "files": 1500,
+ "bytes": 76400288,
+ "tar_sha256": "2c48297d667d60b5635c4fb4f59e44221229adc7a2918706887c48c6c700cfb5",
+ "exit": 0,
+ "passes": 1,
+ "refused_batches": 0,
+ "complete": true,
+ "stdout_tail": "scan: 21500 files \u2014 20000 unchanged, 1500 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nupload: 8 batch(es) accepted (19011424 bytes), 0 refused; index: 21500 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n  warning: the log, state and check could not be sent (the server says this backup is frozen (bzcf_missing_on_client); nothing was changed); the next pass retries\n  1 batch(es) were refused by their target and sent to the fallback target (1 fetch(es) of targets)\n",
+ "stderr_tail": "note: file check not clean (file_check_is_clean=false, safety_frozen=bzcf_missing_on_client); bz_comb_20261211_5632a122b3b46556a7280910.bzcf: bzcf_missing_on_client; instructions ignored: bzcomb_shrunk\n",
+ "wall_files_s": 91.9,
+ "wall_total_s": 91.9
+}
