@@ -25,7 +25,15 @@ export function providerFor(env: AppEnv): PaymentProvider {
   return stripeProvider(env);
 }
 
+// The license field selects all of itself on focus or tap, so it copies whole. setSelectionRange
+// rather than select(): iOS ignores select() on a readonly field. Deferred so the click that
+// focused it doesn't move the caret after.
 const COPY_SCRIPT = `
+document.querySelectorAll('textarea[readonly]').forEach(function (field) {
+  function selectAll() { setTimeout(function () { field.setSelectionRange(0, field.value.length); }, 0); }
+  field.addEventListener('focus', selectAll);
+  field.addEventListener('click', selectAll);
+});
 document.querySelectorAll('[data-copy]').forEach(function (button) {
   button.addEventListener('click', function () {
     var field = document.getElementById(button.getAttribute('data-copy'));
