@@ -79,8 +79,8 @@ daemon re-opens its own file instead.
 
 | Command | Effect |
 |---|---|
-| `bzclient pause` / `bzclient resume` | create/remove `D/paused`; a running pass ends after the batch in flight and the daemon idles |
-| `bzclient --profile <name> remove` | stop backing it up from this Mac. Waits for the batch in flight, then moves the profile (keys and index included) to `D/removed/`. Files already uploaded stay on the destination |
+| `bzclient pause` / `bzclient resume` | create/remove `D/paused`; a running pass ends after the batches in flight (up to four) and the daemon idles |
+| `bzclient --profile <name> remove` | stop backing it up from this Mac. Waits for the batches in flight, then moves the profile (keys and index included) to `D/removed/`. Files already uploaded stay on the destination |
 | `bzclient backup --all` | run a pass now (the daemon serializes it via the per-backup lock). Exits 1 (stderr `error: upload incomplete: N file(s) still waiting ...`) when the pass ends with refused batches, so the app shows an error, never "Upload finished" |
 | `bzclient --profile <name> ls [--under <path>] --json` | list what can be restored (below) |
 | `bzclient --profile <name> restore <path> --to <dest>` | restore one file; `--to` must not exist yet, so the app picks a free name. The app always passes `--profile`: the Restore Files window knows which backup it listed. `--version <uploaded_at>` (epoch seconds from `ls`; a number below 10^9 is an index, newest first: 0 is the latest, 1 the one before) restores an older version. Without `--profile`, bzclient picks the only backup, or the one whose index holds the path, and otherwise errors naming the choices. Read-only commands (`restore`, `ls`, `status`) never create a backup: a typo is "no such backup" |

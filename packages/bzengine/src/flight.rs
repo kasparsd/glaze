@@ -630,6 +630,9 @@ mod tests {
         inner: Mutex<Inner>,
         delay_ms: Box<dyn Fn(usize, usize) -> u64 + Send + Sync>,
         refuse: Box<dyn Fn(usize, usize) -> bool + Send + Sync>,
+        /// A send of this batch does not start its delay until this says so: it makes the tests
+        /// depend on what happened, not on how long sealing took.
+        wait_for: Box<dyn Fn(usize, &Inner) -> bool + Send + Sync>,
     }
 
     impl Fake {
@@ -641,7 +644,15 @@ mod tests {
                 inner: Mutex::default(),
                 delay_ms: Box::new(delay_ms),
                 refuse: Box::new(refuse),
+                wait_for: Box::new(|_, _| true),
             }
+        }
+        fn holding(
+            mut self,
+            wait_for: impl Fn(usize, &Inner) -> bool + Send + Sync + 'static,
+        ) -> Self {
+            self.wait_for = Box::new(wait_for);
+            self
         }
         fn plain() -> Self {
             Self::new(|_, _| 5, |_, _| false)
@@ -686,6 +697,9 @@ mod tests {
                 *a += 1;
                 *a
             };
+            while !(self.wait_for)(batch, &self.inner.lock().unwrap()) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
             tokio::time::sleep(Duration::from_millis((self.delay_ms)(batch, attempt))).await;
             let ok = !(self.refuse)(batch, attempt);
             let mut i = self.inner.lock().unwrap();
@@ -779,7 +793,8 @@ mod tests {
     fn four_batches_overlap_finish_out_of_order_and_are_recorded_in_batch_order() {
         let (_dir, ix) = indexed(36); // twelve batches
                                       // The earlier the batch, the longer it takes: they finish in nearly reverse order.
-        let wire = Fake::new(|b, _| (12 - b as u64) * 10, |_, _| false);
+        let wire = Fake::new(|b, _| (12 - b as u64) * 10, |_, _| false)
+            .holding(|_, i| i.attempts.len() >= 4); // all four on the wire before any answers
         let paths: Vec<String> = ix.pending().unwrap().into_iter().map(|(p, _)| p).collect();
         let r = pass(&ix, &wire, 4, 1, BIG, None);
         r.result.unwrap();
@@ -855,13 +870,14 @@ mod tests {
     #[test]
     fn a_refused_first_try_goes_to_the_fallback_with_the_same_stamp_while_others_fly() {
         let (_dir, ix) = indexed(36);
-        let wire = Fake::new(|b, _| 20 + b as u64, |b, attempt| b == 2 && attempt == 1);
+        let wire = Fake::new(|b, _| 20 + b as u64, |b, attempt| b == 2 && attempt == 1)
+            .holding(|_, i| i.attempts.len() >= 4);
         let r = pass(&ix, &wire, 4, 1, BIG, None);
         r.result.unwrap();
         assert_eq!(r.report.batch_retries, 1);
         assert_eq!(r.report.batches_ok, 12);
         assert_eq!(r.report.batches_refused, 0);
-        assert!(r.report.peak_in_flight >= 3);
+        assert_eq!(r.report.peak_in_flight, 4);
         let two: Vec<_> = wire.sent().into_iter().filter(|s| s.batch == 2).collect();
         assert_eq!(two.len(), 2);
         assert_eq!(two[0].stamp, two[1].stamp, "a resend keeps its stamp");
@@ -881,8 +897,10 @@ mod tests {
     #[test]
     fn a_double_failure_lets_the_batches_in_flight_finish_and_ends_the_pass() {
         let (_dir, ix) = indexed(36);
-        // Batch 1 is refused twice, quickly; 0, 2 and 3 are still on the wire when it is.
-        let wire = Fake::new(|b, _| if b == 1 { 5 } else { 150 }, |b, _| b == 1);
+        // Batch 1 is refused twice; 0, 2 and 3 are on the wire, and answer only after it has been.
+        let wire = Fake::new(|_, _| 5, |b, _| b == 1).holding(|b, i| {
+            b == 1 || (i.attempts.len() >= 4 && i.finished.iter().filter(|&&f| f == 1).count() >= 2)
+        });
         let r = pass(&ix, &wire, 4, 1, BIG, None);
         r.result.unwrap();
         assert!(r.report.stopped_early);
@@ -922,7 +940,9 @@ mod tests {
     #[test]
     fn with_more_failures_allowed_the_pass_goes_on_with_the_new_set() {
         let (_dir, ix) = indexed(36);
-        let wire = Fake::new(|_, _| 10, |b, _| b == 1);
+        // Batch 1 is refused twice; the others answer only once the new set has been fetched.
+        let wire = Fake::new(|_, _| 5, |b, _| b == 1)
+            .holding(|b, i| b == 1 || (i.attempts.len() >= 4 && i.fetches >= 2));
         let r = pass(&ix, &wire, 4, 2, BIG, None);
         r.result.unwrap();
         assert!(!r.report.stopped_early);
@@ -936,7 +956,7 @@ mod tests {
         assert!(wire
             .accepted()
             .iter()
-            .filter(|s| s.batch >= 8)
+            .filter(|s| s.batch >= 4)
             .all(|s| !first_set(&s.cvt)));
     }
 
@@ -958,10 +978,12 @@ mod tests {
                 .build()
                 .unwrap();
             let trace = Trace(false);
+            let mut on_event = |_: BackupEvent| {};
+            let mut on_log = |_: &mut PassReport| {};
+            // The process dies as soon as the pod has accepted the three batches that answer.
             let died = rt.block_on(async {
-                tokio::time::timeout(
-                    Duration::from_millis(400),
-                    run_flights(
+                tokio::select! {
+                    _ = run_flights(
                         &wire,
                         FlightArgs {
                             ix: &ix,
@@ -975,13 +997,17 @@ mod tests {
                         },
                         &mut rx,
                         &mut report,
-                        &mut |_| {},
-                        &mut |_| {},
-                    ),
-                )
-                .await
+                        &mut on_event,
+                        &mut on_log,
+                    ) => false,
+                    () = async {
+                        while wire.accepted().len() < 3 {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    } => true,
+                }
             });
-            assert!(died.is_err(), "the pass was still running when it died");
+            assert!(died, "the pass was still running when it died");
             drop(rx);
             producer.join().unwrap();
         }
