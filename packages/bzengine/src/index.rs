@@ -2056,6 +2056,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn index_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();

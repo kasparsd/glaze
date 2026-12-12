@@ -447,6 +447,16 @@ fn may_tombstone(
     Ok(is_not_found(&std::fs::symlink_metadata(p)))
 }
 
+/// A recorded volume root as plain path text. Windows records roots in the verbatim form
+/// (`\\?\C:\`, `\\?\UNC\server\share`), which never prefixes the plain paths the index holds,
+/// so without this the volume check would find no recorded volume and skip itself.
+fn plain(root: &Path) -> PathBuf {
+    match root.to_str().and_then(crate::profile::simplify_verbatim) {
+        Some(simple) if cfg!(windows) => PathBuf::from(simple),
+        _ => root.to_path_buf(),
+    }
+}
+
 /// Is the volume recorded under a path the one mounted there now? Memoised per mount point.
 #[derive(Default)]
 struct VolumeCheck {
@@ -458,7 +468,7 @@ impl VolumeCheck {
         // The deepest recorded mount point above the path: the volume the file lived on.
         let Some(deepest) = stored
             .iter()
-            .filter(|s| path.starts_with(&s.drive.root))
+            .filter(|s| path.starts_with(plain(&s.drive.root)))
             .map(|s| &s.drive.root)
             .max_by_key(|r| r.components().count())
         else {
@@ -486,8 +496,10 @@ mod tests {
         ix.mark_uploaded(key, &stat, &[1; 20], b"tag").unwrap();
     }
 
+    /// No exclusions at all. The official defaults skip `AppData\Local\Temp` on Windows, where
+    /// the tests' temp directories live, which would hide what these tests check.
     fn ex() -> Excludes {
-        Excludes::with_defaults(&[], &[]).unwrap()
+        Excludes::new(Vec::new(), &[], &[]).unwrap()
     }
 
     #[test]

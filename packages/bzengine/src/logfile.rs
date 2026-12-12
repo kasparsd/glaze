@@ -5,7 +5,8 @@
 //! forever. The daemon therefore logs to its file itself: [`redirect`] points the process's
 //! stdout and stderr (fds 1 and 2) at the file, and rotation renames the file and redirects
 //! again. launchd's `StandardOutPath` points at a separate, tiny file that only catches output
-//! from before the redirect (and crashes). Unix only; elsewhere these are no-ops.
+//! from before the redirect (and crashes). On Windows the standard handles are replaced with
+//! `SetStdHandle`; Rust's stdout/stderr look the handle up on every write.
 
 use std::path::{Path, PathBuf};
 
@@ -56,7 +57,6 @@ pub fn redirect(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    #[cfg_attr(not(unix), allow(unused_variables))]
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -68,6 +68,25 @@ pub fn redirect(path: &Path) -> std::io::Result<()> {
         for target in [1, 2] {
             // SAFETY: `file` is a valid open descriptor; dup2 atomically replaces fd `target`.
             if unsafe { libc::dup2(file.as_raw_fd(), target) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        use windows_sys::Win32::System::Console::{
+            SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        // The handle must outlive this function: it is the process's stdout and stderr now.
+        // A rotation leaves the previous handle open on purpose (one handle per ~5 MB of log):
+        // another thread may have looked it up for a write that is still under way, and a
+        // closed handle value can be reused by Windows or make `eprintln!` panic. Unix's
+        // `dup2` swaps atomically; `SetStdHandle` doesn't.
+        let handle = file.into_raw_handle();
+        for target in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: `handle` is a valid open file handle that is never closed.
+            if unsafe { SetStdHandle(target, handle.cast()) } == 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }

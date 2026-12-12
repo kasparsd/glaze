@@ -6,6 +6,7 @@
 #   tools/windows-vm/win.sh sync          copy this checkout (tracked + untracked, not ignored) to C:\glaze
 #   tools/windows-vm/win.sh run <cmd…>    sync, then run a command in C:\glaze
 #   tools/windows-vm/win.sh fetch <remote> <local>   copy a file or folder back from the VM
+#   tools/windows-vm/win.sh provision     install the developer tools (provision.ps1); safe to repeat
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -34,11 +35,17 @@ ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
 vm_ssh() { ssh "${ssh_opts[@]}" "$user@$(vm_ip)" "$@"; }
 
 vm_sync() {
-    local tarball="$build/sync.tar.gz"
+    # One sync at a time (parallel agents share C:\glaze): a lock directory, released on exit.
+    local tarball remote
     mkdir -p "$build"
-    (cd "$repo" && git ls-files -co --exclude-standard -z | tar --null -czf "$tarball" -T -)
-    scp -q "${ssh_opts[@]}" "$tarball" "$user@$(vm_ip):glaze-sync.tar.gz"
-    vm_ssh "New-Item -ItemType Directory -Force -Path '$remote_dir' | Out-Null; tar -xzf \$HOME\\glaze-sync.tar.gz -C '$remote_dir'; Remove-Item \$HOME\\glaze-sync.tar.gz"
+    until mkdir "$build/sync.lock" 2>/dev/null; do sleep 1; done
+    tarball="$(mktemp "$build/sync.XXXXXX")"
+    trap "rm -f '$tarball'; rmdir '$build/sync.lock' 2>/dev/null || true" EXIT
+    remote="glaze-sync-$(basename "$tarball").tar.gz"
+    # Tracked files deleted in the working tree are skipped, not an error.
+    (cd "$repo" && git ls-files -co --exclude-standard -z | perl -0ne 'chomp; print "$_\0" if -e' | COPYFILE_DISABLE=1 tar --no-mac-metadata --null -czf "$tarball" -T -)
+    scp -q "${ssh_opts[@]}" "$tarball" "$user@$(vm_ip):$remote"
+    vm_ssh "New-Item -ItemType Directory -Force -Path '$remote_dir' | Out-Null; tar -xzf \$HOME\\$remote -C '$remote_dir'; Remove-Item \$HOME\\$remote"
     rm -f "$tarball"
 }
 
@@ -47,6 +54,9 @@ case "${1:-}" in
     ssh) shift; vm_ssh "$@" ;;
     sync) vm_sync; echo "Synced to $remote_dir" ;;
     run) shift; vm_sync; vm_ssh "Set-Location '$remote_dir'; $*" ;;
+    provision)
+        scp -q "${ssh_opts[@]}" "$here/provision.ps1" "$user@$(vm_ip):glaze-provision.ps1"
+        vm_ssh 'powershell -NoProfile -ExecutionPolicy Bypass -File $HOME\glaze-provision.ps1' ;;
     fetch) scp -r -q "${ssh_opts[@]}" "$user@$(vm_ip):${2:?remote path}" "${3:?local path}" ;;
-    *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -1,4 +1,4 @@
-.PHONY: help mac-build mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync
+.PHONY: help mac-build mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision
 
 MAC := apps/glaze-macos
 APP := $(MAC)/build/Glaze.app
@@ -35,3 +35,6 @@ win-ssh: ## PowerShell in the Windows dev VM
 
 win-sync: ## Copy this checkout to C:\glaze in the Windows dev VM
 	$(WINVM) sync
+
+win-provision: ## Install Git, Rust, MSVC build tools and .NET 10 in the Windows dev VM
+	$(WINVM) provision

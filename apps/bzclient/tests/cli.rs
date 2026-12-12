@@ -456,8 +456,8 @@ fn restore_needs_registration_and_a_fresh_target() {
 fn backblaze_restore_fails_early() {
     let state = tempdir().unwrap();
     let tree = tempdir().unwrap();
-    // Indexed paths are canonical (/private/var on macOS).
-    let path = std::fs::canonicalize(tree.path())
+    // Indexed paths are canonical (/private/var on macOS, no `\\?\` prefix on Windows).
+    let path = bzengine::profile::canonical_path(tree.path())
         .unwrap()
         .join("alpha.txt");
     std::fs::write(&path, b"alpha").unwrap();
@@ -934,7 +934,7 @@ fn status_json_on_a_populated_data_dir() {
     assert!(b["last_backup_at"].is_null());
     assert_eq!(
         b["sources"][0].as_str().unwrap(),
-        std::fs::canonicalize(tree.path())
+        bzengine::profile::canonical_path(tree.path())
             .unwrap()
             .to_str()
             .unwrap()
