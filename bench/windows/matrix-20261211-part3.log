@@ -1,0 +1,29 @@
+08:29:41 skip official rescan-baseline-empty: already measured
+08:29:41 skip glaze rescan-baseline-empty: already measured
+08:29:41 skip official tiny-r1: already measured
+08:29:41 skip glaze tiny-r1: already measured
+08:29:42 run official docs-r5: 1500 files, 78.1 MB
+08:30:24 official-docs-r5: wall_total=None s, requests=4, req_body=6276196
+Traceback (most recent call last):
+  File "/Users/kaspars/Projects/glaze/bench/windows/bench.py", line 428, in <module>
+    main()
+    ~~~~^^
+  File "/Users/kaspars/Projects/glaze/bench/windows/bench.py", line 416, in main
+    run_set(cl, setname)
+    ~~~~~~~^^^^^^^^^^^^^
+  File "/Users/kaspars/Projects/glaze/bench/windows/bench.py", line 343, in run_set
+    return measured_pass(client, name + tag, pat, meta["files"], threads=threads,
+                         extra={"set": name, "files": meta["files"], "bytes": meta["bytes"], "tar_sha256": meta["tar_sha256"]})
+  File "/Users/kaspars/Projects/glaze/bench/windows/bench.py", line 301, in measured_pass
+    raise Stalled(f"{client} {name}: official stalled; recovered. Delete the staged tree and re-run.")
+Stalled: official docs-r5: official stalled; recovered. Delete the staged tree and re-run.
+08:30:51 skip official rescan-baseline-empty: already measured
+08:30:51 skip glaze rescan-baseline-empty: already measured
+08:30:51 skip official tiny-r1: already measured
+08:30:51 skip glaze tiny-r1: already measured
+08:30:52 run official docs-r6: 1500 files, 79.2 MB
+08:30:52 preflight: caffeinate -dims is running, idle sleep prevented
+08:34:41 official-docs-r6: wall_total=213.0 s, requests=33, req_body=35039363
+08:34:42 run glaze docs-r6: 1500 files, 79.2 MB
+08:37:50 glaze-docs-r6: wall_total=172.9 s, requests=60, req_body=69081166
+08:37:51 run official media-r1: 30 files, 98.7 MB

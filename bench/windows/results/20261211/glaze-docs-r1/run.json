@@ -1,0 +1,24 @@
+{
+ "client": "glaze",
+ "name": "docs-r1",
+ "marks": {
+  "sampler_started": 1797036319.0247104,
+  "trigger": 1797036319.1023738,
+  "end": 1797036459.7912493
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r1",
+ "files": 1500,
+ "bytes": 79143257,
+ "tar_sha256": "b65893ed488f99ac7cc3feb2e995b9905606cec85a95c4921e1f600860aec670",
+ "exit": 0,
+ "passes": 3,
+ "refused_batches": 5,
+ "complete": true,
+ "stdout_tail": "sent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2032-04.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261212_m004535_c003_v0312032_t0024; https://pod-031-2048-01.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\npi error: filecheck failed: HTTP 502); the next pass retries\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2032-04.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261212_m004636_c003_v0312032_t0027; https://pod-031-2012-18.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n\n---\nscan: 21500 files \u2014 21413 unchanged, 0 new/changed, 87 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: 2 batch(es) accepted (3590320 bytes), 0 refused; index: 21500 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n",
+ "stderr_tail": "",
+ "wall_files_s": 140.7,
+ "wall_total_s": 140.7
+}

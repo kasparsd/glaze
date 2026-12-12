@@ -1,0 +1,45 @@
+{
+ "requests": 8,
+ "req_body": 28798,
+ "resp_body": 19407,
+ "req_hdr": 1849,
+ "resp_hdr": 2681,
+ "endpoints": [
+  [
+   "host_testimony",
+   3
+  ],
+  [
+   "clientversion.xml",
+   3
+  ],
+  [
+   "sync_host_info",
+   2
+  ]
+ ],
+ "endpoint_req_bytes": [
+  [
+   "clientversion.xml",
+   11916
+  ],
+  [
+   "host_testimony",
+   9936
+  ],
+  [
+   "sync_host_info",
+   6946
+  ]
+ ],
+ "status": {
+  "200": 8
+ },
+ "host_prefix": [
+  [
+   "45",
+   8
+  ]
+ ],
+ "tail_error": 0
+}

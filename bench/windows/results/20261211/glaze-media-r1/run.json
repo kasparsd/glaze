@@ -1,0 +1,24 @@
+{
+ "client": "glaze",
+ "name": "media-r1",
+ "marks": {
+  "sampler_started": 1797051129.0696652,
+  "trigger": 1797051129.1513233,
+  "end": 1797051185.5965562
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 30,
+ "set": "media-r1",
+ "files": 30,
+ "bytes": 98679649,
+ "tar_sha256": "fd2bd568d5a1b73fe2e81f73003f93d415389ef67b240b93908e47cc647f2740",
+ "exit": 0,
+ "passes": 1,
+ "refused_batches": 0,
+ "complete": true,
+ "stdout_tail": "scan: 21530 files \u2014 21500 unchanged, 30 new/changed, 0 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: 8 batch(es) accepted (98700668 bytes), 0 refused; index: 21530 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n",
+ "stderr_tail": "",
+ "wall_files_s": 56.4,
+ "wall_total_s": 56.4
+}

@@ -1,0 +1,81 @@
+{
+ "requests": 17,
+ "req_body": 98840738,
+ "resp_body": 5921,
+ "req_hdr": 4370,
+ "resp_hdr": 4217,
+ "endpoints": [
+  [
+   "upload_batch_of_files",
+   8
+  ],
+  [
+   "sync_host_info",
+   3
+  ],
+  [
+   "bz_comb_inventory",
+   2
+  ],
+  [
+   "get_b1_upload_urls",
+   1
+  ],
+  [
+   "host_testimony",
+   1
+  ],
+  [
+   "upload_bzcomb",
+   1
+  ],
+  [
+   "filecheck",
+   1
+  ]
+ ],
+ "endpoint_req_bytes": [
+  [
+   "upload_batch_of_files",
+   98700668
+  ],
+  [
+   "upload_bzcomb",
+   125289
+  ],
+  [
+   "sync_host_info",
+   9842
+  ],
+  [
+   "host_testimony",
+   3099
+  ],
+  [
+   "filecheck",
+   1542
+  ],
+  [
+   "get_b1_upload_urls",
+   172
+  ],
+  [
+   "bz_comb_inventory",
+   126
+  ]
+ ],
+ "status": {
+  "200": 17
+ },
+ "host_prefix": [
+  [
+   "45",
+   9
+  ],
+  [
+   "207",
+   8
+  ]
+ ],
+ "tail_error": 0
+}

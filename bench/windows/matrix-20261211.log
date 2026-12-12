@@ -1,5 +1,14 @@
-22:23:58 skip official rescan-baseline-empty: already measured
-22:23:58 skip glaze rescan-baseline-empty: already measured
-22:23:58 skip official tiny-r1: already measured
-22:23:58 skip glaze tiny-r1: already measured
-22:23:59 run official docs-r1: 1500 files, 79.1 MB
+22:34:37 skip official rescan-baseline-empty: already measured
+22:34:37 skip glaze rescan-baseline-empty: already measured
+22:34:37 skip official tiny-r1: already measured
+22:34:39 run glaze tiny-r1: 20000 files, 51.3 MB
+22:40:40 glaze-tiny-r1: wall_total=345.3 s, requests=122, req_body=102481765
+22:40:41 run official docs-r1: 1500 files, 79.1 MB
+02:45:10 official-docs-r1: wall_total=14653.6 s, requests=12, req_body=35755
+02:45:11 run glaze docs-r1: 1500 files, 79.1 MB
+02:47:47 glaze-docs-r1: wall_total=140.7 s, requests=63, req_body=73942403
+02:47:48 run official media-r1: 30 files, 98.7 MB
+06:52:00 official-media-r1: wall_total=14636.5 s, requests=8, req_body=28798
+06:52:01 run glaze media-r1: 30 files, 98.7 MB
+06:53:13 glaze-media-r1: wall_total=56.4 s, requests=17, req_body=98840738
+06:53:15 run official large-r1: 2 files, 170.0 MB

@@ -1,0 +1,22 @@
+{
+ "client": "official",
+ "name": "docs-r1",
+ "marks": {
+  "sampler_started": 1797021648.5442467,
+  "trigger": 1797021648.6244583,
+  "scan_returned": 1797021668.4457405,
+  "end": 1797036302.2729874
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r1",
+ "files": 1500,
+ "bytes": 79143257,
+ "tar_sha256": "b65893ed488f99ac7cc3feb2e995b9905606cec85a95c4921e1f600860aec670",
+ "timed_out": true,
+ "done_lines": 0,
+ "quiet": true,
+ "wall_files_s": 14653.6,
+ "wall_total_s": 14653.6
+}

@@ -1,0 +1,18 @@
+{
+ "client": "official",
+ "name": "docs-r5",
+ "marks": {
+  "sampler_started": 1797056989.41579,
+  "trigger": 1797056989.5119975,
+  "scan_returned": 1797057011.4448411,
+  "end": 1797057016.7571223
+ },
+ "container": "glaze-bzwine3",
+ "invalid": "official bztransmit stalled (all sub_threads busy > 5 min)",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r5",
+ "files": 1500,
+ "bytes": 78143815,
+ "tar_sha256": "c74056e9d3c3b58998cbc1dd890237834bf22a4be48cbdde044cce448f7554c3"
+}

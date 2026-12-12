@@ -1,0 +1,75 @@
+{
+ "requests": 33,
+ "req_body": 35039363,
+ "resp_body": 11197,
+ "req_hdr": 8302,
+ "resp_hdr": 8136,
+ "endpoints": [
+  [
+   "upload_batch_of_files",
+   15
+  ],
+  [
+   "sync_host_info",
+   7
+  ],
+  [
+   "get_b1_upload_urls",
+   5
+  ],
+  [
+   "speed_test_to_vault",
+   4
+  ],
+  [
+   "bz_comb_inventory",
+   1
+  ],
+  [
+   "host_testimony",
+   1
+  ]
+ ],
+ "endpoint_req_bytes": [
+  [
+   "upload_batch_of_files",
+   33836519
+  ],
+  [
+   "speed_test_to_vault",
+   1174312
+  ],
+  [
+   "sync_host_info",
+   24295
+  ],
+  [
+   "host_testimony",
+   3314
+  ],
+  [
+   "get_b1_upload_urls",
+   860
+  ],
+  [
+   "bz_comb_inventory",
+   63
+  ]
+ ],
+ "status": {
+  "200": 31,
+  "503": 1,
+  "500": 1
+ },
+ "host_prefix": [
+  [
+   "45",
+   29
+  ],
+  [
+   "207",
+   4
+  ]
+ ],
+ "tail_error": 0
+}

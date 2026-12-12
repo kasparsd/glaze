@@ -1,0 +1,22 @@
+{
+ "client": "official",
+ "name": "media-r1",
+ "marks": {
+  "sampler_started": 1797036476.0385945,
+  "trigger": 1797036476.116696,
+  "scan_returned": 1797036494.271811,
+  "end": 1797051112.5796883
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 30,
+ "set": "media-r1",
+ "files": 30,
+ "bytes": 98679649,
+ "tar_sha256": "fd2bd568d5a1b73fe2e81f73003f93d415389ef67b240b93908e47cc647f2740",
+ "timed_out": true,
+ "done_lines": 0,
+ "quiet": true,
+ "wall_files_s": 14636.5,
+ "wall_total_s": 14636.5
+}

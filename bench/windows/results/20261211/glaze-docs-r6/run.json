@@ -1,0 +1,24 @@
+{
+ "client": "glaze",
+ "name": "docs-r6",
+ "marks": {
+  "sampler_started": 1797057290.030059,
+  "trigger": 1797057290.1218524,
+  "end": 1797057462.979149
+ },
+ "container": "glaze-bzwine2",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r6",
+ "files": 1500,
+ "bytes": 79207720,
+ "tar_sha256": "dc72b92ee0a3229861351c9321928e47bc2d3e0cd47b049bb25b1238f0f0a8aa",
+ "exit": 0,
+ "passes": 3,
+ "refused_batches": 5,
+ "complete": true,
+ "stdout_tail": "sent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2052-00.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261212_m063507_c003_v0312052_t0019; https://pod-031-2047-11.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n  stopped after 3 consecutive refusals (--max-failures)\n\n---\nervice, 0 pending, 85 rejected\n  log: 1 bz_comb file(s) sent\n  last refusal: api error: upload_batch_of_files failed on all 4 targets: https://pod-031-2045-17.backblaze.com: HTTP 500 interrupted, version: 10.0.4.1081, fguid: 4_h5632a122b3b46556a7280910_f0000000000000000_d20261212_m063547_c003_v0312045_t0059; https://pod-031-2014-06.backblaze.com: HTTP 500 interrupted, versio\n  note: the pod refuses a batch (\"interrupted\") when its framing, a SHA-1, a JAMCRC\n  trailer, or a payload's 0x71 terminator is wrong (docs/protocol/spec.md). Refused\n  files stay queued and are retried on the next pass.\n\n---\nscan: 23030 files \u2014 22945 unchanged, 0 new/changed, 85 awaiting upload, 0 touched (content same), 0 excluded\nBackblaze upload is experimental. It sends raw file slices in native envelopes. File and catalog compatibility and restore are unverified.\nupload: 2 batch(es) accepted (3424868 bytes), 0 refused; index: 23030 accepted by upload service, 0 pending, 0 rejected\n  log: 1 bz_comb file(s) sent\n  warning: the log, state and check could not be sent (api error: filecheck failed: HTTP 502); the next pass retries\n",
+ "stderr_tail": "",
+ "wall_files_s": 172.9,
+ "wall_total_s": 172.9
+}

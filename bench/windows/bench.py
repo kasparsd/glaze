@@ -68,13 +68,38 @@ def flows_size(client):
 
 
 def finished(client, name):
-    return os.path.exists(os.path.join(RESULTS, f"{client}-{name}", "run.json"))
+    """Measured already, or deliberately skipped (a `skip-<client>-<name>` marker file, with the reason inside)."""
+    return (os.path.exists(os.path.join(RESULTS, f"{client}-{name}", "run.json"))
+            or os.path.exists(os.path.join(RESULTS, f"skip-{client}-{name}")))
+
+
+class Stalled(Exception):
+    pass
+
+
+def official_stalled(client):
+    """The official bztransmit waits forever when the -threadpush children it starts never run (seen once,
+    right after a Docker restart; it then blocks every later pass). 'All sub_threads busy for numMillis=N'
+    in the newest log line with N over 5 minutes means it is stuck."""
+    r = dx(client, f"f=$(ls -t {BZDATA}/bzlogs/bztransmit/bztransmit*.log | head -1); tail -n 1 \"$f\" | grep -o 'All sub_threads busy for numMillis=[0-9]*'", check=False)
+    m = re.search(r"numMillis=(\d+)", r.stdout)
+    return bool(m and int(m.group(1)) > 300_000)
+
+
+def official_recover(client):
+    dx(client, "pkill -f '[b]ztransmit.exe'; sleep 2; cd " + BZDATA + " && rm -f bzbackup/bzdatacenter/bz_todo_* bzthread/*", user="root", check=False)
 
 
 def preflight(min_free_gb=3.0):
     """Stop with a clear message when Docker or a machine is not in a measurable state (Docker Desktop
     died once in the middle of a matrix). Re-run the same command to resume: finished runs are skipped."""
     problems = []
+    # The Mac slept through part of the first matrix run: the matrix must run under `caffeinate -dims`.
+    if not subprocess.run(["pgrep", "-x", "caffeinate"], capture_output=True).stdout.strip():
+        problems.append("caffeinate is not running (run: caffeinate -dims python3 bench.py matrix), so the Mac may idle-sleep")
+    elif not globals().get("_SLEEP_LOGGED"):
+        globals()["_SLEEP_LOGGED"] = True
+        log("preflight: caffeinate -dims is running, idle sleep prevented")
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
         raise SystemExit("PREFLIGHT: docker is not answering; restart Docker Desktop, bring the machines back "
                          "(README: Recovering after a Docker restart) and re-run this command to resume")
@@ -274,6 +299,12 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
                 r.mark("files_done")
                 break
             time.sleep(5)
+            if official_stalled(client):
+                r.mark("end")
+                r.finish({"invalid": "official bztransmit stalled (all sub_threads busy > 5 min)", **meta})
+                os.rename(r.dir, r.dir + "-STALLED-" + time.strftime("%H%M%S"))
+                official_recover(client)
+                raise Stalled(f"{client} {name}: official stalled; recovered. Delete the staged tree and re-run.")
         else:
             meta["timed_out"] = True
         meta["done_lines"] = done_count(client, pattern) - base
@@ -283,7 +314,7 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
     else:
         args = glaze_args or "backup 'C:\\bench'"
         # A pass can stop early (Backblaze refused batches; --max-failures 3). A user's client would try again
-        # on its next pass, so we run passes until nothing is pending or rejected, at most 6, and count
+        # on its next pass, so we run passes until nothing is pending or rejected, at most 12, and count
         # them all in the window. `passes` and `refusals` are in run.json: a run with refusals is flagged.
         passes, refused_total, outs = 0, 0, []
         while True:
@@ -294,7 +325,7 @@ def measured_pass(client, name, pattern, expect_new, threads=None, glaze_args=No
             refused_total += int(m.group(1)) if m else 0
             done = bool(re.search(r"\b0 pending, 0 rejected", out) or "nothing to do" in out) and res.returncode == 0
             outs.append(out[-600:])
-            if done or passes >= 6 or res.returncode != 0 or args.startswith("watch"):
+            if done or passes >= 12 or res.returncode != 0 or args.startswith("watch"):
                 break
         r.mark("end")
         meta["exit"] = res.returncode
@@ -384,8 +415,11 @@ def main():
             for kind in ("tiny", "docs", "media", "large"):
                 if kind == "large" and rep > 2:
                     continue
+                # official docs-r1 was contaminated by an unmeasured manual start while recovering the stall,
+                # so docs rep 1 is docs-r6 for both clients (Glaze's docs-r1 run is kept as an extra data point).
+                setname = f"{kind}-r6" if (kind, rep) == ("docs", 1) else f"{kind}-r{rep}"
                 for cl in order:
-                    run_set(cl, f"{kind}-r{rep}")
+                    run_set(cl, setname)
             for cl in order:
                 run_rescan(cl, f"after-r{rep}")
         for cl in ("official", "glaze"):

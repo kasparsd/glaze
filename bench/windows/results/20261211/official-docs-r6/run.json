@@ -1,0 +1,22 @@
+{
+ "client": "official",
+ "name": "docs-r6",
+ "marks": {
+  "sampler_started": 1797057059.7844684,
+  "trigger": 1797057059.8629048,
+  "scan_returned": 1797057078.845695,
+  "files_done": 1797057221.3974679,
+  "end": 1797057272.825656
+ },
+ "container": "glaze-bzwine3",
+ "threads": null,
+ "expected_new": 1500,
+ "set": "docs-r6",
+ "files": 1500,
+ "bytes": 79207720,
+ "tar_sha256": "dc72b92ee0a3229861351c9321928e47bc2d3e0cd47b049bb25b1238f0f0a8aa",
+ "done_lines": 1500,
+ "quiet": true,
+ "wall_files_s": 161.5,
+ "wall_total_s": 213.0
+}

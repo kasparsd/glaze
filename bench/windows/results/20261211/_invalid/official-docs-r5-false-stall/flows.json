@@ -1,0 +1,33 @@
+{
+ "requests": 4,
+ "req_body": 6276196,
+ "resp_body": 392,
+ "req_hdr": 1124,
+ "resp_hdr": 964,
+ "endpoints": [
+  [
+   "upload_batch_of_files",
+   4
+  ]
+ ],
+ "endpoint_req_bytes": [
+  [
+   "upload_batch_of_files",
+   6276196
+  ]
+ ],
+ "status": {
+  "200": 4
+ },
+ "host_prefix": [
+  [
+   "45",
+   3
+  ],
+  [
+   "207",
+   1
+  ]
+ ],
+ "tail_error": 0
+}
