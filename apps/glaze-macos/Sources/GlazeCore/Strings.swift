@@ -3,11 +3,9 @@ import Foundation
 /// Human wording. Everything the user reads is built here so it can be tested.
 public enum Strings {
     public static let backblazeNote = "Running alongside Backblaze (verification pending)"
-    public static let signinCommand = "bzclient signin"
     public static let privacySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
     public static let fullDiskAccessHint = "In Privacy & Security → Full Disk Access, turn on Glaze. If Glaze isn't listed, click + and choose Glaze from Applications."
     public static let backblazeStillProtects = "Backblaze app still protects this Mac"
-    public static let serviceCommand = "bzclient service install"
 
     /// Time zone for dates in the restore window; pinned in snapshots like the locale.
     public static var displayTimeZone: TimeZone {
