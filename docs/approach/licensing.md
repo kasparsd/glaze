@@ -137,8 +137,8 @@ Payload, compact JSON:
 - Signing key: Ed25519 (Web Crypto in Workers; CryptoKit on macOS; `ed25519-dalek` in Rust).
   Kept as a Worker secret. Separate from the Sparkle update key.
 - Rotation: ship the new public key in an app update first, then start signing with the new
-  `kid`. To retire a leaked key, drop its `kid` from the app; supporters get a new token by
-  refresh.
+  `kid` ([Rotating the signing key](#rotating-the-signing-key)). To retire a leaked key, drop its
+  `kid` from the app; supporters get a new token by refresh.
 - One signing key for every Psss app; each app has the same public key table.
 - Each app has a fixed product id (Glaze: `backups`). Renaming an app changes its display name
   in `PRODUCTS`, never its id.
@@ -168,9 +168,11 @@ email sender stays `thanks@psss.app`. Locally it runs at `my.psss.localhost:8787
 stand-in for the site at `psss.localhost:8787` (`apps/license-server/README.md`, "Local").
 Staging is a separate Worker at `my.staging.psss.app`, with a site stand-in at
 `staging.psss.app`, its own database, Stripe sandbox and a staging signing key (README,
-"Staging"). The macOS app talks to `my.psss.app` unless its test override names a `*.localhost`
-server or `https://my.staging.psss.app`; staging's public key is built into that override and
-trusted only while it is set.
+"Staging"). The macOS app talks to `my.psss.app`. Only a test build (`make mac-build-test`, or a
+debug build such as `swift run`) can be pointed at a `*.localhost` server or
+`https://my.staging.psss.app`: the override and staging's public key are compiled only under
+`GLAZE_TEST_LICENSES`, so release builds contain neither, and in a test build the key is trusted
+only while the override is set.
 
 ### Catalog
 
@@ -194,7 +196,7 @@ that now covers more apps. Add a new plan id rather than changing what an existi
 | `GET /license?apps=<ids>#<token>` | The page emails link to. The token stays in the URL fragment, so it never reaches the server; `apps` lists the covered app ids (`*` for all, unknown ids ignored, none means every app in the catalog) and picks the **Add to <app>** buttons, so the page doesn't decode the token |
 | `POST /webhooks/stripe` | Verifies, records the event, normalizes it, applies it |
 | `POST /webhooks/polar` | Same for Polar; only if the fallback is ever used |
-| `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a new key, a new name or email, or a changed plan or apps) |
+| `POST /v1/refresh` | Body: `{"token": …, "kids": [...]}`. Verifies the token and returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a different signing key, a new name or email, or a changed plan or apps). `kids` (optional, at most 16 key ids) lists the keys the app can verify: the answer is signed with the newest configured key among them, with the current key when `kids` is absent, and a `kids` that names no configured key gets 204. A malformed `kids` is 400. "Different signing key" is measured against that chosen key |
 | `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour, and no `mail_log` row for an address without a license |
 | `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal; one link per billing account when the address has several (bought twice, or another buyer typed this address at checkout), each labelled with its licenses |
 | `GET`/`POST /manage/open` | GET only shows a button (mail scanners fetch links); POST uses the link up and redirects to the portal |
@@ -266,21 +268,41 @@ Webhooks are idempotent through `events`. `/thanks` and the webhook can race; bo
 
 ### Running it
 
-- Secrets: `LICENSE_SIGNING_KEY` (a JWK carrying its `kid`), `STRIPE_WEBHOOK_SECRET`, `STRIPE_KEY` (a restricted
+- Secrets: `LICENSE_SIGNING_KEY` (a JWK carrying its `kid`, or a JSON array of them, newest first), `STRIPE_WEBHOOK_SECRET`, `STRIPE_KEY` (a restricted
   key limited to Checkout, Billing portal, customers, subscriptions and invoices). Polar
   secrets only if the fallback is used.
 - Cost: inside Workers Paid ($5/month); Email Service sending needs Workers Paid and is in
   public beta, so keep a fallback (Resend or Postmark) behind the same `sendMail` function.
 - Backups: D1 Time Travel, plus a weekly export. If D1 were lost, every token in the wild still
   works offline; only refresh and recovery would need rebuilding from provider data.
-- The signing key is checked before first use: its `kid` must be in `LICENSE_PUBLIC_KEYS` with
-  the same public key, or every path that issues a token fails with a 500 and an error in the
-  log.
+- The signing keys are checked before first use: every `kid` in `LICENSE_SIGNING_KEY` must be in
+  `LICENSE_PUBLIC_KEYS` with the same public key, or every path that issues a token fails with a
+  500 and an error in the log.
+
+#### Rotating the signing key
+
+`LICENSE_SIGNING_KEY` may be a JSON array of private JWKs, newest first. The first is the
+current key: the thanks page, emails and recover always sign with it. `POST /v1/refresh` signs
+with the newest configured key whose `kid` is in the app's `kids`, so an app that doesn't know
+the new key yet still gets a token it can read.
+
+1. `npm run keygen -- <new kid>`; add its public key to `LICENSE_PUBLIC_KEYS`.
+2. Ship the new public key in an app update (every platform's key table) before using it.
+3. Put the new private JWK first in the array secret and keep the old ones after it. Supporters on
+   updated apps get the new key at their next refresh; those on older apps keep getting the old
+   key, which their app still trusts.
+4. Keep an old private key for as long as app versions that trust only it are supported; then
+   remove it from the secret (and its `kid` from `LICENSE_PUBLIC_KEYS` once no app needs it).
+5. Keep an offline backup of every production private key. Losing one means supporters on apps
+   that trust only it can't be re-signed for them.
+
+A leaked key is retired by an app update that drops its `kid`: the apps stop trusting tokens signed
+with it, and the next refresh (with `kids` no longer naming it) signs with a key they still have.
 - A plan change inside a paid year (Stripe moves the subscription to another price) updates the
   license row's plan, apps and seats without moving `paid_through` and without an email; the
   next refresh carries the change.
 - Tests: Vitest in `workerd` (`@cloudflare/vitest-plugin`) with a fake Stripe API, a fake email
-  binding and fake rate limiters, 83 tests including the shared token vectors. Before launch, a
+  binding and fake rate limiters, 99 tests including the shared token vectors. Before launch, a
   full run in Stripe test mode.
 
 ## The apps
@@ -297,6 +319,10 @@ Webhooks are idempotent through `events`. `/thanks` and the webhook can race; bo
   reach the license server", or, for a 4xx answer such as 404, "The license server doesn’t know
   this license"; the license is unchanged either way). The state is worked out again
   about once a day, so a Mac that stays on moves from supporter to ended without a relaunch.
+- Test servers: `LicenseLocalServer` (a `*.localhost` server, or the staging Worker with its
+  built-in key) is compiled only when `GLAZE_TEST_LICENSES` is defined: debug builds (`swift run`,
+  `swift test`) and `make mac-build-test`. A release build made with `make mac-build` has no URL
+  override, no local keys and no staging key string; `strings` on it finds none of them.
 - Production keys: `LicenseVerifier.productionKeys` is empty until the first key is made with
   `npm run keygen`. Until then every real license reads as "This license can't be read". The
   RFC 8032 test key must never be added; a test checks that.
@@ -311,7 +337,8 @@ Webhooks are idempotent through `events`. `/thanks` and the webhook can race; bo
   the reason.
 - Refresh: only when there is a token and today is within 14 days of `pt` or after it, at most
   once a day, up to `pt` + 90 days; also on **Check License**. The request carries the token and
-  nothing else. Any failure keeps the current state.
+  `kids`, the sorted key ids the app's verifier trusts (so the server signs with a key the app can
+  read), and nothing else. Any failure keeps the current state.
 - **Settings › License** pane (`Form`, `.formStyle(.grouped)`):
   - status: a headline and detail text row (not `LabeledContent`) with Check License at its
     trailing edge, and the result of Check License or of a link added at once as a line below

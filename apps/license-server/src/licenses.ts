@@ -2,7 +2,7 @@
 import type { AppEnv } from './env.ts';
 import { planById } from './plans.ts';
 import type { NormalizedEvent, ProviderName } from './provider.ts';
-import { importSigningKey, type Plan, type Product, type PublicKeys, type Signer, signToken } from './token.ts';
+import { importSigningKeys, type Plan, type Product, type PublicKeys, type Signer, signToken } from './token.ts';
 import { ulid } from './ulid.ts';
 
 export interface LicenseRow {
@@ -102,39 +102,47 @@ export async function licensesByEmail(env: AppEnv, email: string): Promise<Licen
   return results;
 }
 
-let signer: Promise<Signer> | undefined;
-let signerSource: string | undefined;
+let signers: Promise<Signer[]> | undefined;
+let signersSource: string | undefined;
 
 /**
- * The signing key, imported once per isolate. Before it is used, its kid must be in
- * LICENSE_PUBLIC_KEYS with the same public key: a key the apps can't verify would issue
- * licenses that every app reads as "can't be read". A mismatch is logged and every path that
- * issues a token fails (500) until the config is fixed.
+ * The signing keys, newest first, imported once per isolate. LICENSE_SIGNING_KEY is one JWK or an
+ * array of them. Before any is used, each kid must be in LICENSE_PUBLIC_KEYS with the same public
+ * key: a key the apps can't verify would issue licenses that every app reads as "can't be read".
+ * A mismatch is logged and every path that issues a token fails (500) until the config is fixed.
  */
-export function currentSigner(env: AppEnv): Promise<Signer> {
+export function signingKeys(env: AppEnv): Promise<Signer[]> {
   const source = `${env.LICENSE_SIGNING_KEY}\n${env.LICENSE_PUBLIC_KEYS}`;
-  if (!signer || signerSource !== source) {
-    signerSource = source;
-    signer = importSigningKey(env.LICENSE_SIGNING_KEY).then((imported) => {
-      const published = Object.hasOwn(publicKeys(env), imported.kid) ? publicKeys(env)[imported.kid] : undefined;
-      if (published !== imported.publicKey) {
-        const message = `LICENSE_SIGNING_KEY "${imported.kid}" does not match LICENSE_PUBLIC_KEYS (${published === undefined ? 'kid missing' : 'different public key'}); refusing to sign`;
-        console.error(message);
-        throw new Error(message);
+  if (!signers || signersSource !== source) {
+    signersSource = source;
+    signers = importSigningKeys(env.LICENSE_SIGNING_KEY).then((imported) => {
+      const keys = publicKeys(env);
+      for (const key of imported) {
+        const published = Object.hasOwn(keys, key.kid) ? keys[key.kid] : undefined;
+        if (published !== key.publicKey) {
+          const message = `LICENSE_SIGNING_KEY "${key.kid}" does not match LICENSE_PUBLIC_KEYS (${published === undefined ? 'kid missing' : 'different public key'}); refusing to sign`;
+          console.error(message);
+          throw new Error(message);
+        }
       }
       return imported;
     });
   }
-  return signer;
+  return signers;
+}
+
+/** The current key: the first one, used for everything issued to people. */
+export async function currentSigner(env: AppEnv): Promise<Signer> {
+  return (await signingKeys(env))[0]!;
 }
 
 export function publicKeys(env: AppEnv): PublicKeys {
   return JSON.parse(env.LICENSE_PUBLIC_KEYS) as PublicKeys;
 }
 
-export async function issueToken(env: AppEnv, license: LicenseRow): Promise<string> {
+export async function issueToken(env: AppEnv, license: LicenseRow, signer?: Signer): Promise<string> {
   return signToken(
     { lid: license.lid, plan: license.plan, products: productsOf(license), seats: license.seats, to: license.display_name, email: license.email, iat: Math.floor(Date.now() / 1000), pt: license.paid_through },
-    await currentSigner(env),
+    signer ?? (await currentSigner(env)),
   );
 }

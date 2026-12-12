@@ -34,9 +34,17 @@ if { [ -n "$FEED_URL" ] && [ -z "$ED_KEY" ]; } || { [ -z "$FEED_URL" ] && [ -n "
   exit 1
 fi
 
+# GLAZE_TEST_LICENSES=1 (make mac-build-test) compiles in the override that lets the app trust a
+# local or staging license server (LicenseLocalServer). Release builds never have it.
+SWIFT_FLAGS=()
+if [ "${GLAZE_TEST_LICENSES:-}" = "1" ]; then
+  SWIFT_FLAGS=(-Xswiftc -DGLAZE_TEST_LICENSES)
+  echo "==> TEST BUILD: this app trusts local and staging license servers. Do not ship it."
+fi
+
 echo "==> swift build -c release (universal: ${ARCHS[*]})"
-(cd "$HERE" && swift build -c release --arch arm64 --arch x86_64)
-SWIFT_BIN_DIR="$(cd "$HERE" && swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+(cd "$HERE" && swift build -c release --arch arm64 --arch x86_64 ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"})
+SWIFT_BIN_DIR="$(cd "$HERE" && swift build -c release --arch arm64 --arch x86_64 ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)"
 SWIFT_BIN="$SWIFT_BIN_DIR/Glaze"
 
 # Use rustup's toolchain when there is one: it carries both Apple targets. A Homebrew rustc has only

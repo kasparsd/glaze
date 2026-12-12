@@ -1,6 +1,8 @@
 // swift-tools-version:5.9
 import PackageDescription
 
+let testLicenses: [SwiftSetting] = [.define("GLAZE_TEST_LICENSES", .when(configuration: .debug))]
+
 let package = Package(
     name: "Glaze",
     platforms: [.macOS(.v13)],
@@ -15,11 +17,14 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
     ],
     targets: [
-        .target(name: "GlazeCore"),
+        // GLAZE_TEST_LICENSES compiles in the staging and local license-server override
+        // (LicenseLocalServer). Debug builds have it; a release build gets it only from
+        // `make mac-build-test`.
+        .target(name: "GlazeCore", swiftSettings: testLicenses),
         .target(name: "GlazeUI", dependencies: ["GlazeCore"]),
         .target(name: "GlazeUpdater", dependencies: ["GlazeCore", .product(name: "Sparkle", package: "Sparkle")]),
         .executableTarget(name: "Glaze", dependencies: ["GlazeCore", "GlazeUI", "GlazeUpdater"]),
         .executableTarget(name: "GlazeSnapshot", dependencies: ["GlazeCore", "GlazeUI"]),
-        .testTarget(name: "GlazeCoreTests", dependencies: ["GlazeCore", "GlazeUI"]),
+        .testTarget(name: "GlazeCoreTests", dependencies: ["GlazeCore", "GlazeUI"], swiftSettings: testLicenses),
     ]
 )

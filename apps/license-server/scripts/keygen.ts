@@ -13,7 +13,9 @@ const publicKey = encodeBase64url(decodeBase64url(jwk.x ?? ''));
 
 console.log(`kid: ${kid}
 
-1. Private key. Store it as the Worker secret, then forget it (keep an offline copy only):
+1. Private key. Store it as the Worker secret, then forget it (keep an offline copy only).
+   The secret is this one JWK, or a JSON array of JWKs, newest first (when rotating, put this
+   one first and keep the older ones after it):
    npx wrangler secret put LICENSE_SIGNING_KEY
    ${JSON.stringify({ kty: jwk.kty, crv: jwk.crv, d: jwk.d, x: jwk.x, kid })}
 

@@ -1,4 +1,4 @@
-.PHONY: help mac-build mac-identities mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision win-app license-test license-dev
+.PHONY: help mac-build mac-build-test mac-identities mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync win-provision win-app license-test license-dev
 
 MAC := apps/glaze-macos
 APP := $(MAC)/build/Glaze.app
@@ -13,6 +13,9 @@ help: ## List targets
 
 mac-build: ## Build Glaze.app (universal, macOS 13+, bundles bzclient)
 	$(MAC)/scripts/build-app.sh
+
+mac-build-test: ## Like mac-build, but trusts local and staging license servers (test builds only)
+	GLAZE_TEST_LICENSES=1 $(MAC)/scripts/build-app.sh
 
 mac-identities: ## List this Mac's code-signing identities (for GLAZE_SIGN_IDENTITY in local.mk)
 	security find-identity -v -p codesigning

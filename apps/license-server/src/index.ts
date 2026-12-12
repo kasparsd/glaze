@@ -13,11 +13,11 @@ import { allowRequestMail, licenseMail, licenseTitle, manageMail, pasteHint, rec
 import type { AppEnv } from './env.ts';
 import { appLink, escapeHtml, htmlResponse } from './html.ts';
 import { allowed, tooManyJson, tooManyPage } from './limits.ts';
-import { applyEnded, applyPaid, currentSigner, eventSeen, issueToken, licenseById, licensesByEmail, productsOf, publicKeys, recordEvent, type LicenseRow } from './licenses.ts';
+import { applyEnded, applyPaid, eventSeen, issueToken, licenseById, licensesByEmail, productsOf, publicKeys, recordEvent, signingKeys, type LicenseRow } from './licenses.ts';
 import { catalog, coverageText, planById, productsCovered } from './plans.ts';
 import { type PaymentProvider, WebhookSignatureError } from './provider.ts';
 import { stripeProvider } from './stripe.ts';
-import { verifyToken } from './token.ts';
+import { ID, verifyToken } from './token.ts';
 import { encodeBase64url } from './base64url.ts';
 
 /** Seam for tests: the provider in use. */
@@ -146,13 +146,20 @@ apps.slice().reverse().forEach(function (a) {
 }
 
 async function handleRefresh(request: Request, env: AppEnv): Promise<Response> {
-  const body = (await request.json().catch(() => null)) as { token?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { token?: unknown; kids?: unknown } | null;
   if (typeof body?.token !== 'string' || body.token.length > 2048) return json({ error: 'malformed' }, 400);
+  // The key ids the app can verify. Without them, the current key.
+  const kids = body.kids;
+  if (kids !== undefined && !(Array.isArray(kids) && kids.length <= 16 && kids.every((k) => typeof k === 'string' && ID.test(k)))) return json({ error: 'malformed' }, 400);
   const result = await verifyToken(body.token, publicKeys(env));
   if (!result.ok) return json({ error: result.reason }, 400);
   const license = await licenseById(env, result.payload.lid);
   if (!license) return json({ error: 'unknown_license' }, 404);
-  const { kid } = await currentSigner(env);
+  // The newest configured key this app knows; nothing to give an app that knows none of them.
+  const configured = await signingKeys(env);
+  const signer = kids === undefined ? configured[0]! : configured.find((k) => (kids as string[]).includes(k.kid));
+  if (!signer) return new Response(null, { status: 204 });
+  const { kid } = signer;
   const payload = result.payload;
   const newer =
     license.paid_through > payload.pt ||
@@ -163,7 +170,7 @@ async function handleRefresh(request: Request, env: AppEnv): Promise<Response> {
     license.seats !== payload.seats ||
     JSON.stringify(productsOf(license)) !== JSON.stringify(payload.products);
   if (!newer) return new Response(null, { status: 204 });
-  return json({ token: await issueToken(env, license) });
+  return json({ token: await issueToken(env, license, signer) });
 }
 
 async function handleRecover(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {

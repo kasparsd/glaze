@@ -76,6 +76,9 @@ public struct LicenseVerifier {
     /// `publicKeys` maps a `kid` to a raw 32-byte Ed25519 key, base64url.
     public init(publicKeys: [String: String]) { self.publicKeys = publicKeys }
 
+    /// The key ids this verifier trusts, sorted. The refresh request sends them.
+    public var keyIDs: [String] { publicKeys.keys.sorted() }
+
     /// The keys shipped in this build. To add one: run `npm run keygen` in apps/license-server,
     /// put the public half here under its `kid`, and ship that app update before the server signs
     /// with the new key. To retire a leaked key, remove its `kid`. The RFC 8032 test key used by
@@ -203,8 +206,13 @@ public enum LicenseState: Equatable {
 
 /// Testing against a license server other than my.psss.app (apps/license-server/README.md):
 /// the one on this Mac (`*.localhost`, "Local") or the staging Worker (https://my.staging.psss.app,
-/// "Staging"). Off unless set, and only for those addresses, so a shipped build always talks to
-/// my.psss.app:
+/// "Staging").
+///
+/// **Test builds only.** The whole override, including the staging public key, is compiled only
+/// when `GLAZE_TEST_LICENSES` is defined: debug builds (`swift run`, `swift test`, Package.swift)
+/// and `make mac-build-test`. In a release build without the flag `url()` is always nil and
+/// `keys()` is empty, so a shipped build talks only to my.psss.app and trusts only its own keys.
+/// In a test build the override is off unless set, and only for those addresses:
 ///
 ///     defaults write net.glaze.app LicenseServerURL https://my.staging.psss.app
 ///     defaults write net.glaze.app LicenseServerURL http://my.psss.localhost:8787
@@ -215,6 +223,7 @@ public enum LicenseState: Equatable {
 /// trusted only while the test server is set. `defaults delete net.glaze.app LicenseServerURL`
 /// goes back to my.psss.app.
 public enum LicenseLocalServer {
+    #if GLAZE_TEST_LICENSES
     /// The staging Worker and its signing key (kid "staging"; no released build trusts it otherwise).
     public static let stagingHost = "my.staging.psss.app"
     public static let stagingKeys = ["staging": "EiReYyeE9p_QhAjNrcEcK9dbk6iXDG328r5xe5UjKMA"]
@@ -237,6 +246,13 @@ public enum LicenseLocalServer {
               let keys = try? JSONDecoder().decode([String: String].self, from: Data(text.utf8)) else { return builtIn }
         return builtIn.merging(keys) { _, set in set }
     }
+    #else
+    public static func url(defaults: UserDefaults = .standard,
+                           environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? { nil }
+
+    public static func keys(defaults: UserDefaults = .standard,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] { [:] }
+    #endif
 }
 
 /// Addresses of the license server (https://my.psss.app).

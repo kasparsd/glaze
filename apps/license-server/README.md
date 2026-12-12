@@ -23,7 +23,7 @@ cd apps/license-server && npm ci && npm test
 | `GET /thanks?session_id=…` | After paying: looks the session up, issues the license if the webhook hasn't, shows it with **Add to <app>** per covered app (`<scheme>://license?token=…`) and **Copy License** |
 | `GET /license?apps=<ids>#<token>` | Page for the link in emails; the token stays in the fragment, so it never reaches the server or its logs. `apps` lists the app ids the license covers (comma separated, `*` for all; unknown ids are ignored, none means every app in the catalog) and decides which **Add to <app>** buttons show, so the page never decodes the token. Emails link here, not to `glaze://`, which mail clients strip |
 | `POST /webhooks/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` (first payment and renewals), `customer.subscription.deleted` |
-| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed, new email), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited |
+| `POST /v1/refresh` | `{"token": "PSS1…", "kids": ["2027a", …]}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed, new email), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited. `kids` is optional (at most 16 key ids): the keys the app can verify. The token is signed with the newest configured key in `kids`, or with the current key when `kids` is absent; if none of `kids` is configured the answer is `204`, because nothing here is readable by that app. "Newer" compares the token's `kid` with the key chosen this way |
 | `GET`/`POST /recover` | Emails every license bought with an address. Same answer whether or not it exists |
 | `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal, one per billing account when the address has several (bought twice, or another buyer typed it), each labelled with its licenses |
 | `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal. Only this page's CSP allows `form-action https://billing.stripe.com`: browsers apply `form-action` to the redirect a POST ends in, so without it Chrome blocks the hop to Stripe |
@@ -83,6 +83,11 @@ npm run vectors   # writes conformance/license/v1.json (deterministic)
 2. `npm run keygen -- 2027a`: store the private JWK with `npx wrangler secret put LICENSE_SIGNING_KEY`
    and add the public key to `LICENSE_PUBLIC_KEYS` (and later to the apps). Keep an offline copy
    of the private key; losing it means new keys for everyone at the next refresh.
+   `LICENSE_SIGNING_KEY` is one JWK, or a JSON array of JWKs, newest first: the first is the
+   current key (thanks page, emails, recover), the rest are older keys that apps may still
+   trust, used for `POST /v1/refresh` when an app's `kids` names them. Every kid in it must be in
+   `LICENSE_PUBLIC_KEYS` with the same public key, or token-issuing paths fail with 500. To rotate,
+   see [Rotating the signing key](../../docs/approach/licensing.md#rotating-the-signing-key).
 3. Stripe (test mode first):
    - turn on Managed Payments (Settings › Managed Payments) and accept its terms;
    - a product per plan with an eligible digital tax code (for example `txcd_10103000`, SaaS
@@ -134,13 +139,15 @@ npm run migrate:staging
 npm run deploy:staging
 ```
 
-To try it in the macOS app (the staging key is built into its test override):
+To try it in the macOS app: the staging override exists only in test builds, so build one with
+`make mac-build-test` (release builds do not contain it, nor the staging key), then:
 
 ```bash
 defaults write net.glaze.app LicenseServerURL https://my.staging.psss.app
 ```
 
 Quit and reopen Glaze. `defaults delete net.glaze.app LicenseServerURL` goes back to my.psss.app.
+`swift run` and `swift test` are debug builds and have the override too.
 
 Secrets are set per environment: `npx wrangler secret put <NAME> --env staging`. The private
 staging key exists only as that secret; to rotate it, make a new one and update the public key
@@ -178,7 +185,7 @@ It isn't in the database, so `/v1/refresh` answers 404 for it, as for any licens
 didn't sell.
 
 To point Glaze at the local server, `local:setup` prints two `defaults write net.glaze.app …`
-commands (`LicenseServerURL` and `LicenseLocalKeys`). The app accepts only a `*.localhost`
+commands (`LicenseServerURL` and `LicenseLocalKeys`). This works only in a test build (`make mac-build-test`, or `swift run` / `swift test`, which are debug builds); a release build ignores it. The app accepts only a `*.localhost`
 address there and trusts the local key only while it is set; `defaults delete` turns it off.
 For `swift run`, the same goes in `GLAZE_LICENSE_URL` and `GLAZE_LICENSE_KEYS`.
 

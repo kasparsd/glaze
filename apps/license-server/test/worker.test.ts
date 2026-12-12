@@ -259,6 +259,107 @@ describe('plan changes', () => {
   });
 });
 
+/** A fresh Ed25519 signing key: its private JWK, and the public half for LICENSE_PUBLIC_KEYS. */
+async function newKey(kid: string): Promise<{ jwk: object; publicKey: string }> {
+  const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+  const jwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as JsonWebKey;
+  return { jwk: { kty: jwk.kty, crv: jwk.crv, d: jwk.d, x: jwk.x, kid }, publicKey: jwk.x ?? '' };
+}
+
+describe('key rotation', () => {
+  const refresh = (body: object) => call('/v1/refresh', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  const kidOf = async (response: Response) => {
+    const result = await verifyToken(((await response.json()) as { token: string }).token, keys());
+    return result.ok ? result.payload.kid : undefined;
+  };
+
+  /** Keys "test" (the old one), "k2" and "k3", newest first in the secret, all published. */
+  async function rotate(): Promise<string> {
+    const k2 = await newKey('k2');
+    const k3 = await newKey('k3');
+    env = {
+      ...env,
+      LICENSE_SIGNING_KEY: JSON.stringify([k3.jwk, k2.jwk, JSON.parse(testEnv.LICENSE_SIGNING_KEY)]),
+      LICENSE_PUBLIC_KEYS: JSON.stringify({ ...JSON.parse(testEnv.LICENSE_PUBLIC_KEYS), k2: k2.publicKey, k3: k3.publicKey }),
+    };
+    // A token signed by the old key, as an app that has not refreshed since holds it.
+    addSub('sub_rot');
+    const license = await signedByOldKey('sub_rot');
+    return license;
+  }
+
+  async function signedByOldKey(sub: string): Promise<string> {
+    const old = await importSigningKey(testEnv.LICENSE_SIGNING_KEY);
+    await webhook(invoicePaid(`evt_${sub}`, sub));
+    const row = (await env.DB.prepare('SELECT * FROM licenses WHERE subscription_ref = ?').bind(sub).first()) as { lid: string; plan: string; seats: number; display_name: string; email: string; paid_through: string; products: string };
+    return signToken({ lid: row.lid, plan: row.plan, products: JSON.parse(row.products) as string[], seats: row.seats, to: row.display_name, email: row.email, iat: 1, pt: row.paid_through }, old);
+  }
+
+  it('still works with a single JWK as the secret', async () => {
+    addSub('sub_single');
+    const old = await signedByOldKey('sub_single');
+    expect((await refresh({ token: old })).status).toBe(204);
+    expect((await refresh({ token: old, kids: ['test'] })).status).toBe(204);
+  });
+
+  it('signs what people get with the first key of an array secret', async () => {
+    const old = await rotate();
+    expect(await verifyToken(old, keys())).toMatchObject({ ok: true });
+    const mail = mails.at(-1)!;
+    expect((await verifyToken(tokenFrom(mail.text), keys()))).toMatchObject({ ok: true, payload: { kid: 'k3' } });
+    // Without kids, refresh uses the current key too.
+    const response = await refresh({ token: old });
+    expect(response.status).toBe(200);
+    expect(await kidOf(response)).toBe('k3');
+  });
+
+  it('refresh with kids signs with the newest key the app knows', async () => {
+    const old = await rotate();
+    const both = await refresh({ token: old, kids: ['test', 'k2'] });
+    expect(both.status).toBe(200);
+    expect(await kidOf(both)).toBe('k2');
+    expect(await kidOf(await refresh({ token: old, kids: ['k3', 'k2', 'test'] }))).toBe('k3');
+  });
+
+  it('answers 204 when the app knows none of the configured keys', async () => {
+    const old = await rotate();
+    expect((await refresh({ token: old, kids: ['other'] })).status).toBe(204);
+    expect((await refresh({ token: old, kids: [] })).status).toBe(204);
+  });
+
+  it('answers 204 when the token already has the chosen key and is otherwise current', async () => {
+    const old = await rotate();
+    const response = await refresh({ token: old, kids: ['test'] });
+    expect(response.status).toBe(204);
+    // Still newer by another measure: a renewal is delivered, signed with the chosen key.
+    subs.get('sub_rot')!.periodEnd = T2027 + YEAR;
+    await webhook(invoicePaid('evt_rot2', 'sub_rot'));
+    const renewed = await refresh({ token: old, kids: ['test'] });
+    expect(renewed.status).toBe(200);
+    expect(await kidOf(renewed)).toBe('test');
+  });
+
+  it('refuses malformed kids', async () => {
+    const old = await rotate();
+    for (const kids of ['test', [1], ['Test'], ['a b'], [''], Array.from({ length: 17 }, (_, i) => `x${i}`), null, {}]) {
+      const response = await refresh({ token: old, kids });
+      expect(response.status, JSON.stringify(kids)).toBe(400);
+      expect(await response.json()).toEqual({ error: 'malformed' });
+    }
+    expect((await refresh({ token: old, kids: Array.from({ length: 16 }, (_, i) => `x${i}`) })).status).toBe(204);
+  });
+
+  it('fails token-issuing paths when any key of the array is not published', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const k2 = await newKey('k2');
+    env = { ...env, LICENSE_SIGNING_KEY: JSON.stringify([JSON.parse(testEnv.LICENSE_SIGNING_KEY), k2.jwk]) };
+    addSub('sub_bad');
+    expect((await webhook(invoicePaid('evt_bad', 'sub_bad'))).status).toBe(500);
+    expect(error.mock.calls.flat().join(' ')).toContain('"k2" does not match');
+    error.mockRestore();
+  });
+});
+
 describe('signing key', () => {
   it('refuses to issue tokens when its kid is not in LICENSE_PUBLIC_KEYS, or the public half differs', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -85,6 +85,9 @@ final class LicenseVectorTests: XCTestCase {
         XCTAssertEqual(LicenseLinks.recover.absoluteString, "https://my.psss.app/recover")
     }
 
+    #if GLAZE_TEST_LICENSES
+    // The override exists only in test builds (debug, or GLAZE_TEST_LICENSES=1); the release
+    // build without it is checked by `strings` (docs/approach/licensing.md).
     func testTestServerOnlyForLocalhostAndStaging() {
         let empty = UserDefaults(suiteName: "LicenseLocal-\(UUID().uuidString)")!
         func url(_ v: String) -> URL? { LicenseLocalServer.url(defaults: empty, environment: ["GLAZE_LICENSE_URL": v]) }
@@ -105,6 +108,10 @@ final class LicenseVectorTests: XCTestCase {
         XCTAssertNil(url("https://my.staging.psss.app:8443"))
         XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_URL": "https://my.staging.psss.app"]), LicenseLocalServer.stagingKeys)
         XCTAssertEqual(LicenseLocalServer.keys(defaults: empty, environment: ["GLAZE_LICENSE_URL": "http://localhost:8787"]), [:], "the staging key is only for staging")
+    }
+    #endif
+
+    func testStatusStringsForSupporterAndEnded() {
         let p = LicensePayload(kid: "k", lid: "l", plan: "family", products: ["backups"], seats: 6, to: "The Bērziņš family", iat: 1, pt: "2027-12-20")
         XCTAssertEqual(Strings.licenseStatusDetail(.supporter(p)), "Family, through 20 December 2027 · The Bērziņš family")
         XCTAssertEqual(Strings.licenseStatusDetail(.ended(p)), "It ran until 20 December 2027. Renewing removes the Unregistered note again.")
@@ -550,6 +557,22 @@ final class LicenseControllerTests: XCTestCase {
 
 // MARK: HTTP
 
+private extension URLRequest {
+    /// URLSession hands a request body to a URLProtocol as a stream.
+    func bodyStreamData() -> Data {
+        if let httpBody { return httpBody }
+        guard let stream = httpBodyStream else { return Data() }
+        stream.open(); defer { stream.close() }
+        var data = Data(); var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            if n <= 0 { break }
+            data.append(buffer, count: n)
+        }
+        return data
+    }
+}
+
 final class StubProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -590,6 +613,20 @@ final class HTTPLicenseRefresherTests: XCTestCase {
         _ = try await HTTPLicenseRefresher(session: session()).refresh("PSS13mJr7AoUXx2Wqd")
         XCTAssertEqual(seen?.httpMethod, "POST")
         XCTAssertEqual(seen?.url, LicenseLinks.refresh)
+    }
+
+    func testBodyCarriesTokenAndSortedKeyIDs() async throws {
+        var body: [String: Any]?
+        StubProtocol.handler = { req in
+            body = (try? JSONSerialization.jsonObject(with: req.bodyStreamData())) as? [String: Any]
+            return (204, Data())
+        }
+        _ = try await HTTPLicenseRefresher(session: session(), kids: ["staging", "2027a", "2026a"]).refresh("PSS1abc")
+        XCTAssertEqual(body?["token"] as? String, "PSS1abc")
+        XCTAssertEqual(body?["kids"] as? [String], ["2026a", "2027a", "staging"])
+        XCTAssertEqual(body?.keys.sorted(), ["kids", "token"])
+        // The default is the production verifier's key ids.
+        XCTAssertEqual(LicenseVerifier(publicKeys: ["b": "x", "a": "y"]).keyIDs, ["a", "b"])
     }
 }
 

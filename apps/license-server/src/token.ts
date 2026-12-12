@@ -25,7 +25,8 @@ export type Plan = string;
 /** A stable app id such as "backups", never a display name. "*" means every Psss app. */
 export type Product = string;
 export const ALL_PRODUCTS = '*';
-const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** The pattern for plan, app and key ids. */
+export const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export interface LicensePayload {
   v: number;
@@ -71,8 +72,24 @@ export interface Signer {
   publicKey: string;
 }
 
+/**
+ * LICENSE_SIGNING_KEY: one private JWK, or a JSON array of them, newest first (the first is the
+ * current key). Every key needs a distinct kid.
+ */
+export async function importSigningKeys(text: string): Promise<Signer[]> {
+  const parsed = JSON.parse(text) as unknown;
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  if (list.length === 0) throw new Error('LICENSE_SIGNING_KEY is an empty array');
+  const signers = await Promise.all(list.map((jwk) => importSigner(jwk as JsonWebKey & { kid?: string })));
+  if (new Set(signers.map((x) => x.kid)).size !== signers.length) throw new Error('LICENSE_SIGNING_KEY has two keys with the same kid');
+  return signers;
+}
+
 export async function importSigningKey(jwkText: string): Promise<Signer> {
-  const jwk = JSON.parse(jwkText) as JsonWebKey & { kid?: string };
+  return importSigner(JSON.parse(jwkText) as JsonWebKey & { kid?: string });
+}
+
+async function importSigner(jwk: JsonWebKey & { kid?: string }): Promise<Signer> {
   if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || !jwk.d || !jwk.kid) {
     throw new Error('LICENSE_SIGNING_KEY must be a private Ed25519 JWK with a kid');
   }

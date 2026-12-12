@@ -67,21 +67,31 @@ public enum LicenseRefreshError: Error, Equatable {
     }
 }
 
-/// `POST /v1/refresh` with the token and nothing else.
+/// `POST /v1/refresh` with the token and `kids`: the sorted key ids this app's verifier trusts,
+/// so the server signs a refreshed token with a key the app can read (key rotation,
+/// docs/approach/licensing.md).
 public struct HTTPLicenseRefresher: LicenseRefreshing {
+    private struct Body: Encodable {
+        let token: String
+        let kids: [String]
+    }
+
     private let session: URLSession
     private let url: URL
+    private let kids: [String]
 
-    public init(session: URLSession = .shared, url: URL = LicenseLinks.refresh) {
+    public init(session: URLSession = .shared, url: URL = LicenseLinks.refresh,
+                kids: [String] = LicenseVerifier.production.keyIDs) {
         self.session = session
         self.url = url
+        self.kids = kids.sorted()
     }
 
     public func refresh(_ token: String) async throws -> String? {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["token": token])
+        request.httpBody = try JSONEncoder().encode(Body(token: token, kids: kids))
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw LicenseRefreshError.badResponse }
         switch http.statusCode {
