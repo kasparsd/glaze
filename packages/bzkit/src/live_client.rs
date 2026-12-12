@@ -882,7 +882,7 @@ impl LiveClient {
             Err(BzError::Api(format!(
                 "{what} failed ({status}): {}",
                 a.get("reason").map_or_else(
-                    || crate::redact::body_str(&text, 200),
+                    || crate::redact::body_str(text, 200),
                     |r| crate::redact::body_str(r, 200),
                 )
             )))
