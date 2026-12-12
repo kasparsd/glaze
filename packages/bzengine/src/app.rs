@@ -1,5 +1,6 @@
 //! Shared backup health evaluation and upload batch preparation.
 
+use crate::flight::Budget;
 use crate::index::{Counts, Index, StoredDrive};
 use crate::profile::ProfileMeta;
 use crate::upload::{PreparedBatch, UploadJob};
@@ -469,35 +470,37 @@ pub fn human_age(secs: i64) -> String {
 
 pub type PassEvent = Result<PreparedBatch>;
 
-/// Batches up to this size queue two deep; a larger batch (a whole medium file) queues one deep,
-/// so the bytes in flight stay bounded (see the memory note in [`crate::upload`]).
-const DEEP_QUEUE_MAX_BATCH: usize = 16 << 20;
-
-/// Read and hash ahead of the consumer ([`UploadJob::prepare`]): two batches when every batch is
-/// small, one when a batch can be a whole medium file. The consumer seals each batch for the
-/// upload target it will use ([`PreparedBatch::encode`]). Dropping the receiver stops the
-/// producer.
+/// Read and hash ahead of the consumer ([`UploadJob::prepare`]) on its own thread, one batch
+/// queued in the channel, and no further than the memory budget allows: the thread takes a
+/// [`Permit`] for each batch's planned bytes before it reads it, and the batch holds it until the
+/// upload resolves it. So the batches read, sealed or in flight together never exceed the budget
+/// (a single larger batch still goes, alone). The consumer seals each batch for the upload target
+/// it will use ([`PreparedBatch::encode`]). Dropping the receiver stops the producer.
+///
+/// Batches are prepared, and so stamped, in batch order on this one thread.
 pub fn seal_pipeline(
     mut job: UploadJob,
     failed: Arc<Mutex<HashSet<usize>>>,
+    budget: Arc<Budget>,
 ) -> (
     tokio::sync::mpsc::Receiver<PassEvent>,
     std::thread::JoinHandle<()>,
 ) {
-    let depth = if job.max_batch_wire_len() <= DEEP_QUEUE_MAX_BATCH {
-        2
-    } else {
-        1
-    };
-    let (tx, rx) = tokio::sync::mpsc::channel(depth);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
     let producer = std::thread::spawn(move || {
         for batch in 0..job.batch_count() {
+            let Some(permit) = budget.acquire(job.planned_len(batch), || tx.is_closed()) else {
+                break;
+            };
             if tx.is_closed() {
                 break;
             }
             let skip = failed.lock().map(|set| set.clone()).unwrap_or_default();
             crate::failpoint::hit("seal.batch");
-            let prepared = job.prepare(batch, &skip);
+            let prepared = job.prepare(batch, &skip).map(|mut p| {
+                p.hold(permit);
+                p
+            });
             crate::failpoint::hit("seal.done");
             if tx.blocking_send(prepared).is_err() {
                 break;

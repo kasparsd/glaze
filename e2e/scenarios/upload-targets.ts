@@ -12,6 +12,8 @@ function manyFiles(name: string, count: number): string {
 
 const UPLOADS = new Set(['/api/upload_batch_of_files', '/api/upload_to_vault']);
 const pods = (j: Array<{ pod: number | null; status: number | null }>): string => j.map((e) => `${e.pod}:${e.status}`).join(' ');
+/** The same, by pod (then status): with batches in flight together the order requests arrive in is not fixed. */
+const podsSorted = (j: Array<{ pod: number | null; status: number | null }>): string => pods([...j].sort((a, b) => (a.pod ?? 0) - (b.pod ?? 0) || (a.status ?? 0) - (b.status ?? 0)));
 
 const scenario: Scenario = {
   snapshotShapes: false,
@@ -22,7 +24,8 @@ const scenario: Scenario = {
     await seedSignin('default');
     const c = await officialStyleClient();
 
-    // 1. A pass of six batches (5,500 files, 999 per batch) on one fetch: the four slots in turn.
+    // 1. A pass of six batches (5,500 files, 999 per batch) on one fetch: four batches are in flight, one per slot,
+    // so all four targets are used, none twice at once (see concurrent-uploads).
     const many = manyFiles('targets-many', 5500);
     await resetDebug();
     await setFaults({ uploadTargets: 4, distinctTargets: true });
@@ -32,7 +35,17 @@ const scenario: Scenario = {
     let fetches = j.filter((e) => e.path === '/api2/get_b1_upload_urls').length;
     check(r.ok && /6 batch\(es\) accepted .*, 0 refused/.test(r.out), 'a pass of six batches succeeds', r.out);
     check(fetches === 1, 'targets are fetched once per pass, not per batch', `${fetches} fetches`);
-    check(pods(up) === '0:200 1:200 2:200 3:200 0:200 1:200', 'batches go to the four slots in turn, each slot keeping its target for the pass', pods(up));
+    const perPod = [0, 1, 2, 3].map((p) => up.filter((e) => e.pod === p && e.status === 200).length);
+    check(up.length === 6 && perPod.every((n) => n >= 1 && n <= 3), 'batches go to the four slots, each slot keeping its target for the pass', pods(up));
+
+    // 1b. One batch in flight: the slots go in turn.
+    const turn = manyFiles('targets-turn', 4500); // 5 batches
+    await resetDebug();
+    await setFaults({ uploadTargets: 4, distinctTargets: true });
+    r = bz(['backup', turn, '--batches-in-flight', '1'], {}, c.data);
+    j = await journal();
+    up = j.filter((e) => UPLOADS.has(e.path));
+    check(r.ok && pods(up) === '0:200 1:200 2:200 3:200 0:200', 'with one batch in flight the four slots go in turn', pods(up));
 
     // 2. The first batch's target refuses (HTTP 500 interrupted): the same batch goes at once to the slot's fallback,
     // sealed for that target (the emulator refuses a chunk naming another target's cvt), and the slot keeps the fallback.
@@ -44,14 +57,14 @@ const scenario: Scenario = {
     up = j.filter((e) => UPLOADS.has(e.path));
     fetches = j.filter((e) => e.path === '/api2/get_b1_upload_urls').length;
     check(r.ok && /4 batch\(es\) accepted .*, 0 refused/.test(r.out), 'a batch refused by its target is accepted by the fallback and the pass succeeds', r.out);
-    check(pods(up) === '0:500 1:200 1:200 2:200 3:200' && fetches === 1, 'the fallback is tried at once, the slot swaps to it, and no new fetch is made', `${pods(up)}; ${fetches} fetches`);
+    check(podsSorted(up) === '0:500 1:200 1:200 2:200 3:200' && fetches === 1, 'the fallback is tried at once, the slot swaps to it, and no new fetch is made', `${pods(up)}; ${fetches} fetches`);
     check(/1 batch\(es\) were refused by their target and sent to the fallback target/.test(r.out), 'the summary mentions the fallback', r.out);
 
     // 3. Both targets refuse: one more fetch, the pass ends, the batch (and the rest) wait; plain summary, failing exit status.
     const refusedAll = manyFiles('targets-refused-all', 3100);
     await resetDebug();
     await setFaults({ uploadTargets: 4, distinctTargets: true, faults: [{ path: '/api/upload_batch_of_files', status: 500, reason: 'interrupted', times: 1000 }] });
-    r = bz(['backup', refusedAll], {}, c.data);
+    r = bz(['backup', refusedAll, '--batches-in-flight', '1'], {}, c.data);
     j = await journal();
     up = j.filter((e) => UPLOADS.has(e.path));
     fetches = j.filter((e) => e.path === '/api2/get_b1_upload_urls').length;
@@ -59,6 +72,18 @@ const scenario: Scenario = {
     check(/NOT FINISHED: 3100 file\(s\) still waiting to upload/.test(r.out), 'the summary says how many files are still waiting', r.out);
     check(/upload incomplete: 3100 file\(s\) still waiting/.test(r.out), 'the error line says the upload is incomplete', r.out);
     check(up.length === 2 && fetches === 2, 'it tries the primary and the fallback, fetches targets once more, and ends the pass', `${pods(up)}; ${fetches} fetches`);
+
+    // 3b. The same with four batches in flight: each of the four tries twice, the pass fetches once more (not once per batch)
+    // and ends; everything is still waiting.
+    await resetDebug();
+    // (Each request takes 3 s to answer, so all four batches are sent before the first one's second try is refused.)
+    await setFaults({ uploadTargets: 4, distinctTargets: true, delays: [{ path: '/api/upload_batch_of_files', ms: 3000 }], faults: [{ path: '/api/upload_batch_of_files', status: 500, reason: 'interrupted', times: 1000 }] });
+    r = bz(['backup', refusedAll], {}, c.data);
+    j = await journal();
+    up = j.filter((e) => UPLOADS.has(e.path));
+    fetches = j.filter((e) => e.path === '/api2/get_b1_upload_urls').length;
+    check(!r.ok && /NOT FINISHED: 3100 file\(s\) still waiting to upload/.test(r.out), 'four refused batches in flight leave everything waiting and exit with an error', r.out);
+    check(up.length === 8 && fetches === 2, 'each of the four tries a primary and a fallback, and targets are fetched once more, not four times', `${pods(up)}; ${fetches} fetches`);
 
     // 4. The next pass, with the targets healthy again, sends everything.
     await resetDebug();

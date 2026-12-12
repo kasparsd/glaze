@@ -24,6 +24,8 @@ Glaze now updates itself, and shows you what changed before you install.
 - Settings › Updates is where updates live: the notes for a new version, Install and Relaunch,
   and Release Notes… for everything so far. Check for Updates… in the menu opens it.
 - Backups switch to the new version on their own, after finishing what they're doing.
+- Large first uploads are faster: Glaze now sends up to four batches at once, as the Backblaze app
+  does, instead of one at a time.
 
 ## 0.1.0 — 2026-12-12
 

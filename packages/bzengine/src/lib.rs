@@ -34,6 +34,7 @@ pub mod drives;
 pub mod error;
 pub mod excludes;
 pub mod failpoint;
+pub mod flight;
 pub mod index;
 pub mod inherit;
 pub mod logfile;

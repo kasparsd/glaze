@@ -1281,16 +1281,41 @@ The log is read as UTC.
 What Glaze does (R26, `bzengine::targets` and `bzengine/src/backup.rs`, 2026-12-11; before it tried
 **every** target in order for each batch and went on to the next batch until `max_failures`
 batches in a row failed): one `get_b1_upload_urls` (4 targets) per pass, on the pass's first batch; 4
-slots, slot `n % 4` for batch `n`; a refused batch goes at once to the slot's fallback (the
+slots, a batch takes the next free slot, and up to 4 batches are in flight (see "Batches in flight" below); a refused batch goes at once to the slot's fallback (the
 same batch with that target's cvt in the fguid and every `bz_done` line), and a working fallback becomes
 the slot's primary; when both refuse, the pass fetches targets once more, rejects the batch (it
 waits for the next pass) and ends (`--max-failures`, default 1). Known versus assumed: the
 one fetch, the two tries, the swap, the refetch and the end of the pass are CONFIRMED official behaviour;
-the fallback (next target with another URL) and the slot rule (round robin, one batch in flight where the
-official client has up to four) are ASSUMED. A fallback is skipped when its cvt equals the first
+the fallback (next target with another URL) and the slot rule (the next free slot after the last one
+taken) are ASSUMED. A fallback is skipped when its cvt equals the first
 one, as officially. Diagnostics: `BZCLIENT_UPLOAD_TRACE=1` prints one stderr line per attempt
 (batch, slot, attempt, the target's host, files, bytes, seconds since the fetch, sealing and send times,
 accepted or refused) and one per pod answer (status and body, token-like runs replaced).
+
+**Batches in flight (R29, built 2026-12-12; CONFIRMED official behaviour, Glaze's mechanism is its own).**
+The official client has up to 4 batches in flight, one per upload slot (above). Glaze does the same
+(`bzengine::flight`, `--batches-in-flight`, default 4, 1 to 4). What is fixed, and what Glaze chose:
+
+| Question | Glaze |
+|---|---|
+| Who gets which stamp | Every batch is stamped when it is prepared, on one reading thread, in batch order (`StampClock`): the earlier batch always has the earlier stamp, however the sends finish. A resend to the fallback keeps its body and its `m`. The stamp is saved (`Index::note_upload_stamp`) when the batch is dispatched, not when it is recorded, so a crash after a pod accepted a batch never lets the next pass reuse its stamp. |
+| Who gets which slot | A batch takes the next free slot after the last one taken. A slot holds one batch at a time, so no target gets two batches from one slot at once. With one batch in flight the slots go round (`n % 4`), as before. ASSUMED (the official rule is unknown). |
+| When the index records a batch | Only after every earlier batch is resolved (accepted or refused). A finished batch waits, without its payload, and is recorded in batch order, one transaction each. So the `bz_done` lines, the large-file part bookkeeping (a file is complete only when its last part is, and parts are recorded in order) and the `failed` set see batches in the order a sequential pass would. |
+| Order of the `bz_done` lines | In batch order. Whether the comb or the server cares about the order of lines within a day is **UNKNOWN**. The official client appends part lines in the order the parts **finished** (CONFIRMED above, for the parts of a large file). Glaze keeps batch order because it cannot be wrong where finish order might be; if a production check shows the official order matters, record in finish order instead. |
+| fileIds | Allocated when the pass is planned, one per path for life (and per part), so the order batches finish in never changes them. |
+| After a crash | Batches accepted by a pod but not yet recorded (at most the ones in flight) are uploaded again by the next pass, under new stamps: nothing is half recorded, no stamp or fguid repeats, and the server may hold a duplicate copy that nothing refers to. The same window existed with one batch in flight. |
+| Double failure | Both tries of a batch fail: no new batch starts (with `--max-failures` 1), the pass fetches targets once more, the batches already in flight finish and are recorded, and the pass ends `NOT FINISHED`. Whether the official client lets the other slots finish is **UNKNOWN**; finishing them loses nothing. |
+| Pause, stop | The daemon's pause and stop wait for the batches in flight, record them, and end the pass. |
+| Memory and CPU | Planned bytes of batches read, sealed or in flight together are capped at 192 MiB (one batch always goes, so a 100 MiB file still does, with fewer others beside it), and at most 2 batches are compressed and encrypted at once on the shared rayon pool. Ordinary batches (up to 15 MB) always fit four in flight. |
+
+**UNKNOWN, for the production check.** (1) Whether the official spacing of batch times (at least 9 s
+apart) is required: Glaze stamps a second apart and four batches go out within seconds; the 6,000-file
+run of P20 accepted batches 4 to 6 on the same targets at that spacing, one at a time, but four at once
+is new. Look for HTTP 500 `interrupted` on first sends to targets never used before (it also
+happens officially, 4 of 51). (2) Whether a pod refuses a second connection from one client, or
+more than N uploads per account at once: the official client sends 4. (3) The effect of four
+uploads on the pod's `sync_host_info`/comb handling: none seen in the emulator. Use
+`BZCLIENT_UPLOAD_TRACE=1` (one line per attempt, with slot and target host) and look at the answers.
 
 **Cause of the production refusals (R9, found 2026-12-11).** Glaze gave every batch of a pass the
 same time (one `next_upload_stamp` per pass), so every batch to one target had the same fguid
@@ -1336,7 +1361,8 @@ earlier pass), and each committed or rejected batch raises the saved mark
 (`Index::note_upload_stamp`), so a pass whose batches ran ahead of the clock does not collide with the
 next. The stamp goes into the chunk headers, the batch fguid, every file's own fguid, the
 `bz_done` lines and the index records, all from the one batch stamp. A large file's parts are
-batches of their own, each with its own stamp; the reassembly (`!`) line has the time of the part
+batches of their own, each with its own stamp (with several batches in flight they are still stamped in
+order, at preparation, not at send); the reassembly (`!`) line has the time of the part
 that finished the file. A fallback keeps the batch's stamp (as officially). A resumed upload
 takes new stamps like any other batch. A self-hosted server also keys chunks by (fileId,
 timestamp), so it sees fewer clashes than before.
