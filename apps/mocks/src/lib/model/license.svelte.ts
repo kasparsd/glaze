@@ -40,11 +40,14 @@ export const licenseStatus: Record<LicenseState, { title: string; detail: string
     title: 'Unregistered',
     detail: 'Glaze works fully without a license. A supporter license pays for its development and removes this note.',
   },
-  supporter: { title: 'Supporter license', detail: 'Family, through 20 December 2027 · The Bērziņš family' },
+  supporter: { title: 'Supporter license', detail: 'Family · The Bērziņš family' },
   ended: { title: 'Supporter license ended', detail: 'It ran until 20 December 2027. Renewing removes the Unregistered note again.' },
   'other-app': { title: 'This license is for another app', detail: 'It doesn’t cover Glaze, so Glaze stays unregistered. Nothing else changes.' },
   invalid: { title: 'This license can’t be read', detail: 'The signature doesn’t match. Copy the license again from your email.' },
 };
+
+/** LabeledContent("Paid through"), supporter only, as seen on the mocks' clock (8 December 2026). */
+export const paidThrough = '20 December 2027 · 12 months left';
 
 /** The buyer's address, shown under the status for a readable license (supporter, ended, other app). */
 export const licenseEmail = 'jane@example.com';

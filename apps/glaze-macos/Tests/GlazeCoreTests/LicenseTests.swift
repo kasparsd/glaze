@@ -113,7 +113,7 @@ final class LicenseVectorTests: XCTestCase {
 
     func testStatusStringsForSupporterAndEnded() {
         let p = LicensePayload(kid: "k", lid: "l", plan: "family", products: ["backups"], seats: 6, to: "The Bērziņš family", iat: 1, pt: "2027-12-20")
-        XCTAssertEqual(Strings.licenseStatusDetail(.supporter(p)), "Family, through 20 December 2027 · The Bērziņš family")
+        XCTAssertEqual(Strings.licenseStatusDetail(.supporter(p)), "Family · The Bērziņš family")
         XCTAssertEqual(Strings.licenseStatusDetail(.ended(p)), "It ran until 20 December 2027. Renewing removes the Unregistered note again.")
         XCTAssertEqual(Strings.licenseLinkReplaceNote, "From the license link you opened. Add it to replace the current license?")
         XCTAssertEqual(Strings.licenseAddedFromLink, "License added from the link you opened.")
@@ -121,9 +121,9 @@ final class LicenseVectorTests: XCTestCase {
         XCTAssertEqual(Strings.licenseRenewed("2028-12-20"), "License renewed through 20 December 2028.")
         // plan and name are optional in a token
         XCTAssertEqual(Strings.licenseStatusDetail(.supporter(LicensePayload(kid: "k", lid: "l", products: ["*"], pt: "2027-12-20"))),
-                       "Through 20 December 2027")
+                       "Thank you for supporting Glaze.")
         XCTAssertEqual(Strings.licenseStatusDetail(.supporter(LicensePayload(kid: "k", lid: "l", products: ["*"], to: "Jane", pt: "2027-12-20"))),
-                       "Through 20 December 2027 · Jane")
+                       "Jane")
         XCTAssertEqual(Strings.licenseStatusTitle(.otherApp(p)), "This license is for another app")
         XCTAssertEqual(Strings.licenseMenuItem, "Unregistered · Support Glaze…")
     }
@@ -679,5 +679,22 @@ private extension Data {
         var d = Data(); var i = hex.startIndex
         while i < hex.endIndex { let j = hex.index(i, offsetBy: 2); d.append(UInt8(hex[i..<j], radix: 16)!); i = j }
         self = d
+    }
+}
+
+final class LicensePaidThroughTests: XCTestCase {
+    private func text(on day: String) -> String {
+        // Late in the UTC day, so a local time zone can't shift the count.
+        Strings.licensePaidThrough("2027-12-20", now: LicenseDay.date(from: day)!.addingTimeInterval(23 * 3600))
+    }
+
+    func testCountsMonthsThenDaysAndTheGracePeriod() {
+        XCTAssertEqual(text(on: "2026-12-08"), "20 December 2027 · 12 months left")
+        XCTAssertEqual(text(on: "2027-10-20"), "20 December 2027 · 2 months left")
+        XCTAssertEqual(text(on: "2027-10-21"), "20 December 2027 · 60 days left")
+        XCTAssertEqual(text(on: "2027-12-19"), "20 December 2027 · 1 day left")
+        XCTAssertEqual(text(on: "2027-12-20"), "20 December 2027 · ends today")
+        XCTAssertEqual(text(on: "2027-12-21"), "20 December 2027 · yesterday")
+        XCTAssertEqual(text(on: "2028-01-01"), "20 December 2027 · 12 days ago")
     }
 }

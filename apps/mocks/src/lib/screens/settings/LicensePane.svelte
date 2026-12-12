@@ -11,7 +11,7 @@
    * Nothing is locked in any state: a license only removes the Unregistered note.
    */
   import { Button, Group, Icon, Row, TextField } from '../../ui';
-  import { license, licenseStatus } from '../../model/license.svelte';
+  import { license, licenseStatus, paidThrough } from '../../model/license.svelte';
   import LicenseDialogs from './LicenseDialogs.svelte';
 
   const status = $derived(licenseStatus[license.state]);
@@ -33,6 +33,11 @@
       </span>
     {/if}
   </div>
+  {#if supporter}
+    <Row title="Paid through">
+      {#snippet trailing()}<span class="email">{paidThrough}</span>{/snippet}
+    </Row>
+  {/if}
   {#if license.email}
     <!-- LabeledContent("Email") { Text(email).textSelection(.enabled) } -->
     <Row title="Email">

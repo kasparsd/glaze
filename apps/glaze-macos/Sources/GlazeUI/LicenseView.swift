@@ -51,6 +51,9 @@ struct LicensePage: View {
             }
             Section {
                 status
+                if case .supporter(let p) = license.state {
+                    LabeledContent(Strings.licensePaidThroughLabel, value: Strings.licensePaidThrough(p.pt, now: license.today))
+                }
                 if let email = license.state.payload?.email {
                     // The address the license was bought with: what Find My License and Manage
                     // Subscription ask for. Selectable so it can be copied.

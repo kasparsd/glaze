@@ -146,7 +146,7 @@ Payload, compact JSON (field rules in the spec):
 | State | When | What shows |
 |---|---|---|
 | Unregistered | No token | "Unregistered" in Settings › License and one line in the menu |
-| Supporter | Valid token, today ≤ `pt` + 30 days | "Supporter license", "Family, through 20 December 2027 · The Bērziņš family" (a token without a plan or name reads "Supporter license, through 20 December 2027"). No marking |
+| Supporter | Valid token, today ≤ `pt` + 30 days | "Supporter license", "Family · The Bērziņš family", and a "Paid through" row: "20 December 2027 · 12 months left" (days from 60 down; "12 days ago" in the grace period). Never worded as a renewal: the token doesn't say whether the subscription renews. No marking |
 | Ended | Valid token, today > `pt` + 30 days | "Supporter license ended", "It ran until 20 December 2027"; same quiet marking as Unregistered, and the Support Glaze buy buttons show again (there is no separate Renew… button) |
 | Other app | Valid token whose `products` has neither this app's id nor `"*"` | "This license is for another app"; treated as Unregistered |
 | Not valid | Unreadable, bad signature, unknown `kid`, or a newer `v` ([spec](../protocol/license-v1.md#4-verification-algorithm)) | "This license can't be read" with the reason; treated as Unregistered |

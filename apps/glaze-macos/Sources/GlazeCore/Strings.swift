@@ -213,6 +213,28 @@ public enum Strings {
         return f.string(from: date)
     }
 
+    public static let licensePaidThroughLabel = "Paid through"
+
+    /// "20 December 2027 · 12 months left". A license says how long is paid for, not whether the
+    /// subscription renews, so this never promises a renewal. A day in the past is the grace period.
+    public static func licensePaidThrough(_ day: String, now: Date) -> String {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let end = LicenseDay.date(from: day)
+        let today = LicenseDay.date(from: LicenseDay.string(from: now))
+        guard let end, let today, let days = utc.dateComponents([.day], from: today, to: end).day else { return licenseDate(day) }
+        let left: String
+        switch days {
+        case ..<(-1): left = "\(-days) days ago"
+        case -1: left = "yesterday"
+        case 0: left = "ends today"
+        case 1: left = "1 day left"
+        case 2...60: left = "\(days) days left"
+        default: left = "\(utc.dateComponents([.month], from: today, to: end).month ?? days / 30) months left"
+        }
+        return "\(licenseDate(day)) · \(left)"
+    }
+
     public static func licenseStatusTitle(_ state: LicenseState) -> String {
         switch state {
         case .unregistered: return licenseUnregisteredTitle
@@ -227,10 +249,10 @@ public enum Strings {
         switch state {
         case .unregistered: return licenseUnregisteredDetail
         case .supporter(let p):
-            // The plan and the name are optional in a token: without them, "Through 20 December 2027".
-            let through = p.plan.map { "\(licensePlanName($0)), through" } ?? "Through"
-            let name = (p.to ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(through) \(licenseDate(p.pt))" + (name.isEmpty ? "" : " · \(name)")
+            // The plan and the name are optional in a token. The date has its own row (Paid through).
+            let parts = [p.plan.map(licensePlanName), p.to?.trimmingCharacters(in: .whitespacesAndNewlines)]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+            return parts.isEmpty ? "Thank you for supporting Glaze." : parts.joined(separator: " · ")
         case .ended(let p): return "It ran until \(licenseDate(p.pt)). Renewing removes the Unregistered note again."
         case .otherApp: return "It doesn’t cover Glaze, so Glaze stays unregistered. Nothing else changes."
         case .notValid(let failure): return licenseFailureReason(failure)

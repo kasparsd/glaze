@@ -155,6 +155,8 @@ public final class LicenseController: ObservableObject {
     private let storage: LicenseStorage
     private let refresher: LicenseRefreshing?
     private let now: () -> Date
+    /// The clock the license is judged by, for what the pane says about the time left.
+    public var today: Date { now() }
     private let defaults: UserDefaults
     private var verification: LicenseVerification?
     private var pendingFocus = false
