@@ -10,8 +10,7 @@
 // Chunk keys. The official client reuses one fileId per path for life, so every version of a
 // file arrives under the same fileId. A stored chunk is therefore keyed by the fileId plus the
 // upload's date and time, the way an fguid is: `stamp` is the chunk header's 14-digit
-// YYYYMMDDHHMMSS timestamp. Rows stored before that keying have the empty stamp (they were
-// keyed by fileId alone) and stay readable by a request that names no timestamp.
+// YYYYMMDDHHMMSS timestamp.
 //
 // Storage: metadata lives in SQLite ($BZ_DATA_DIR/live.db, node:sqlite, WAL), bytes live as
 // files under $BZ_DATA_DIR/live-vault. Durability rules (docs/apps/server.md):
@@ -33,7 +32,6 @@ import type { StatementSync } from 'node:sqlite';
 
 const dataDir = (): string => process.env.BZ_DATA_DIR || '/data';
 export const dbFile = (): string => path.join(dataDir(), 'live.db');
-const legacyJson = (): string => path.join(dataDir(), 'live.json');
 const vaultDir = (): string => path.join(dataDir(), 'live-vault');
 
 export interface LiveHost {
@@ -61,10 +59,10 @@ CREATE TABLE IF NOT EXISTS write_tokens (
 CREATE INDEX IF NOT EXISTS write_tokens_by_expiry ON write_tokens (expires_at);
 CREATE TABLE IF NOT EXISTS chunks (
   hguid TEXT NOT NULL, file_id TEXT NOT NULL,
-  stamp TEXT NOT NULL DEFAULT '',  -- chunk header YYYYMMDDHHMMSS; '' = stored before stamps keyed chunks
+  stamp TEXT NOT NULL,  -- chunk header YYYYMMDDHHMMSS
   size INTEGER NOT NULL, sha1 TEXT NOT NULL,
   batch_fguid TEXT NOT NULL, stored_at INTEGER NOT NULL,
-  pack TEXT, off INTEGER,  -- NULL pack: legacy one-file-per-chunk <fileId>.bzff
+  pack TEXT NOT NULL, off INTEGER NOT NULL,
   PRIMARY KEY (hguid, file_id, stamp)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS blobs (
@@ -117,11 +115,6 @@ export function init(): void {
   d.exec('PRAGMA busy_timeout = 5000');
   d.exec('PRAGMA temp_store = MEMORY');
   d.exec(SCHEMA);
-  // Databases created before pack files existed lack the two columns (NULL = legacy file layout).
-  const cols = (d.prepare('PRAGMA table_info(chunks)').all() as Array<{ name: string }>).map(c => c.name);
-  if (!cols.includes('pack')) d.exec('ALTER TABLE chunks ADD COLUMN pack TEXT');
-  if (!cols.includes('off')) d.exec('ALTER TABLE chunks ADD COLUMN off INTEGER');
-  migrateChunkKeys(d, cols);
   const p = (sql: string): StatementSync => d.prepare(sql);
   st = {
     getMeta: p('SELECT value FROM meta WHERE key = ?'),
@@ -154,34 +147,6 @@ export function init(): void {
   const c = st.getMeta.get('cvt_version') as { value: string } | undefined;
   cvtVersion = c ? Number(c.value) : 1;
   if (!c) st.setMeta.run('cvt_version', String(cvtVersion));
-  migrateLegacyJson();
-}
-
-/**
- * Schema 1 keyed a chunk by (hguid, file_id). Rebuild the table keyed by (hguid, file_id, stamp),
- * with every existing row kept under the empty stamp: those chunks were stored by fileId alone,
- * and a get_chunk request that names no timestamp still finds them. One transaction; the pack
- * and legacy chunk files on disk are untouched.
- */
-function migrateChunkKeys(d: DatabaseSync, cols: string[]): void {
-  if (cols.includes('stamp')) return;
-  d.exec('BEGIN IMMEDIATE');
-  try {
-    d.exec(`ALTER TABLE chunks RENAME TO chunks_v1;
-      CREATE TABLE chunks (
-        hguid TEXT NOT NULL, file_id TEXT NOT NULL, stamp TEXT NOT NULL DEFAULT '',
-        size INTEGER NOT NULL, sha1 TEXT NOT NULL, batch_fguid TEXT NOT NULL, stored_at INTEGER NOT NULL,
-        pack TEXT, off INTEGER,
-        PRIMARY KEY (hguid, file_id, stamp)
-      ) WITHOUT ROWID;
-      INSERT INTO chunks (hguid, file_id, stamp, size, sha1, batch_fguid, stored_at, pack, off)
-        SELECT hguid, file_id, '', size, sha1, batch_fguid, stored_at, pack, off FROM chunks_v1;
-      DROP TABLE chunks_v1;`);
-    d.exec('COMMIT');
-  } catch (e) {
-    try { d.exec('ROLLBACK'); } catch { /* already rolled back */ }
-    throw e;
-  }
 }
 
 /** Close the database (checkpoints the WAL). The server never needs this; tests and tools do. */
@@ -190,59 +155,9 @@ export function close(): void {
   db = null; st = null;
 }
 
-// ---- one-time import of the old live.json ----
-
-interface LegacyDb {
-  hosts?: Record<string, LiveHost>;
-  writeTokens?: Record<string, WriteToken>;
-  chunks?: Record<string, ChunkRecord>;
-  blobs?: Record<string, BlobRecord>;
-  cvtVersion?: number;
-}
-
 function fsyncDir(dir: string): void {
   const fd = fs.openSync(dir, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-}
-
-/**
- * First start after the upgrade: if the old JSON database exists, import it in one transaction
- * (rows already in SQLite win, so a crash after the commit and before the rename is repaired by
- * re-running), then rename it to live.json.migrated. A JSON file that cannot be parsed stops the
- * server: starting empty next to an existing vault would silently orphan every chunk.
- */
-function migrateLegacyJson(): void {
-  const file = legacyJson();
-  if (!fs.existsSync(file)) return;
-  let old: LegacyDb;
-  try { old = JSON.parse(fs.readFileSync(file, 'utf8')) as LegacyDb; }
-  catch (e) { throw new Error(`${file} exists but is not valid JSON (${(e as Error).message}); move it aside to start empty, or repair it to migrate`); }
-  const { st: s } = conn();
-  const now = Date.now();
-  const counts = { hosts: 0, tokens: 0, chunks: 0, blobs: 0 };
-  tx(() => {
-    for (const h of Object.values(old.hosts ?? {})) {
-      const r = conn().db.prepare('INSERT OR IGNORE INTO hosts (hguid, account_id, nqhost, license, private_key, version, registered_at, last_sync) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(h.hguid, h.accountId, h.nqhost ?? '', h.license, h.privateKey, h.version ?? '', h.registeredAt, h.lastSync ?? null);
-      counts.hosts += Number(r.changes);
-    }
-    for (const t of Object.values(old.writeTokens ?? {})) {
-      if (t.expiresAt < now) continue;
-      const r = conn().db.prepare('INSERT OR IGNORE INTO write_tokens (token, hguid, account_id, cvt, expires_at) VALUES (?, ?, ?, ?, ?)')
-        .run(t.token, t.hguid, t.accountId, t.cvt, t.expiresAt);
-      counts.tokens += Number(r.changes);
-    }
-    const insChunk = conn().db.prepare('INSERT OR IGNORE INTO chunks (hguid, file_id, size, sha1, batch_fguid, stored_at) VALUES (?, ?, ?, ?, ?, ?)');
-    for (const c of Object.values(old.chunks ?? {})) counts.chunks += Number(insChunk.run(c.hguid, c.fileId, c.size, c.sha1, c.batchFguid, c.storedAt).changes);
-    const insBlob = conn().db.prepare('INSERT OR IGNORE INTO blobs (hguid, name, size, sha256, updated_at) VALUES (?, ?, ?, ?, ?)');
-    for (const b of Object.values(old.blobs ?? {})) counts.blobs += Number(insBlob.run(b.hguid, b.name, b.size, b.sha256, b.updatedAt).changes);
-    if (old.cvtVersion && old.cvtVersion > cvtVersion) { cvtVersion = old.cvtVersion; s.setMeta.run('cvt_version', String(cvtVersion)); }
-  });
-  let target = file + '.migrated';
-  if (fs.existsSync(target)) target = `${file}.${Date.now()}.migrated`;
-  fs.renameSync(file, target);
-  fsyncDir(dataDir());
-  console.log(`[bz-emulator] migrated ${path.basename(file)} → ${path.basename(dbFile())}: ${counts.hosts} host(s), ${counts.chunks} chunk(s), ${counts.blobs} blob(s), ${counts.tokens} live token(s); old file kept as ${path.basename(target)}`);
 }
 
 // ---- hosts ----
@@ -331,20 +246,17 @@ function writeDurable(finalPath: string, bytes: Buffer, sync = true): string {
 // is written as ONE pack file, live-vault/<hguid>/packs/<id>.pack (the batch's new chunks
 // back to back), and each chunk row records (pack, off, size). A batch therefore costs: one
 // write, one file fsync, one rename, one directory fsync, one WAL commit, however many chunks
-// it carries. Rows with a NULL pack are the older one-file-per-chunk layout
-// (live-vault/<hguid>/<fileId>.bzff) and are still read.
+// it carries.
 //
 // BZ_VAULT_FSYNC=none skips the pack fsync (directory fsync and database commit stay). Only do
 // that if power loss is handled some other way (UPS, ZFS).
 const PACK_FSYNC = process.env.BZ_VAULT_FSYNC?.toLowerCase() !== 'none';
 
-const legacyChunkPath = (hguid: string, fileId: string): string => path.join(vaultDir(), hguid, fileId + '.bzff');
 const packPath = (hguid: string, pack: string): string => path.join(vaultDir(), hguid, 'packs', pack + '.pack');
 
 /** True if the bytes a row points at are on disk (size check only; reads stay cheap). */
-function chunkPresent(hguid: string, fileId: string, row: { size: number; pack: string | null; off: number | null }): boolean {
+function chunkPresent(hguid: string, row: { size: number; pack: string; off: number }): boolean {
   try {
-    if (row.pack === null) return fs.statSync(legacyChunkPath(hguid, fileId)).size === Number(row.size);
     return fs.statSync(packPath(hguid, row.pack)).size >= Number(row.off) + Number(row.size);
   } catch { return false; }
 }
@@ -413,7 +325,7 @@ export function storeChunks(hguid: string, batchFguid: string, chunks: IncomingC
       continue;
     }
     seen.set(key, { size: c.bytes.length, sha1: c.sha1 });
-    const ex = s.getChunk.get(hguid, c.fileId, c.stamp) as { size: number; sha1: string; pack: string | null; off: number | null } | undefined;
+    const ex = s.getChunk.get(hguid, c.fileId, c.stamp) as { size: number; sha1: string; pack: string; off: number } | undefined;
     if (!ex) { fresh.push(c); continue; }
     if (Number(ex.size) !== c.bytes.length || ex.sha1 !== c.sha1) {
       conflicts.push({ fileId: c.fileId, stamp: c.stamp, reason: `already stored with different content (stored ${ex.size} bytes sha1 ${ex.sha1.slice(0, 12)}, sent ${c.bytes.length} bytes sha1 ${c.sha1.slice(0, 12)})` });
@@ -421,7 +333,7 @@ export function storeChunks(hguid: string, batchFguid: string, chunks: IncomingC
     }
     duplicates++;
     // Identical re-upload: keep the row, but store the bytes again if they went missing on disk.
-    if (!chunkPresent(hguid, c.fileId, ex)) fresh.push(c);
+    if (!chunkPresent(hguid, ex)) fresh.push(c);
   }
   if (conflicts.length > 0) return { ok: false, conflicts };
   if (fresh.length === 0) return { ok: true, stored: 0, duplicates };
@@ -453,12 +365,11 @@ export function storeChunks(hguid: string, batchFguid: string, chunks: IncomingC
   return { ok: true, stored: fresh.length, duplicates };
 }
 
-/** `stamp` is the chunk header's 14-digit timestamp, or '' for a chunk stored before stamps keyed chunks. */
-export function readChunk(hguid: string, fileId: string, stamp = ''): Buffer | null {
-  const r = conn().st.getChunk.get(hguid, fileId, stamp) as { size: number; pack: string | null; off: number | null } | undefined;
+/** `stamp` is the chunk header's 14-digit timestamp. */
+export function readChunk(hguid: string, fileId: string, stamp: string): Buffer | null {
+  const r = conn().st.getChunk.get(hguid, fileId, stamp) as { size: number; pack: string; off: number } | undefined;
   if (!r) return null;
   try {
-    if (r.pack === null) return fs.readFileSync(legacyChunkPath(hguid, fileId));
     const fd = fs.openSync(packPath(hguid, r.pack), 'r');
     try {
       const buf = Buffer.allocUnsafe(Number(r.size));

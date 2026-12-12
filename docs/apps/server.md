@@ -13,10 +13,8 @@ itself up, and how to run it as a service. Sign-in modes are in
 |---|---|---|
 | `live.db` (+ `live.db-wal`, `live.db-shm` while running) | SQLite: hosts and escrowed keys, write tokens, one row per stored chunk, blob metadata | one transaction per upload batch, WAL, `synchronous=FULL` |
 | `live-vault/<hguid>/packs/<id>.pack` | the exact chunk bytes the client uploaded: one pack per accepted batch, chunks back to back; each chunk row stores `(pack, off, size)` | temp file, one fsync, rename, directory fsync, then the rows commit |
-| `live-vault/<hguid>/<fileId>.bzff` | chunks stored by earlier server versions (one file per chunk); still read | as before |
 | `live-vault/<hguid>/blobs/…` | envelope, meta, catalog segments | same |
 | `auth.json` | owner or users, password hashes, TOTP seeds, sessions | whole file, atomic rename |
-| `live.json.migrated` | the old JSON database, kept after the SQLite migration | none (read-only record) |
 
 Do not copy `live.db` with `cp` while the server runs: use the backup command below.
 
@@ -57,19 +55,6 @@ the unit of rejection; accepting the rest would make the client believe the conf
 was stored.) The Rust client shows it as a refused batch: `HTTP 409 conflict (chunk …)`.
 
 The Rust engine takes each path's fileIds from its index (`path_file_ids` in `index.rs`) and a fresh upload stamp for every planned version (`next_upload_stamp`, strictly rising). A lost acknowledgment makes it re-plan the file under a new stamp on the next pass, so a 409 from its own retry cannot loop.
-
-## Upgrading from `live.json`
-
-On first start with the new server, if `$BZ_DATA_DIR/live.json` exists, the server imports it into
-`live.db` in one transaction (hosts, unexpired write tokens, chunk and blob records, the cvt
-version), logs the counts, and renames the file to `live.json.migrated` (with a timestamp if one
-already exists). If the process dies after the import commits but before the rename, the next
-start imports again; rows already present win, so nothing is overwritten. A `live.json` that is
-not valid JSON stops the server with a clear message and is left alone: starting empty next to an
-existing vault would orphan every chunk. Nothing in the vault moves.
-
-Rolling back: stop the server, put the old `live.json.migrated` back as `live.json` and use the
-previous version. Anything uploaded after the migration is only in `live.db`.
 
 ## Backing up the server
 

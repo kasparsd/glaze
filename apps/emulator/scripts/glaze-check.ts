@@ -202,7 +202,7 @@ try {
   check((await comb(undefined, [['dstfilename', 'bz_comb_20261207_1.bzcf'], ['bzdata', combBody]])).status === 401, 'upload_bzcomb without a token is refused');
   check((await comb(tA, [['dstfilename', '../etc/passwd'], ['bzdata', combBody]])).status === 400, 'upload_bzcomb refuses a name that is not bz_comb_YYYYMMDD_N.bzcf');
   check((await comb(tA, [['dstfilename', 'bz_comb_20261207_1.bzcf']])).status === 400, 'upload_bzcomb refuses a request with no bzdata');
-  check((await getChunk(glaze, null)).status === 404, 'a request without a timestamp finds no chunk stored under one');
+  check((await getChunk(glaze, null)).status === 400, 'a request without a timestamp is a bad request');
   check((await getChunk(glaze, '20250101000000')).status === 404, 'an unknown timestamp finds nothing');
   check((await getChunk(glaze, 'yesterday')).status === 400, 'a malformed timestamp is a bad request');
 

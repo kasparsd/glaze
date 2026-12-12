@@ -390,10 +390,9 @@ r.post('/glaze/v1/get_chunk', (req: Request, res: Response) => {
   const t = live.writeToken(b.authToken);
   if (!t || t.hguid !== b.hguid) return b2Error(res, 401, 'bad_auth_token', 'invalid or expired bz_auth_token');
   if (!b.fileId || !/^[0-9a-f]{16}$/.test(b.fileId)) return b2Error(res, 400, 'bad_request', 'fileId must be 16 lowercase hex');
-  // `timestamp` is the chunk header's 14 digits; a version of a path is told apart by it. A
-  // request without one names a chunk stored before chunks were keyed by timestamp.
-  if (b.timestamp !== undefined && !/^[0-9]{14}$/.test(b.timestamp)) return b2Error(res, 400, 'bad_request', 'timestamp must be 14 digits (YYYYMMDDHHMMSS)');
-  const bytes = live.readChunk(t.hguid, b.fileId, b.timestamp ?? '');
+  // `timestamp` is the chunk header's 14 digits; a version of a path is told apart by it.
+  if (typeof b.timestamp !== 'string' || !/^[0-9]{14}$/.test(b.timestamp)) return b2Error(res, 400, 'bad_request', 'timestamp must be 14 digits (YYYYMMDDHHMMSS)');
+  const bytes = live.readChunk(t.hguid, b.fileId, b.timestamp);
   if (!bytes) return b2Error(res, 404, 'not_found', 'no such chunk for this host');
   res.type('application/octet-stream').send(bytes);
 });
