@@ -168,7 +168,7 @@ impl Fixture {
 
     async fn publish(&self, now: i64) -> PublishReport {
         let at: DateTime<Utc> = DateTime::from_timestamp(now, 0).unwrap();
-        publish_pass(&self.ix, self.identity(), &keys().public_key, &self.log, at)
+        publish_pass(&self.ix, self.identity(), &keys().public_key, &self.log, false, at)
             .await
             .unwrap()
     }
