@@ -1002,7 +1002,7 @@ mod tests {
         let gone = AtomicBool::new(false);
         let stop = || {
             // After the first accept the user pauses.
-            if wire.inner.lock().unwrap().finished.len() >= 1 {
+            if !wire.inner.lock().unwrap().finished.is_empty() {
                 gone.store(true, Ordering::SeqCst);
             }
             gone.load(Ordering::SeqCst)
