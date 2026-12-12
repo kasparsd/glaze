@@ -19,5 +19,7 @@
   .g-select :global(.g-icon) { position: absolute; right: 9px; pointer-events: none; color: var(--text-2); }
   :global(.p-macos) select { box-shadow: 0 .5px 1px rgba(0,0,0,.12); }
   :global(.p-linux) select { border: 0; font-weight: 600; }
+  /* WinUI ComboBox: 160 px, 1px border darker at the bottom, chevron at the right. */
+  :global(.p-windows) select { min-width: 160px; font: inherit; color: var(--text); border-bottom-color: var(--control-border-bottom); }
   :global(.p-ios) select { background: transparent; border: 0; color: var(--text-2); text-align: right; padding-right: 22px; min-width: 0; }
 </style>

@@ -27,6 +27,8 @@
   const working = $derived(store.report.daemon.state === 'scanning' || store.report.daemon.state === 'uploading');
   const nowMs = $derived(store.now.getTime());
   const name = (n: string) => (p === 'macos' ? n : thisComputer(p === 'ios' ? 'macos' : p).name);
+  /** The Windows flyout shows the backup's own name; only the default (this computer's) name is localised to this PC. */
+  const winName = (n: string) => (n.startsWith('Mum') ? thisComputer('windows').name : n);
   /** With several backups, each backup's line opens it in Settings › Backups. */
   const several = $derived(p === 'macos' && backups.length > 1);
   const canRestore = $derived(store.report.backups.some((b) => b.registered && b.destination === 'glaze'));
@@ -42,10 +44,11 @@
     return s.detail;
   });
   /** "Mum's MacBook · Backed up 5 minutes ago"; progress replaces the waiting count while it runs. */
-  const macLine = (b: (typeof backups)[number]) => {
+  const progressLine = (b: (typeof backups)[number]) => {
     const line = backupDetailLine(b, nowMs);
-    return `${b.name} · ${working && b.pending > 0 && b.files > 0 ? `${line.split(' · ')[0]} · ${Math.floor(((b.files - b.pending) * 100) / b.files)}% done` : line}`;
+    return working && b.pending > 0 && b.files > 0 ? `${line.split(' · ')[0]} · ${Math.floor(((b.files - b.pending) * 100) / b.files)}% done` : line;
   };
+  const macLine = (b: (typeof backups)[number]) => `${b.name} · ${progressLine(b)}`;
   /** Problems the headline doesn't already name. */
   const macProblems = (b: (typeof backups)[number]) => backupProblems(b, working).filter((t) => t !== s.headline);
 
@@ -106,6 +109,69 @@
   {#if license.showsMenuLine(store.scenario)}{@render item('Unregistered · Support Glaze…', () => onlicense?.())}{/if}
   {@render item('Settings…', () => onbackups?.(), false, '⌘,')}
   {@render item(L.quit, undefined, false, '⌘Q')}
+</div>
+{:else if p === 'windows'}
+<!-- Windows (WinUI scaffold: apps/glaze-windows/src/Glaze.App/Flyout/FlyoutWindow.xaml): a Subtitle headline, one block per
+     backup, bordered Fluent buttons (accent for the primary one), and a footer on the layer colour with Settings and Exit Glaze. -->
+{#snippet wbtn(icon: string, text: string, run?: () => void, disabled = false, accent = false)}
+  <button class="wbtn" class:accent {disabled} onclick={run}><Icon name={icon} size={16} />{text}</button>
+{/snippet}
+<div class="wmenu">
+  <header class="whead tone-{s.tone}">
+    <Icon name={s.icon} size={28} />
+    <div class="whead-text">
+      <strong>{s.headline}</strong>
+      <!-- MenuStatus.DetailOf: only what the headline and the backup lines don't already say. -->
+      {#if macDetail}<span>{macDetail}</span>{/if}
+    </div>
+  </header>
+
+  {#if backups.length}
+    <hr class="wdiv" />
+    <div class="wbackups">
+      {#each backups as b (b.name)}
+        <div class="wbackup">
+          <div class="wname">
+            <strong>{winName(b.name)}</strong>
+            {#if b.destination === 'backblaze'}<span class="wcap">Backblaze</span>{/if}
+          </div>
+          <span class="wline">{progressLine(b)}</span>
+          {#each macProblems(b) as t (t)}
+            <span class="wnote"><Icon name="alert-triangle" size={14} class="warn" />{t}</span>
+          {/each}
+          {#each absentDriveTexts(b) as t (t)}
+            <span class="wnote quiet"><Icon name="hard-drive" size={14} />{t}</span>
+          {/each}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if store.updateNeeded}<p class="wtext"><Icon name="download" size={14} />{updateGlazeNote}</p>{/if}
+  {#if store.message}
+    <p class="wtext" class:err={store.message.isError}>
+      <Icon name={store.message.isError ? 'x-circle' : 'check-circle'} size={14} />{store.message.text}
+    </p>
+  {/if}
+
+  <div class="wactions">
+    {#if kind === 'not-set-up'}{@render wbtn('user-plus', L.setUp, () => onsetup?.(), false, true)}
+    {:else if kind === 'needs-setup-finish'}{@render wbtn('list', L.finishSetup, () => onsetup?.('finish'), false, true)}
+    {:else if kind === 'moved'}{@render wbtn('refresh', L.takeOver, () => store.takeOver(), false, true)}
+    {:else if kind === 'daemon-stopped'}{@render wbtn('play', L.start, () => (store.incomplete ? onsetup?.('finish') : store.startService()), store.working, true)}
+    {:else if kind === 'needs-full-disk-access'}{@render wbtn('shield', L.openPrivacy, privacy, false, true)}
+    {:else if store.isPaused}{@render wbtn('play', L.resume, () => store.togglePause(), !store.canAct, true)}
+    {:else}{@render wbtn('upload-bar', store.working ? L.working : L.backUpNow, () => store.backUpNow(), !store.canAct, true)}
+    {/if}
+    {#if kind === 'needs-full-disk-access'}{@render wbtn('upload-bar', L.backUpNow, () => store.backUpNow(), !store.canAct)}{/if}
+    {#if !store.isPaused && !['not-set-up', 'daemon-stopped', 'needs-setup-finish', 'moved'].includes(kind)}{@render wbtn('pause-bars', L.pause, () => store.togglePause(), !store.canAct)}{/if}
+    {@render wbtn('rotate-ccw', L.restore, () => (onrestore ? onrestore() : store.restoreFile()), !canRestore)}
+    {#if store.pendingKey}{@render wbtn('key', L.showKey, () => onsetup?.('new-key'))}{/if}
+  </div>
+  <footer class="wfoot">
+    {@render wbtn('settings', 'Settings', () => onbackups?.())}
+    {@render wbtn('power', L.quit)}
+  </footer>
 </div>
 {:else}
 <div class="menu">
@@ -230,10 +296,41 @@
   .item:hover:not(:disabled) kbd { color: inherit; }
   .tick { width: 16px; flex: none; }
 
-  :global(.p-windows) .row { padding: 8px 10px; border-radius: 4px; }
-  :global(.p-windows) .row:hover { background: var(--bg-hover); color: var(--text); }
-  :global(.p-windows) .row:hover :global(.g-icon), :global(.p-windows) .row:hover kbd { color: var(--text-2); }
-  :global(.p-windows) .primary { border-radius: 4px; padding: 9px 0; }
+  /* Windows: WinUI controls, see the .wmenu block. */
+  .wmenu { display: flex; flex-direction: column; width: 100%; border-radius: var(--r-pop); overflow: hidden; font-size: 14px; }
+  .whead { display: flex; align-items: flex-start; gap: 12px; padding: 16px 16px 12px; }
+  .whead > :global(.g-icon) { color: var(--tone); width: 28px; height: 28px; }
+  .whead-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .whead-text strong { font-size: 20px; font-weight: 600; line-height: 28px; }
+  .whead-text span { color: var(--text-2); line-height: 20px; }
+  .wdiv { border: 0; border-top: 1px solid var(--separator-strong); margin: 0 16px; }
+  .wbackups { display: flex; flex-direction: column; padding: 4px 0; }
+  .wbackup { display: flex; flex-direction: column; gap: 2px; padding: 10px 16px; }
+  .wname { display: flex; align-items: baseline; gap: 8px; }
+  .wname strong { font-weight: 600; }
+  .wcap { font-size: 12px; color: var(--text-2); }
+  .wline { color: var(--text-2); line-height: 20px; }
+  .wnote { display: flex; align-items: flex-start; gap: 8px; margin-top: 2px; line-height: 20px; }
+  .wnote :global(.g-icon) { flex: none; margin-top: 3px; }
+  .wnote :global(.warn) { color: var(--warn); }
+  .wnote.quiet { color: var(--text-2); }
+  .wtext { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 4px 16px 8px; line-height: 20px; color: var(--text-2); }
+  .wtext :global(.g-icon) { flex: none; margin-top: 3px; color: var(--ok); }
+  .wtext.err :global(.g-icon) { color: var(--error); }
+  .wactions { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px 12px; }
+  /* The layer colour of Windows' own flyouts, with a divider above. */
+  .wfoot { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px; background: var(--layer); border-top: 1px solid var(--separator-strong); }
+  /* A Fluent Button: subtle fill, 1px border darker at the bottom edge, 4px corners. The accent one is the primary command. */
+  .wbtn {
+    display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 32px; padding: 0 11px;
+    border-radius: 4px; border: 1px solid var(--control-border); border-bottom-color: var(--control-border-bottom);
+    background: var(--control-bg); color: var(--text); font-size: 14px; line-height: 20px; text-align: left;
+  }
+  .wbtn:hover { background: var(--control-bg-hover); }
+  .wbtn:disabled { color: var(--text-3); background: var(--control-bg-disabled); border-color: var(--control-border); opacity: 1; }
+  .wbtn.accent:disabled { background: var(--accent-disabled); color: var(--accent-text-disabled); border-color: transparent; }
+  .wbtn.accent { justify-content: center; padding: 0 11px; background: var(--accent); color: var(--accent-text); border-color: rgba(255,255,255,.08); border-bottom-color: rgba(0,0,0,.4); gap: 8px; }
+  .wbtn.accent:hover { filter: brightness(1.08); background: var(--accent); }
   :global(.p-linux) .row { padding: 8px 10px; }
   :global(.p-linux) .row:hover { background: var(--bg-hover); color: var(--text); }
   :global(.p-linux) .row:hover :global(.g-icon), :global(.p-linux) .row:hover kbd { color: var(--text-2); }

@@ -3,7 +3,7 @@
    * Restore is the moment of truth. Optimise for: find it fast (search or
    * browse), pick the right version, get it back without overwriting anything.
    */
-  import { Badge, Button, Group, Icon, Row, Segmented, TextField } from '../../ui';
+  import { Badge, Button, Group, Icon, RadioButtons, Row, Segmented, SelectorBar, TextField } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { homePath, terms, usePlatform } from '../../model/platform';
   import type { FileNode } from '../../model/types';
@@ -50,6 +50,26 @@
 
 <PaneHeader title="Restore" subtitle="Get back any file from the last {store.account.retention}, including ones you deleted." />
 
+{#if p === 'windows'}
+  <!-- WinUI: an AutoSuggestBox (magnifier at its right end) and a SelectorBar for All files / Deleted. -->
+  <div class="toolbar">
+    <label class="suggest">
+      <input type="search" placeholder="Search backed-up files" aria-label="Search backed-up files" bind:value={query} />
+      <Icon name="search" size={14} />
+    </label>
+    <SelectorBar value={showDeleted} onchange={(v) => (showDeleted = v)} options={[{ value: 'all', label: 'All files' }, { value: 'deleted', label: 'Deleted' }]} />
+  </div>
+
+  <!-- BreadcrumbBar: text items with chevron separators, the root first. -->
+  <nav class="crumbs win" aria-label="Path">
+    <button onclick={() => { trail = []; query = ''; }}>Backed-up files</button>
+    {#each trail as seg, i (i)}
+      <Icon name="chevron-right" size={10} />
+      <button onclick={() => (trail = trail.slice(0, i + 1))}>{seg}</button>
+    {/each}
+    {#if query}<span class="hint">· results for “{query}”</span>{/if}
+  </nav>
+{:else}
 <div class="toolbar">
   <div class="search"><TextField icon="search" placeholder="Search backed-up files" bind:value={query} /></div>
   <Segmented value={showDeleted} onchange={(v) => (showDeleted = v)} options={[{ value: 'all', label: 'All files' }, { value: 'deleted', label: 'Deleted' }]} />
@@ -63,6 +83,7 @@
   {/each}
   {#if query}<span class="hint">· results for “{query}”</span>{/if}
 </nav>
+{/if}
 
 <div class="split">
   <div class="list">
@@ -72,10 +93,10 @@
         subtitle={query ? homePath(p, e.path) : e.node.kind === 'file' ? `${f.bytes(e.node.bytes ?? 0)} · ${f.dateTime(e.node.modified!)}` : `${e.node.children?.length ?? 0} items`}
         icon={icon(e.node)}
         selected={e.node.name === selected}
-        chevron={e.node.kind === 'folder'}
+        chevron={p !== 'windows' && e.node.kind === 'folder'}
         onclick={() => open(e)}
       >
-        {#snippet trailing()}{#if e.node.deleted}<Badge tone="warn">Deleted</Badge>{/if}{/snippet}
+        {#snippet trailing()}{#if e.node.deleted}{#if p === 'windows'}<span class="del">Deleted</span>{:else}<Badge tone="warn">Deleted</Badge>{/if}{/if}{/snippet}
       </Row>
     {:else}
       <p class="empty">No matching files.</p>
@@ -89,15 +110,23 @@
         <strong>{file.name}</strong>
         <span>{homePath(p, trail)}</span>
       </div>
+      {#if p === 'windows'}
+        <!-- RadioButtons: one per version. -->
+        <h3 class="versions">Versions ({file.versions?.length ?? 0})</h3>
+        <RadioButtons label="Versions" value={version}
+          onchange={(v) => { version = v; restored = false; }}
+          options={(file.versions ?? []).map((v, i) => ({ value: v.id, label: i === 0 ? `Latest · ${f.dateTime(v.at)}` : f.dateTime(v.at) }))} />
+      {:else}
       <Group title="Versions ({file.versions?.length ?? 0})">
         {#each file.versions ?? [] as v, i (v.id)}
           <Row title={i === 0 ? `Latest · ${f.dateTime(v.at)}` : f.dateTime(v.at)} subtitle={f.bytes(v.bytes)} selected={version === v.id} onclick={() => { version = v.id; restored = false; }} />
         {/each}
       </Group>
+      {/if}
       {#if restored}
         <p class="done"><Icon name="check-circle" size={14} /> Restored to Downloads › Glaze Restores. <a href="#reveal">{terms[p].revealIn}</a></p>
       {:else}
-        <Button variant="primary" icon="download" full onclick={() => (restored = true)}>Restore to Downloads</Button>
+        <Button variant="primary" icon={p === 'windows' ? undefined : 'download'} full onclick={() => (restored = true)}>Restore to Downloads</Button>
         <p class="fine">Restored files never overwrite what’s on your computer.</p>
       {/if}
     {:else}
@@ -124,5 +153,20 @@
   .fine { margin: 0; text-align: center; font-size: var(--fs-small); color: var(--text-2); }
   .done { margin: 0; display: flex; gap: 6px; align-items: center; color: var(--ok); font-size: var(--fs-small); flex-wrap: wrap; }
   .done a { color: var(--accent); text-decoration: none; }
+  .suggest { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 11px; border-radius: 4px; background: var(--control-bg); border: 1px solid var(--control-border); border-bottom-color: var(--text-3); color: var(--text-2); }
+  .suggest:focus-within { border-bottom: 2px solid var(--accent); }
+  .suggest input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font: inherit; color: var(--text); }
+  .suggest input::placeholder { color: var(--text-2); }
+  .crumbs.win button { font-size: 14px; }
+  .crumbs.win :global(.g-icon) { color: var(--text-2); }
+  .del { color: var(--warn); font-size: var(--fs); }
+  .versions { margin: 4px 0 -4px; font-size: var(--fs-head); font-weight: 600; }
+  :global(.p-windows) .toolbar { align-items: center; }
+  :global(.p-windows) .list { align-self: start; max-height: 360px; }
+  .detail :global(.g-radios) { max-height: 200px; overflow: auto; }
+  :global(.p-windows) .list { padding: 4px; background: var(--bg-group); box-shadow: 0 0 0 1px var(--border); }
+  :global(.p-windows) .list :global(.g-row) { min-height: 48px; padding: 6px 12px; gap: 12px; background: transparent; box-shadow: none; }
+  :global(.p-windows) .list > :global(.g-row + .g-row) { box-shadow: none; }
+  :global(.p-windows) .file-head strong { font-size: var(--fs); }
   .detail :global(.g-group .body) { max-height: 220px; overflow: auto; }
 </style>

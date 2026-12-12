@@ -62,6 +62,13 @@
     'list': 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
     'heart': 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.2l7.8-7.7 1-1.1a5.5 5.5 0 0 0 0-7.8Z',
     'mail': 'M3 5h18v14H3zM3 6l9 7 9-7',
+    // Windows glyphs (Segoe Fluent Icons look): hamburger, flat drive, two-bar pause, upload to a line, chevron up.
+    'menu': 'M3 6h18M3 12h18M3 18h18',
+    'drive': 'M3 9.5A1.5 1.5 0 0 1 4.5 8h15A1.5 1.5 0 0 1 21 9.5v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 14.5ZM6.5 12h3',
+    'pause-bars': 'M6.5 5h2.5a.5.5 0 0 1 .5.5v13a.5.5 0 0 1-.5.5H6.5a.5.5 0 0 1-.5-.5v-13a.5.5 0 0 1 .5-.5ZM15 5h2.5a.5.5 0 0 1 .5.5v13a.5.5 0 0 1-.5.5H15a.5.5 0 0 1-.5-.5v-13a.5.5 0 0 1 .5-.5Z',
+    'upload-bar': 'M12 20V8M6.5 13.5 12 8l5.5 5.5M5 4h14',
+    'pulse': 'M3 12h4l3-7 4 14 3-7h4',
+    'chevron-up': 'M6 15l6-6 6 6',
   };
 </script>
 

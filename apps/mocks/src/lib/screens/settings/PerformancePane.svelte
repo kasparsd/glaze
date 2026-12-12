@@ -17,6 +17,15 @@
 <PaneHeader title="Performance" subtitle="Glaze only reads files that changed, so it stays out of your way. Tune how hard it works when it does." />
 
 <Group title="Right now">
+  {#if p === 'windows'}
+    <!-- A SettingsCard: the CPU figure at its right, with the sparkline (Future, purely informational). -->
+    <Row title="Average CPU" subtitle={store.engine.phase === 'uploading' ? 'Uploading' : 'Idle, watching for changes'} icon="pulse">
+      {#snippet trailing()}
+        <Sparkline values={cpu} max={25} width={140} height={32} />
+        <strong class="cpu">{avg.toFixed(1)}%</strong>
+      {/snippet}
+    </Row>
+  {:else}
   <div class="live">
     <div>
       <strong>{avg.toFixed(1)}%</strong>
@@ -24,14 +33,21 @@
     </div>
     <Sparkline values={cpu} max={25} width={220} height={40} />
   </div>
+  {/if}
 </Group>
 
-<Group title="Speed" footer={blurb[s.performance]}>
-  <Row title="When uploading" icon={icon('gauge')}>
+<Group title="Speed" footer={p === 'windows' ? undefined : blurb[s.performance]}>
+  <Row title="When uploading" subtitle={p === 'windows' ? blurb[s.performance] : undefined} icon={icon('gauge')}>
     {#snippet trailing()}
-      <Segmented value={s.performance} onchange={(v) => (s.performance = v)} options={[
-        { value: 'gentle', label: 'Gentle' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' },
-      ]} />
+      {#if p === 'windows'}
+        <Select value={s.performance} onchange={(v) => (s.performance = v)} options={[
+          { value: 'gentle', label: 'Gentle' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' },
+        ]} />
+      {:else}
+        <Segmented value={s.performance} onchange={(v) => (s.performance = v)} options={[
+          { value: 'gentle', label: 'Gentle' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' },
+        ]} />
+      {/if}
     {/snippet}
   </Row>
   <Row title="Limit upload speed" icon={icon('upload')}>
@@ -57,5 +73,6 @@
   .live div { display: flex; flex-direction: column; }
   .live strong { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .live span { color: var(--text-2); font-size: var(--fs-small); }
+  .cpu { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); min-width: 56px; text-align: right; }
   :global(.p-windows) .live { background: var(--bg-group); border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--border); }
 </style>

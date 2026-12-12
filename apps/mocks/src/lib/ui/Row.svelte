@@ -3,10 +3,12 @@
   import Icon from './Icon.svelte';
 
   let {
-    title, subtitle, icon, iconTone, chevron = false, onclick, selected = false, trailing, children,
+    title, subtitle, icon, iconTone, chevron = false, onclick, selected = false, nested = false, trailing, children,
   }: {
     title: string; subtitle?: string; icon?: string; iconTone?: string; chevron?: boolean;
-    onclick?: () => void; selected?: boolean; trailing?: Snippet; children?: Snippet;
+    onclick?: () => void; selected?: boolean;
+    /** Windows: a row inside a SettingsExpander, indented under its icon. */
+    nested?: boolean; trailing?: Snippet; children?: Snippet;
   } = $props();
 </script>
 
@@ -15,6 +17,7 @@
   class="g-row"
   class:clickable={!!onclick}
   class:selected
+  class:nested
   role={onclick ? 'button' : undefined}
   {onclick}
 >
@@ -51,7 +54,12 @@
   :global(.p-windows) .g-row { min-height: 64px; padding: 12px 16px; gap: 16px; }
   :global(.p-windows) .lead { color: var(--text); }
   :global(.p-windows) .lead :global(.g-icon) { width: 20px; height: 20px; }
-  :global(.p-windows) .subtitle { color: var(--text-2); }
+  /* A SettingsCard description wraps rather than truncating. */
+  :global(.p-windows) .subtitle { color: var(--text-2); white-space: normal; overflow: visible; }
+  :global(.p-windows) .g-row.nested { min-height: 52px; padding: 8px 16px 8px 52px; background: transparent; box-shadow: none; border-radius: 0; }
+  /* ListView selection: a subtle fill and the accent pill at the left edge. */
+  :global(.p-windows) .g-row.selected { position: relative; background: var(--bg-selected) !important; border-radius: 4px; }
+  :global(.p-windows) .g-row.selected::before { content: ''; position: absolute; left: 0; top: 50%; height: 16px; margin-top: -8px; width: 3px; border-radius: 2px; background: var(--accent); }
   :global(.p-linux) .g-row { min-height: 52px; padding: 8px 14px; gap: 12px; }
   :global(.p-linux) .lead { color: var(--text); }
   :global(.p-ios) .g-row { min-height: 44px; padding: 10px 16px; gap: 14px; }

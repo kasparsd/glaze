@@ -1,14 +1,18 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { usePlatform } from '../model/platform';
   let { title, footer, children, trailing }: { title?: string; footer?: string; children: Snippet; trailing?: Snippet } = $props();
+  /** Windows has no group footers: the text is a card's description. Where the caller hasn't moved it there, it sits under the label. */
+  const win = usePlatform() === 'windows';
 </script>
 
 <section class="g-group">
   {#if title || trailing}
     <header><h3>{title ?? ''}</h3>{#if trailing}{@render trailing()}{/if}</header>
   {/if}
+  {#if win && footer}<p class="footer top">{footer}</p>{/if}
   <div class="body">{@render children()}</div>
-  {#if footer}<p class="footer">{footer}</p>{/if}
+  {#if footer && !win}<p class="footer">{footer}</p>{/if}
 </section>
 
 <style>
@@ -24,6 +28,8 @@
   :global(.p-macos) .footer { padding: 0 10px; }
   :global(.p-windows) .g-group { gap: 4px; }
   :global(.p-windows) h3 { font-weight: 600; margin-bottom: 4px; }
+  :global(.p-windows) header { padding: 0 1px; }
+  :global(.p-windows) .footer.top { padding: 0 1px; margin: -2px 0 4px; }
   :global(.p-windows) .body { background: transparent; display: flex; flex-direction: column; gap: 3px; border-radius: 0; overflow: visible; }
   :global(.p-windows) .body > :global(.g-row) { background: var(--bg-group); border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--border) !important; }
   :global(.p-linux) .body { box-shadow: 0 0 0 1px var(--border), 0 1px 3px rgba(0,0,6,.06); }

@@ -41,7 +41,7 @@ Menu bar extra (Implemented), Restore Files window (Implemented), Settings windo
 
 ### Windows
 
-Tray flyout and Settings window. Not built yet.
+Tray flyout and Settings window, following the WinUI scaffold. Not built yet.
 
 | Light | Dark |
 |---|---|
@@ -123,7 +123,7 @@ The sidebar lists the app-wide panes, then one page per backup with its destinat
 
 ## Windows
 
-Not built yet: the engine and CLI run on Windows; native UI pending.
+Not built yet: the engine and CLI run on Windows. A WinUI 3 scaffold exists in `apps/glaze-windows` (fixture data only, no engine behind it yet), and these mocks follow it: WinUI controls throughout (bordered Buttons, InfoBadge, InfoBar, SettingsExpander, ComboBox, SelectorBar, BreadcrumbBar, RadioButtons). A new tray icon starts in the overflow (^) area on Windows 11 until the user pins it; the mocks draw it pinned.
 
 ### Tray flyout · Not built yet
 
@@ -135,9 +135,17 @@ Not built yet: the engine and CLI run on Windows; native UI pending.
 |---|---|---|---|
 | ![Backing up](mocks/windows/tray/backing-up.png)<br>Backing up | ![Needs attention](mocks/windows/tray/needs-attention.png)<br>Needs attention | ![Not set up](mocks/windows/tray/not-set-up.png)<br>Not set up | ![Backblaze upload](mocks/windows/tray/backblaze.png)<br>Backblaze upload |
 
+### Tray context menu · Not built yet
+
+Right-click on the tray icon opens a WinUI MenuFlyout with the same commands as the flyout (the state's primary command, Pause backups, Restore files…, then Settings and Exit Glaze).
+
+| Light | Dark |
+|---|---|
+| ![Tray context menu, light](mocks/windows/tray/context-menu.png) | ![Tray context menu, dark](mocks/windows/tray/context-menu-dark.png) |
+
 ### Settings window · Not built yet
 
-The same split as macOS: app-wide pages, then one page per backup.
+The same split as macOS: app-wide pages, then a Backups section with one item per backup.
 
 | Light | Dark |
 |---|---|

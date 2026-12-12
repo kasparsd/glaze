@@ -5,7 +5,7 @@
    * alert that confirms removal.
    */
   import { untrack } from 'svelte';
-  import { Icon, Select, Toggle } from '../../ui';
+  import { Expander, Icon, Row, Select, Toggle } from '../../ui';
   import { store } from '../../model/store.svelte';
   import { buttonLabel, osText, usePlatform } from '../../model/platform';
   import { modal } from '../../ui/modal';
@@ -71,20 +71,29 @@
           {/if}
           <h3>Destination</h3>
           <dl>
-            <div><dt>Type</dt><dd>{bb ? 'Backblaze' : 'Glaze server'}</dd></div>
-            {#if !bb}<div><dt>Server</dt><dd>{destinationName(b)}</dd></div>{/if}
+            {#if platform === 'windows'}
+              <div><dt>Type</dt><dd>{bb ? 'Backblaze' : `Glaze server · ${destinationName(b)}`}</dd></div>
+            {:else}
+              <div><dt>Type</dt><dd>{bb ? 'Backblaze' : 'Glaze server'}</dd></div>
+              {#if !bb}<div><dt>Server</dt><dd>{destinationName(b)}</dd></div>{/if}
+            {/if}
             <div><dt>Account</dt><dd>{b.account ?? '—'}</dd></div>
             <div><dt>{bb ? 'Last upload' : 'Last backup'}</dt><dd>{paused ? 'Paused' : backupDetailLine(b, nowMs).replace(/^(Backed up|Uploaded) /, '')}</dd></div>
             {#if !bb}
               <div><dt>Recovery key</dt><dd><button class="btn" onclick={() => onsetup?.('new-key')}>{label('New Recovery Key…')}</button></dd></div>
             {/if}
             <div><dt>Logs</dt><dd><button class="btn" onclick={() => store.openLogs()}>{label('Open Logs…')}</button></dd></div>
-            <div><button class="btn" onclick={() => onadd?.(b.name)}>{platform === 'windows' ? 'Copy to another destination' : 'Copy to Another Destination…'}</button></div>
+            {#if platform === 'windows'}
+              <div><dt>Copy to another destination<small>Back up the same folders somewhere else too.</small></dt><dd><button class="btn" onclick={() => onadd?.(b.name)}>Copy…</button></dd></div>
+            {:else}
+              <div><button class="btn" onclick={() => onadd?.(b.name)}>Copy to Another Destination…</button></div>
+            {/if}
           </dl>
 
-          <dl class="gap">
+          {#if platform === 'windows'}<h3>Schedule</h3>{/if}
+          <dl class="gap sched">
             <div>
-              <dt>Schedule <em>Future</em></dt>
+              <dt>{platform === 'windows' ? 'Back up' : 'Schedule'} <em>Future</em></dt>
               <dd><Select value={backupsView.schedule[b.name] ?? 'continuous'} onchange={(v) => (backupsView.schedule[b.name] = v as 'continuous' | 'daily' | 'manual')} options={[
                 { value: 'continuous', label: 'Continuously' }, { value: 'daily', label: 'Once a day' }, { value: 'manual', label: 'Manually' },
               ]} /></dd>
@@ -97,7 +106,21 @@
 
           <h3>Folders</h3>
           <!-- An editable list like System Settings': + chooses folders, − removes the selected one; each change is saved at once (`sources set`). -->
-          {#if b.sources.length}
+          {#if platform === 'windows' && b.sources.length}
+            <!-- WinUI SettingsExpander: a card per folder inside it, each with a Remove button; Add folder… is the expander's own control. -->
+            <Expander title="Folders in this backup" icon="folder">
+              {#snippet trailing()}<button class="btn" onclick={addFolder}>Add folder…</button>{/snippet}
+              {#each b.sources as s (s)}
+                {@const also = alsoIn(s, others)}
+                <Row nested title={shortPath(s)} subtitle={also || undefined}>
+                  {#snippet trailing()}
+                    <button class="btn" disabled={b.sources.length <= 1} title={b.sources.length <= 1 ? 'A backup needs at least one folder.' : undefined} onclick={() => (removingFolder = s)}>Remove</button>
+                  {/snippet}
+                </Row>
+              {/each}
+            </Expander>
+            <p class="foot">{bb ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.'}{#if b.sources.length <= 1}{' '}A backup needs at least one folder.{/if}</p>
+          {:else if b.sources.length}
             <ul class="folders" role="listbox" aria-label="Folders in this backup">
               {#each b.sources as s (s)}
                 {@const also = alsoIn(s, others)}
@@ -123,7 +146,11 @@
           <h3>Exclusions</h3>
           <p class="foot top">These apply to “{b.name}” only.</p>
           <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
-          <div class="actions"><button class="btn destructive" onclick={() => (backupsView.removing = true)}>{platform === 'windows' ? 'Remove backup' : 'Remove Backup…'}</button></div>
+          {#if platform === 'windows'}
+            <dl class="gap"><div><dt>Remove this backup<small>Files already uploaded stay where they are.</small></dt><dd><button class="btn" onclick={() => (backupsView.removing = true)}>Remove backup</button></dd></div></dl>
+          {:else}
+            <div class="actions"><button class="btn destructive" onclick={() => (backupsView.removing = true)}>Remove Backup…</button></div>
+          {/if}
       </div>
     {/if}
   </section>
@@ -196,6 +223,19 @@
   :global(.p-windows) dl { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 3px; }
   :global(.p-windows) dl > div { min-height: 52px; padding: 0 16px; border: 0; border-radius: var(--r-md); background: var(--bg-group); box-shadow: 0 0 0 1px var(--border); }
   :global(.p-windows) .btn, :global(.p-windows) .alert button { border-radius: 4px; }
+  /* A Fluent Button: 32px, subtle fill, 1px border darker at the bottom edge. */
+  :global(.p-windows) .btn { min-height: 32px; padding: 0 12px; font-size: 14px; border: 1px solid var(--control-border); border-bottom-color: var(--control-border-bottom); box-shadow: none; }
+  :global(.p-windows) .btn:disabled { opacity: .5; }
+  :global(.p-windows) dl > div { font-size: 14px; }
+  :global(.p-windows) small { font-size: var(--fs-small); }
+  :global(.p-windows) h3 { font-size: var(--fs-head); margin: 24px 1px 4px; }
+  :global(.p-windows) h3:first-child { margin-top: 4px; }
+  :global(.p-windows) dl.gap { margin-top: 24px; }
+  :global(.p-windows) dl.sched { margin-top: 0; }
+  :global(.p-windows) .foot { font-size: var(--fs-small); margin: 4px 1px 0; }
+  :global(.p-windows) .foot.top { margin: 0 1px 12px; }
+  :global(.p-windows) dt small { margin-top: 1px; }
+  :global(.p-windows) dl > div:has(small) { min-height: 64px; }
   :global(.p-windows) .alert { width: 380px; border-radius: 8px; }
   /* ContentDialog: action first, Cancel last. AdwAlertDialog: Cancel first. Both side by side. */
   :global(.p-windows) .alert, :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }

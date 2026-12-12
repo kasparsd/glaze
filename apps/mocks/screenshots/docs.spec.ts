@@ -72,6 +72,17 @@ function trayShot(platform: string, scenario: string, dark: boolean, file: strin
   });
 }
 
+/** Windows tray context menu crop: the open menu plus the taskbar under it. */
+function ctxShot(scenario: string, dark: boolean, file: string) {
+  shot(file, async (page) => {
+    await open(page, `windows/menu${q(scenario, dark)}`);
+    const frame = await box(stage(page));
+    const menu = await box(page.locator('.focus-stage .ctx').first());
+    const x = Math.max(frame.x, menu.x - pad * 3);
+    return { x, y: menu.y - pad, width: frame.x + frame.width - x, height: frame.y + frame.height - (menu.y - pad) };
+  });
+}
+
 /** A window, cropped to the window with a margin of desktop around it. */
 function windowShot(hash: string, file: string, before?: (page: Page) => Promise<void>) {
   shot(file, async (page) => {
@@ -145,6 +156,10 @@ windowShot(`macos/settings${q('multiple', true)}`, 'macos/settings/backups-dark.
 for (const p of ['windows', 'linux']) {
   for (const s of ['backed-up', 'backing-up', 'needs-attention', 'not-set-up', 'backblaze']) trayShot(p, s, false, `${p}/tray/${s}.png`);
   trayShot(p, 'backed-up', true, `${p}/tray/backed-up-dark.png`);
+  if (p === 'windows') {
+    ctxShot('backed-up', false, 'windows/tray/context-menu.png');
+    ctxShot('backed-up', true, 'windows/tray/context-menu-dark.png');
+  }
   const settings = `${p}/settings${q('multiple')}`;
   for (const label of ['General', 'Performance', 'Activity', 'Restore']) windowShot(settings, `${p}/settings/${label.toLowerCase()}.png`, openPane(label));
   windowShot(settings, `${p}/settings/backups.png`, openBackup());

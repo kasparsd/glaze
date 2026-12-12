@@ -29,6 +29,8 @@ export interface SurfaceNotes {
   notes: string[];
 }
 
+/** Windows: a WinUI 3 scaffold exists (apps/glaze-windows, fixture data only, no engine yet) and the mock follows it. */
+export const WIN_SCAFFOLD = 'Not implemented yet: a WinUI 3 scaffold exists in apps/glaze-windows (fixture data only, no engine behind it yet). This mock follows the scaffold.';
 export const NATIVE_PENDING = 'Not implemented yet: the engine and CLI run on Windows and Linux; native UI pending.';
 const IOS_PENDING = 'Not implemented yet: native UI pending. iOS would be a viewer of other computers; the engine has not been ported to iOS.';
 
@@ -108,18 +110,28 @@ export const notes: Record<Platform, Partial<Record<Surface, SurfaceNotes>>> = {
   windows: {
     menubar: {
       availability: 'not-implemented',
-      summary: NATIVE_PENDING,
+      summary: WIN_SCAFFOLD,
       notes: [
         aligned('the same eight states, backup rows, Backblaze wording and button set as the macOS menu.'),
-        'A notification-area flyout above the taskbar. Windows hides new tray icons in the overflow, so onboarding should ask to pin it. Sentence-case labels; Quit is “Exit Glaze”.',
+        'Follows apps/glaze-windows (Flyout/FlyoutWindow.xaml): a notification-area flyout above the taskbar, built from WinUI controls. Status glyph (28 px) with the headline in the Subtitle style (20 px semibold) and the detail under it; a block per backup (name in BodyStrong, “Backblaze” as plain caption text beside it, then the last backup, then problems as a warning glyph and text, never an InfoBar); the commands as full-width bordered Buttons (the state’s primary command is the accent button), Pause backups and Restore files… below it; and a footer on the layer colour with Settings and Exit Glaze side by side. Sentence-case labels; Quit is “Exit Glaze”.',
+        'A new tray icon starts in the overflow (^) area on Windows 11 and stays there until the user pins it (Settings › Personalization › Taskbar), so onboarding should say where to find it and how to pin it. The mock draws the icon pinned, in the tray, for the showcase.',
         'Full Disk Access does not exist on Windows. Unreadable files read as “Needs attention” with the OS’s own wording.',
+      ],
+    },
+    menu: {
+      availability: 'not-implemented',
+      summary: WIN_SCAFFOLD,
+      notes: [
+        'Right-click on the tray icon (Flyout/ContextMenuHost.cs): a WinUI MenuFlyout with a Fluent glyph on each item: the state’s primary command (Back up now), Pause backups, Restore files…, a separator, Settings and Exit Glaze. Left click opens the flyout instead; in the mock, right-click the tray icon to open this menu.',
+        'Same commands and wording as the flyout. Items that don’t apply to the state are left out (no Pause before setup); Restore files… is dimmed until there is something to restore.',
       ],
     },
     settings: {
       availability: 'not-implemented',
-      summary: NATIVE_PENDING,
+      summary: WIN_SCAFFOLD,
       notes: [
-        'Windows 11 Settings-style window: NavigationView with an accent pill, settings cards. General, Performance, Activity and Restore apply to the app; under Backups there is an item per backup and Add backup. Pick the “Several backups” scenario.',
+        'Follows apps/glaze-windows (Settings/*.xaml): a WinUI NavigationView. The title bar has the pane-toggle (hamburger) button, the small app icon and “Glaze settings”. General, Performance, Activity and Restore apply to the app; the Backups section header lists one single-line item per backup (cloud glyph for Backblaze, drive glyph for a server or NAS) and “Add backup” with a + glyph. Warnings and counts on items are InfoBadges (a caution badge, a numeric badge). There is no search box. Pick the “Several backups” scenario.',
+        'Pages: Title-style heading (28 px semibold), BodyStrong section labels above SettingsCard groups; a group’s footer text is the card’s description. Toggle switches say On or Off beside them; choices of three or more (schedule, speed) are ComboBoxes; Notifications is one SettingsExpander holding the three switches. Activity issues are InfoBars (with a success InfoBar when nothing needs attention). Restore uses a SelectorBar (All files, Deleted), a BreadcrumbBar for the path, an AutoSuggestBox for search and RadioButtons for versions. A backup’s Folders are a SettingsExpander with a Remove button per folder and an Add folder… button.',
         'Each backup’s page has Destination, Folders and Exclusions as sections. Adding one runs the same setup steps as macOS in a dialog over the window, with boxed text fields, sentence-case labels and the primary button first.',
       ],
     },

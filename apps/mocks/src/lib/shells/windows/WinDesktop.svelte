@@ -4,14 +4,17 @@
   import TrayIcon from '../TrayIcon.svelte';
   import type { Status } from '../../model/status';
 
-  let { status, open = false, ontray, popover, children }: {
+  let { status, open = false, ontray, popover, menu, menuOpen = false, onmenu, children }: {
     status: Status; open?: boolean; ontray?: () => void; popover?: Snippet; children?: Snippet;
+    /** The tray icon's right-click menu, and whether it is up. */
+    menu?: Snippet; menuOpen?: boolean; onmenu?: () => void;
   } = $props();
 </script>
 
 <div class="win-desktop">
   {#if children}<div class="stage">{@render children()}</div>{/if}
   {#if popover && open}<div class="flyout">{@render popover()}</div>{/if}
+  {#if menu && menuOpen}<div class="ctx">{@render menu()}</div>{/if}
   <div class="taskbar">
     <div class="center">
       <span class="start"><i></i><i></i><i></i><i></i></span>
@@ -23,7 +26,8 @@
     </div>
     <div class="tray">
       <span class="tb small"><Icon name="chevron-down" size={14} class="up" /></span>
-      <button class="tb small" class:open onclick={ontray} aria-label="Glaze"><TrayIcon {status} size={16} /></button>
+      <!-- A new tray icon starts in the overflow (^) on Windows 11 until the user pins it; the mock draws it pinned. Right-click opens the context menu. -->
+      <button class="tb small" class:open={open || menuOpen} onclick={ontray} oncontextmenu={(e) => { e.preventDefault(); onmenu?.(); }} aria-label="Glaze"><TrayIcon {status} size={16} /></button>
       <span class="tb sys"><Icon name="wifi" size={15} /><Icon name="battery" size={17} /></span>
       <span class="clock"><span>14:02</span><span>08/12/2026</span></span>
     </div>
@@ -54,6 +58,10 @@
   .flyout {
     position: absolute; right: 12px; bottom: 60px; width: 360px; border-radius: var(--r-pop);
     background: var(--popover-bg); backdrop-filter: var(--blur); box-shadow: var(--shadow-pop); z-index: 3;
+  }
+  .ctx {
+    position: absolute; right: 78px; bottom: 56px; border-radius: var(--r-pop);
+    background: var(--popover-bg); box-shadow: var(--shadow-pop); z-index: 3;
   }
   .stage { position: absolute; inset: 0 0 48px; display: grid; place-items: center; }
 </style>

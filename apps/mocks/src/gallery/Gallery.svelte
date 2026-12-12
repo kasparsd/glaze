@@ -29,7 +29,7 @@
       showcase: a === 'showcase',
       icons: a === 'icons',
       access: a === 'access',
-      focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) ? b : 'menubar') as Surface } : null,
+      focus: platforms.includes(a as Platform) ? { platform: a as Platform, surface: (surfaces.includes(b as Surface) || b === 'menu' ? b : 'menubar') as Surface } : null,
       scenario: (params.get('scenario') ?? 'backed-up') as ScenarioId,
       dark: params.get('theme') === 'dark',
       step: params.get('step'),
@@ -158,7 +158,7 @@
             <span class="tag {platformAvailability[p] === 'implemented' ? 'implemented' : 'pending'}">{availabilityShort[platformAvailability[p]]}</span>
             <span class="what">{p === 'macos'
               ? 'Menu bar extra (Implemented), Restore Files window (Implemented) and Settings window (Implemented: backups, folders, recovery key, Remove Backup; General, Performance and Activity are Future).'
-              : p === 'windows' ? 'Tray flyout and Settings window. No native app yet.' : 'Top bar indicator and Preferences window. No native app yet.'}</span>
+              : p === 'windows' ? 'Tray flyout and Settings window, following the WinUI scaffold. No engine behind it yet.' : 'Top bar indicator and Preferences window. No native app yet.'}</span>
           </figcaption>
           <div class="show-stage" style:aspect-ratio="{showcaseSize.w} / {showcaseSize.h}">
             <Frame width={showcaseSize.w} height={showcaseSize.h}><Showcase platform={p} {dark} /></Frame>

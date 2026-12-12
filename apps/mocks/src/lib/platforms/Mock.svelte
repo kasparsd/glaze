@@ -1,20 +1,21 @@
 <script lang="ts" module>
   import type { Platform } from '../model/types';
   /** `setup` (the setup window) and `restore` are their own surfaces on macOS only; the others open setup as a dialog over Settings. */
-  export type Surface = 'menubar' | 'setup' | 'settings' | 'restore';
+  export type Surface = 'menubar' | 'setup' | 'settings' | 'restore' | 'menu';
 
   /** Natural pixel size of each mock, before the gallery scales it to fit. */
   export const mockSize = (p: Platform) => (p === 'ios' ? { w: 417, h: 876 } : { w: 1180, h: 760 });
 
   export const surfaceLabel: Record<Platform, Record<Surface, string>> = {
-    macos: { menubar: 'Menu bar extra', setup: 'Setup window', settings: 'Settings window', restore: 'Restore Files window' },
-    windows: { menubar: 'Tray flyout', setup: 'Setup', settings: 'Settings window', restore: 'Restore' },
-    linux: { menubar: 'Top bar indicator', setup: 'Setup', settings: 'Preferences window', restore: 'Restore' },
-    ios: { menubar: 'Home screen widget', setup: 'Sign-in', settings: 'Companion app', restore: 'Restore' },
+    macos: { menubar: 'Menu bar extra', setup: 'Setup window', settings: 'Settings window', restore: 'Restore Files window', menu: '' },
+    windows: { menubar: 'Tray flyout', setup: 'Setup', settings: 'Settings window', restore: 'Restore', menu: 'Tray context menu' },
+    linux: { menubar: 'Top bar indicator', setup: 'Setup', settings: 'Preferences window', restore: 'Restore', menu: '' },
+    ios: { menubar: 'Home screen widget', setup: 'Sign-in', settings: 'Companion app', restore: 'Restore', menu: '' },
   };
 
   /** The surfaces each platform has a mock for. */
-  export const surfacesOf = (p: Platform): Surface[] => (p === 'macos' ? ['menubar', 'setup', 'settings', 'restore'] : ['menubar', 'settings']);
+  export const surfacesOf = (p: Platform): Surface[] =>
+    p === 'macos' ? ['menubar', 'setup', 'settings', 'restore'] : p === 'windows' ? ['menubar', 'menu', 'settings'] : ['menubar', 'settings'];
 </script>
 
 <script lang="ts">
@@ -40,6 +41,7 @@
   import RestoreBrowser from '../screens/RestoreBrowser.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
   import DesktopSettings from '../screens/settings/DesktopSettings.svelte';
+  import WinContextMenu from '../screens/WinContextMenu.svelte';
   import GnomeDesktop from '../shells/linux/GnomeDesktop.svelte';
 
   let { platform, surface, dark = false, pane, onpane, onsurface }: {
@@ -51,6 +53,8 @@
   providePlatform(platform);
 
   let trayOpen = $state(true);
+  /** Windows: the tray icon's right-click menu. The flyout (left click) and the menu close each other. */
+  let ctxOpen = $state(false);
   const s = $derived(status(platform));
   const desktops = { macos: MacDesktop, windows: WinDesktop, linux: GnomeDesktop };
   const Desktop = $derived(platform === 'ios' ? null : desktops[platform]);
@@ -104,7 +108,14 @@
       {#if surface === 'menubar'}<IosWidgetHome onopen={() => onsurface?.('settings')} />{:else}<IosApp />{/if}
     </Phone>
   {:else if Desktop}
-    {#if surface === 'menubar'}
+    {#if platform === 'windows' && (surface === 'menubar' || surface === 'menu')}
+      <WinDesktop status={s} open={surface === 'menubar' && trayOpen} menuOpen={surface === 'menu' || ctxOpen}
+        ontray={() => { ctxOpen = false; if (surface === 'menu') onsurface?.('menubar'); else trayOpen = !trayOpen; }}
+        onmenu={() => { trayOpen = false; if (surface === 'menu') onsurface?.('menubar'); else ctxOpen = !ctxOpen; }}>
+        {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onbackups={openBackups} onadd={() => addBackup()} onupdates={() => open('updates')} onlicense={() => open('license')} />{/snippet}
+        {#snippet menu()}<WinContextMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onsettings={() => { ctxOpen = false; openBackups(); }} />{/snippet}
+      </WinDesktop>
+    {:else if surface === 'menubar'}
       <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
         {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={openRestore} onbackups={openBackups} onadd={() => addBackup()} onupdates={() => open('updates')} onlicense={() => open('license')} />{/snippet}
       </Desktop>
