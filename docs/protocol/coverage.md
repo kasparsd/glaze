@@ -58,7 +58,7 @@ client's/web wire · **RE** = reconstructed from static analysis / public RE, no
 | `upload_bzcomb` / `upload_backup_state_extras` / `ul_backup_state_extras` | **CAPTURED** and **LIVE** (sent by Glaze after each pass) |
 | `upload_to_vault` (medium files, 10 MiB parts) | **CAPTURED** and **LIVE** (P4, P5) |
 | `upload_metadata_archive` | **RE** |
-| Glaze-format chunk (`0x7d` payload) → pod `result="true"` | **LIVE** for the historical transport test. Glaze no longer writes it |
+| Glaze-format chunk (`0x7d` payload) → pod `result="true"` | **LIVE** for the historical transport test. Glaze no longer writes or reads it |
 | Glaze upload with the official envelope → catalog visibility → Backblaze restore | **LIVE**: P9, P10, P16, P17 |
 
 ## Restore (read)

@@ -34,16 +34,11 @@ pub const MF_INDEX_ENTRY: usize = 44;
 pub const MF_BZFF_HEADER: usize = 80;
 const BZEND: &str = "bzend";
 
-/// The flag byte in glaze's self-hosted payload.
-pub const BZFF_FLAG: u8 = 0x7d;
-
 /// The leading `q` of `qbzend`. The shared bzff codec includes this byte in the payload.
 pub const BZFF_PAYLOAD_TERMINATOR: u8 = 0x71;
 
 /// AES block size.
 pub const AES_BLOCK: usize = 16;
-/// Observed large-file encrypted payload length before `qbzend`, including the RSA envelope.
-pub const STD_CHUNK_CIPHERTEXT: usize = 3882 * 16;
 /// 80-byte header + 1 byte preceding "bzend" + "bzend"(5) + trailer(4).
 pub const CHUNK_OVERHEAD: usize = 80 + 1 + 5 + 4;
 
@@ -572,50 +567,10 @@ pub fn build_bzff_chunk_default(
     )
 }
 
-/// Prepend the 1-byte flag to a block-aligned body (codec-level parity with the TS reference's
-/// `framePayload`). For an uploadable payload use [`frame_upload_payload`], which also appends
-/// the required `0x71` terminator.
-pub fn frame_payload(flag: u8, ciphertext: &[u8]) -> Result<Vec<u8>> {
-    if !ciphertext.len().is_multiple_of(AES_BLOCK) {
-        return Err(BzError::Format(
-            "ciphertext must be a multiple of 16".into(),
-        ));
-    }
-    let mut out = Vec::with_capacity(1 + ciphertext.len());
-    out.push(flag);
-    out.extend_from_slice(ciphertext);
-    Ok(out)
-}
-
-/// The legacy self-hosted payload: `flag + IV + ciphertext + 0x71`.
-/// `iv_and_ciphertext` must be block-aligned (IV + AES-CBC output).
-pub fn frame_upload_payload(flag: u8, iv_and_ciphertext: &[u8]) -> Result<Vec<u8>> {
-    let mut out = frame_payload(flag, iv_and_ciphertext)?;
-    out.push(BZFF_PAYLOAD_TERMINATOR);
-    Ok(out)
-}
-
 /// Check for the leading `q` of the `qbzend` marker on the decoded payload.
 #[must_use]
 pub fn payload_is_terminated(payload: &[u8]) -> bool {
     payload.last() == Some(&BZFF_PAYLOAD_TERMINATOR)
-}
-
-/// Default size of the raw file slices used by glaze, independent of compression.
-pub const CHUNK_PLAINTEXT_DEFAULT: usize = (3882 * 16) - 16;
-
-/// Plaintext length of each raw slice for a large file.
-pub fn plan_chunks(plaintext_size: usize, chunk_plaintext: usize) -> Vec<usize> {
-    if plaintext_size <= chunk_plaintext {
-        return vec![plaintext_size];
-    }
-    let mut out = Vec::new();
-    let mut off = 0;
-    while off < plaintext_size {
-        out.push(chunk_plaintext.min(plaintext_size - off));
-        off += chunk_plaintext;
-    }
-    out
 }
 
 // ============================================================================
@@ -709,6 +664,15 @@ pub fn multipart(fields: &[(&str, &str)], files: &[MultipartFile]) -> Multipart 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test payload: a flag byte (`0x7d`) and a block-aligned body.
+    const BZFF_FLAG: u8 = 0x7d;
+    fn frame_payload(flag: u8, body: &[u8]) -> Result<Vec<u8>> {
+        assert!(body.len().is_multiple_of(AES_BLOCK));
+        let mut out = vec![flag];
+        out.extend_from_slice(body);
+        Ok(out)
+    }
     use chrono::TimeZone;
 
     fn when() -> DateTime<Utc> {
@@ -825,27 +789,6 @@ mod tests {
         assert_eq!(d.timestamp, "20261207225836");
         assert_eq!(d.payload, payload);
         assert_eq!(d.trailer, vec![1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn chunking_model() {
-        // bzff payload = 1 flag byte + ciphertext (whole 16-byte blocks); payload ≡ 1 (mod 16).
-        let ct = vec![0u8; 3882 * 16];
-        let payload = frame_payload(0, &ct).unwrap();
-        assert_eq!(payload.len(), 62113);
-        assert_eq!(payload.len() % 16, 1);
-        assert_eq!(payload[0], 0);
-        assert!(frame_payload(0, &[0u8; 17]).is_err()); // not 16-aligned
-        assert_eq!(STD_CHUNK_CIPHERTEXT, 62112);
-        assert_eq!(CHUNK_OVERHEAD, 90);
-
-        // large files split into standard-size plaintext chunks, remainder last; reassembly by order.
-        let cp = STD_CHUNK_CIPHERTEXT - 16; // 62096
-        assert_eq!(CHUNK_PLAINTEXT_DEFAULT, cp);
-        assert_eq!(plan_chunks(100, cp), vec![100]);
-        assert_eq!(plan_chunks(cp, cp), vec![cp]);
-        assert_eq!(plan_chunks(cp + 10, cp), vec![cp, 10]);
-        assert_eq!(plan_chunks(2 * cp, cp), vec![cp, cp]);
     }
 
     #[test]
@@ -998,18 +941,6 @@ mod tests {
         assert!(build_bzff_chunk_default(0, &"B".repeat(24), 1, "20261207225836", &p).is_err());
         assert!(build_bzff_chunk_default(0, &h, 1, "2026120722583x", &p).is_err());
         assert!(build_bzff_chunk(0, &h, 1, "20261207225836", "short", &p).is_err());
-    }
-
-    #[test]
-    fn upload_payload_is_flag_body_terminator() {
-        let p = frame_upload_payload(BZFF_FLAG, &[9u8; 32]).unwrap();
-        assert_eq!(p.len(), 1 + 32 + 1);
-        assert_eq!((p[0], *p.last().unwrap()), (BZFF_FLAG, 0x71));
-        assert!(payload_is_terminated(&p));
-        assert!(!payload_is_terminated(
-            &frame_payload(BZFF_FLAG, &[9u8; 32]).unwrap()[..33]
-        ));
-        assert!(frame_upload_payload(BZFF_FLAG, &[0u8; 17]).is_err());
     }
 
     #[test]

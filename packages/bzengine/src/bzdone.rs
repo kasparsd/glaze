@@ -713,8 +713,8 @@ impl Index {
     /// Log a new modification time on a file whose bytes did not change: a `=` line with flags
     /// `dp-` (CONFIRMED, capture), the path's own fileId and the fguid of its latest upload,
     /// the new time, the SHA-1 and size unchanged. Nothing is uploaded. Returns whether a line
-    /// was written: not for a version in the older Glaze payload, a large file (no whole-file
-    /// hash line to point at) or a path with no recorded upload.
+    /// was written: not for a large file (no whole-file hash line to point at) or a path with no
+    /// recorded upload.
     ///
     /// # Errors
     /// On a database error.
@@ -746,11 +746,7 @@ impl Index {
         // from the official client (`inherit` keeps no chunk rows), from the log line that
         // uploaded it (the official client does the same: it names the old line's fguid).
         let target = match chunks.first() {
-            Some(chunk)
-                if chunks.len() == 1
-                    && chunk.sealed_key.len() == crate::index::NATIVE_VERSION_TAG_SIZE
-                    && !chunk.batch_fguid.is_empty() =>
-            {
+            Some(chunk) if chunks.len() == 1 && !chunk.batch_fguid.is_empty() => {
                 file_fguid(&chunk.batch_fguid, chunk.file_id, &chunk.stamp)
             }
             Some(_) => return Ok(false),

@@ -17,9 +17,7 @@
 //! [`MAX_BLOAT_ITERATIONS`] times; then the pass fails with an error and sends nothing
 //! ([`build_not_smaller`]; CONFIRMED in the official client's log, "NOW_BLOATING", and in its
 //! code, `cmp iteration, 0x32`). As in the official client, the bloat lines are lines of the local
-//! file, in the position they were added ([`bzdone`] keeps them as log rows). Earlier Glaze
-//! builds kept them apart in the index and always at the end of the comb; those are moved into
-//! the log once ([`Index::move_bloat_into_log`]), which leaves the bytes sent unchanged.
+//! file, in the position they were added ([`bzdone`] keeps them as log rows).
 //!
 //! **A non-clean file check is information, not an order** (R22). It is logged and nothing is
 //! done about it, as in the official client outside a safety freeze; the instructions a reply
@@ -30,7 +28,7 @@
 //! makes the publication due, as an official pass always syncs.
 
 use crate::bzdone;
-use crate::index::{Index, NATIVE_VERSION_TAG_SIZE};
+use crate::index::Index;
 use crate::volumes::{self, Reported};
 use crate::{Error, Result};
 use bzkit::catalog::{self, Testimony, Verify, Volume};
@@ -87,8 +85,7 @@ pub struct Totals {
 impl Index {
     /// The files selected for backup, what is left of them, and when the last one went up. A file
     /// the server refused (rejected, retried every pass) is left like a pending one: the official
-    /// client counts everything not yet uploaded as remaining (R4). A file recorded in a legacy
-    /// format counts as left, as in [`Index::counts_backblaze`].
+    /// client counts everything not yet uploaded as remaining (R4).
     ///
     /// # Errors
     /// On a database error.
@@ -109,9 +106,7 @@ impl Index {
     ) -> Result<Totals> {
         use rusqlite::types::Value;
         let mut filter = String::new();
-        let mut params: Vec<Value> = vec![Value::Integer(
-            i64::try_from(NATIVE_VERSION_TAG_SIZE).unwrap_or(16),
-        )];
+        let mut params: Vec<Value> = Vec::new();
         for (prefix, keep) in include
             .into_iter()
             .map(|p| (p.to_string(), true))
@@ -128,9 +123,7 @@ impl Index {
         }
         let sql = format!(
             "WITH f AS (
-                SELECT size, deleted_at, updated_at,
-                       CASE WHEN state = 1 AND COALESCE(LENGTH(version_key), 0) != ?
-                            THEN 0 ELSE state END AS st
+                SELECT size, deleted_at, updated_at, state AS st
                 FROM files WHERE deleted_at IS NULL{filter}
              )
              SELECT COUNT(*), COALESCE(SUM(size), 0),
@@ -414,32 +407,6 @@ pub fn build_not_smaller(
 }
 
 impl Index {
-    /// Move the bloat lines an earlier build kept in the index (`bloat:<day>`, always at the end
-    /// of the comb) into the day's log, where the official client keeps them. The comb of a day
-    /// is the file plus those lines, so its bytes do not change. Returns how many lines moved.
-    ///
-    /// # Errors
-    /// On a database error.
-    pub fn move_bloat_into_log(&self) -> Result<usize> {
-        let rows: Vec<(String, String)> = self
-            .conn
-            .prepare_cached("SELECT k, v FROM done_meta WHERE k LIKE 'bloat:%' ORDER BY k")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut moved = 0;
-        let tx = self.begin()?;
-        for (key, text) in rows {
-            let day = key.trim_start_matches("bloat:");
-            for line in text.split_terminator('\n') {
-                self.append_done_line(day, line)?;
-                moved += 1;
-            }
-            self.set_done_meta(&key, None)?;
-        }
-        tx.commit()?;
-        Ok(moved)
-    }
-
     /// Add the bloat lines of a sent comb to its day's log.
     ///
     /// # Errors
@@ -477,9 +444,6 @@ pub async fn publish_pass(
 ) -> Result<PublishReport> {
     let mut report = PublishReport::default();
     let stamp = now.timestamp();
-    // Bloat lines an earlier build kept in the index join the log first (the comb's bytes do not
-    // change); the sync below then writes them into the day's file.
-    ix.move_bloat_into_log()?;
     if let Err(e) =
         bzdone::sync_files(ix, dir, true).and_then(|()| bzdone::check_not_shrunk(ix, dir))
     {
@@ -740,26 +704,6 @@ mod tests {
         assert_eq!((t.sel_files, t.sel_bytes), (2, 42));
         assert_eq!((t.remaining_files, t.remaining_bytes), (2, 42));
         assert_eq!(t.last_uploaded, None);
-    }
-
-    #[test]
-    fn bloat_an_older_build_kept_in_the_index_moves_into_the_log_once() {
-        let ix = Index::open_in_memory().unwrap();
-        ix.append_done_line("20261209", "5\t+\tfirst").unwrap();
-        let b1 = catalog::bloat_line("0123456789abcdef01234567", "003", Utc::now());
-        let b2 = catalog::bloat_line("0123456789abcdef01234567", "003", Utc::now());
-        ix.set_done_meta("bloat:20261209", Some(&format!("{b1}\n{b2}\n")))
-            .unwrap();
-        assert_eq!(ix.move_bloat_into_log().unwrap(), 2);
-        let rows: Vec<String> = ix
-            .done_lines()
-            .unwrap()
-            .into_iter()
-            .map(|(_, l)| l)
-            .collect();
-        assert_eq!(rows, ["5\t+\tfirst", b1.as_str(), b2.as_str()]);
-        assert_eq!(ix.done_meta("bloat:20261209").unwrap(), None);
-        assert_eq!(ix.move_bloat_into_log().unwrap(), 0, "moved once");
     }
 
     #[test]

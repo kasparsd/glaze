@@ -260,11 +260,7 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
             ));
         }
     }
-    let counts = if inputs.backblaze {
-        index.counts_backblaze()?
-    } else {
-        index.counts()?
-    };
+    let counts = index.counts()?;
     let last_backup_at = index.last_backup_at()?;
     // "Backed up" means a scan pass finished with nothing left to upload, not "something
     // uploaded recently": an unchanged Mac uploads nothing for days and is still healthy. An

@@ -1065,8 +1065,7 @@ impl LiveClient {
     /// `POST <b2_api_url>/glaze/v1/get_chunk {hguid, fileId (16 hex), timestamp (14 digits),
     /// authToken}` → bytes. The server keys a stored chunk by fileId plus the upload's
     /// timestamp (the chunk header's `YYYYMMDDHHMMSS`), the way an fguid does, because every
-    /// version of a path reuses its fileIds. `stamp` is empty for a chunk stored before that
-    /// keying (the request then omits `timestamp` and the server answers with the legacy row).
+    /// version of a path reuses its fileIds.
     pub async fn fetch_chunk(
         &self,
         hs: &HostSession,
@@ -1080,10 +1079,7 @@ impl LiveClient {
             ));
         }
         let url = join(&id.endpoints.b2_api_url, "glaze/v1/get_chunk");
-        let mut body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "authToken": hs.bz_auth_token});
-        if !stamp.is_empty() {
-            body["timestamp"] = json!(stamp);
-        }
+        let body = json!({"hguid": id.hguid, "fileId": format!("{file_id:016x}"), "timestamp": stamp, "authToken": hs.bz_auth_token});
         let (status, data) = self
             .send(
                 &url,

@@ -8,8 +8,7 @@
 //! **Transitional.** The official catalog is the `bz_done` log, uploaded inside `bz_comb` and read
 //! back by "inherit backup state". Recovery can't move onto it yet: `publish` now sends the
 //! `bz_comb`, but the official restore of a Glaze-written backup is not yet checked on
-//! production and the `inherit_backup_state_*` requests are not yet implemented by Glaze. This catalog stays, and covers data the official log can't (versions
-//! written with the older Glaze payload), until both captures land. See
+//! production and the `inherit_backup_state_*` requests are not yet implemented by Glaze. This catalog stays until both captures land. See
 //! docs/approach/protocol-parity.md, "Glaze-only endpoints".
 
 use crate::drives::{Drive, DriveCache};

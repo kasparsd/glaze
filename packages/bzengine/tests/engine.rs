@@ -180,7 +180,7 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
         chunk + bzkit::native::RECORD_FIXED_MAX + path.to_str().unwrap().len(),
     )
     .unwrap()]);
-    let preview = bzengine::upload::preview_backblaze(&ix, &opts).unwrap();
+    let preview = bzengine::upload::preview(&ix, &opts).unwrap();
     assert_eq!((preview.files, preview.chunks, preview.batches), (1, 2, 2));
     assert_eq!(preview.wire_bytes, 2 * max_batch_bytes as u64);
 
@@ -214,54 +214,11 @@ fn native_upload_batches_fit_the_bound_for_incompressible_slices() {
         let body = livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap();
         assert_eq!(body.len(), sealed.wire_len());
         assert!(body.len() <= max_batch_bytes);
-        assert!(body.len() > bzkit::pack::batch_wire_len([bzkit::pack::chunk_wire_len(chunk)]));
+        assert!(body.len() > bzkit::pack::batch_wire_len([chunk]));
         pod.accept(&body);
         commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
     }
     assert_eq!(ix.counts().unwrap().uploaded, 1);
-}
-
-/// Upload every pending file the way releases before the official envelope did: the Glaze
-/// payload (`0x7d ‖ IV ‖ AES-CBC(data)`), with the file key sealed with RSA-OAEP into the index.
-/// Nothing writes this any more; it stands in for chunks already stored by an older client.
-fn legacy_upload_pass(ix: &Index, pod: &mut Pod) {
-    const TS: &str = "20261207225836";
-    for (path, stat) in ix.pending().unwrap() {
-        let data = std::fs::read(&path).unwrap();
-        let fek = crypto::random_aes128_key();
-        let sealed_key = crypto::seal_fek(&fek, &keys().public_key).unwrap();
-        let sizes = [data.len() as u64];
-        let n = bzkit::pack::plan_upload(&sizes, 0, 1024, usize::MAX >> 40)
-            .unwrap()
-            .iter()
-            .map(|b| b.chunks.len() as u64)
-            .sum();
-        let first = ix.allocate_file_ids(n).unwrap();
-        let plan = bzkit::pack::plan_upload(&sizes, first, 1024, usize::MAX >> 40).unwrap();
-        for (pos, spec) in plan.iter().flat_map(|b| &b.chunks).enumerate() {
-            let end = spec.offset as usize + spec.len;
-            let plain = &data[spec.offset as usize..end];
-            let e = bzkit::pack::seal_chunk(spec, plain, &fek, pos.min(1), HGUID, TS).unwrap();
-            pod.store
-                .insert((spec.file_id, String::new()), e.chunk.clone());
-            ix.record_chunk(&bzengine::index::ChunkRecord {
-                file_id: spec.file_id,
-                path: path.clone(),
-                chunk_index: spec.chunk_index,
-                offset: spec.offset,
-                len: spec.len,
-                sealed_key: sealed_key.clone(),
-                content_sha1: e.content_sha1,
-                batch_fguid: "legacy".into(),
-                cvt: CVT.into(),
-                uploaded_at: 1,
-                stamp: String::new(),
-            })
-            .unwrap();
-        }
-        let sha1 = livewire::sha1(&data);
-        ix.mark_uploaded(&path, &stat, &sha1, &sealed_key).unwrap();
-    }
 }
 
 #[test]
@@ -322,56 +279,6 @@ fn self_hosted_upload_writes_the_official_envelope() {
 }
 
 #[test]
-fn old_glaze_payload_versions_still_restore_next_to_new_ones() {
-    let t = tree();
-    let ix = Index::open_in_memory().unwrap();
-    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
-    let mut pod = Pod::default();
-    legacy_upload_pass(&ix, &mut pod);
-    assert_eq!(ix.counts().unwrap().uploaded, 4);
-    let large = native(&t.root, "sub/large.bin");
-    let old = ix.latest_version(&key(&large)).unwrap();
-    assert_eq!(old[0].sealed_key.len(), 256);
-    for f in ["small.txt", "empty.bin", "sub/large.bin", "sub/notes.md"] {
-        let p = native(&t.root, f);
-        assert_eq!(restore(&ix, &pod, &p), std::fs::read(&p).unwrap(), "{f}");
-    }
-
-    // A changed file uploads in the new envelope, and the old version is still listed and
-    // restorable beside it, by its own version key.
-    std::fs::write(t.root.join("small.txt"), b"hello again, world").unwrap();
-    scan(&ix, std::slice::from_ref(&t.root), &excludes()).unwrap();
-    upload_pass(&ix, &mut pod, |_| false);
-    let small = key(&t.root.join("small.txt"));
-    assert_eq!(
-        restore(&ix, &pod, &t.root.join("small.txt")),
-        b"hello again, world"
-    );
-    let versions = ix.versions(&small).unwrap();
-    assert_eq!(versions.len(), 2);
-    let (new, older) = (&versions[0], &versions[1]);
-    assert_eq!(new.key.len(), 16);
-    assert_eq!(older.key.len(), 256);
-    let mut out = Vec::new();
-    bzengine::upload::restore_file_version(
-        &ix,
-        &small,
-        older,
-        &[keys().private_key.clone()],
-        |c| Ok(pod.chunk(c)),
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(out, b"hello world");
-    // The untouched files keep their legacy versions and still restore.
-    assert_eq!(
-        ix.latest_version(&key(&large)).unwrap(),
-        old,
-        "unchanged files aren't re-uploaded"
-    );
-}
-
-#[test]
 fn a_fresh_machine_restores_a_new_envelope_file_from_the_catalog() {
     use bzengine::catalog;
     use bzengine::drives::DriveCache;
@@ -410,54 +317,6 @@ fn a_fresh_machine_restores_a_new_envelope_file_from_the_catalog() {
     );
     assert!(!fresh.latest_version(&small).unwrap()[0].stamp.is_empty());
     assert!(fresh.allocate_file_ids(1).unwrap() > ix.max_chunk_file_id().unwrap().unwrap());
-}
-
-#[test]
-fn native_upload_requeues_an_unchanged_legacy_version_once() {
-    let t = tree();
-    let ix = Index::open_in_memory().unwrap();
-    let path = t.root.join("small.txt");
-    scan_paths(&ix, std::slice::from_ref(&path), &excludes()).unwrap();
-
-    let mut pod = Pod::default();
-    legacy_upload_pass(&ix, &mut pod);
-    let stored_path = key(&path);
-    let old = ix.latest_version(&stored_path).unwrap();
-    assert_eq!(old[0].sealed_key.len(), 256);
-    assert_eq!(restore(&ix, &pod, &path), b"hello world");
-    let next_file_id = ix.next_file_id().unwrap();
-    let opts = UploadOptions::default();
-    assert_eq!(bzengine::upload::preview(&ix, &opts).unwrap().files, 0);
-    assert_eq!(
-        bzengine::upload::preview_backblaze(&ix, &opts)
-            .unwrap()
-            .files,
-        1
-    );
-    assert_eq!(ix.latest_version(&stored_path).unwrap(), old);
-    assert_eq!(ix.next_file_id().unwrap(), next_file_id);
-
-    let mut job = UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts)
-        .unwrap()
-        .unwrap();
-    let fguid = livewire::fguid(HGUID, 0, CVT, chrono::Utc::now()).unwrap();
-    let sealed = job.seal(0, &HashSet::new()).unwrap();
-    pod.accept(&livewire::encode_bzmany2(&fguid, &sealed.entries).unwrap());
-    commit_batch(&ix, &sealed, &fguid, CVT, &HashSet::new()).unwrap();
-
-    assert_eq!(ix.counts_backblaze().unwrap().uploaded, 1);
-    assert_eq!(ix.counts_backblaze().unwrap().chunks, 2);
-    assert_eq!(
-        bzengine::upload::preview_backblaze(&ix, &opts)
-            .unwrap()
-            .files,
-        0
-    );
-    assert!(
-        UploadJob::plan_backblaze(&ix, HGUID, &keys().public_key, &opts)
-            .unwrap()
-            .is_none()
-    );
 }
 
 /// One upload pass to a pod that accepts everything. `backblaze` picks the planner; both
@@ -656,11 +515,7 @@ fn small_medium_and_large_files_are_planned_and_batched_with_the_tier_cutoffs() 
         for p in &paths {
             assert_eq!(restore(&ix, &pod, p), std::fs::read(p).unwrap());
         }
-        let c = if backblaze {
-            ix.counts_backblaze().unwrap()
-        } else {
-            ix.counts().unwrap()
-        };
+        let c = ix.counts().unwrap();
         assert_eq!((c.uploaded, c.pending, c.chunks), (5, 0, 8));
     }
 }

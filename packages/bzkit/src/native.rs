@@ -1,7 +1,7 @@
 //! Native Backblaze default-account bzff32x envelope.
 //!
-//! The caller supplies the inner bytes, including any file or catalog records. Backblaze's
-//! inner record format and server-side restore remain unverified.
+//! A chunk is `sealed_FEK(256) ‖ AES-128-CBC(zlib or stored record + file bytes) ‖ q`
+//! (docs/protocol/spec.md section 4). [`build_official_chunk`] writes it, [`open_bzff_chunk`] reads it.
 
 use crate::crypto;
 use crate::error::{BzError, Result};
@@ -33,69 +33,6 @@ fn compress(inner: &[u8], level: Compression) -> Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), level);
     encoder.write_all(inner)?;
     Ok(encoder.finish()?)
-}
-
-/// Wrap a single chunk's inner bytes in a native default-account bzff32x entry using a fresh
-/// AES key. Use [`build_bzff_chunk_with_key`] to share one file key across several chunks.
-pub fn build_bzff_chunk(
-    type_digit: u8,
-    hguid: &str,
-    file_id: u64,
-    timestamp: &str,
-    inner: &[u8],
-    public_key: &RsaPublicKey,
-) -> Result<Bzmany2Entry> {
-    build_bzff_chunk_with_key(
-        type_digit,
-        hguid,
-        file_id,
-        timestamp,
-        inner,
-        &crypto::random_aes128_key(),
-        public_key,
-    )
-}
-
-/// Wrap inner bytes using the supplied file key and a fresh IV.
-///
-/// The payload starts with RSA-2048 PKCS#1 v1.5 ciphertext holding the AES key and IV (16 bytes
-/// each), followed by AES-128-CBC with PKCS#7 padding over a zlib stream. The chunk ends in
-/// `qbzend` and little-endian JAMCRC.
-pub fn build_bzff_chunk_with_key(
-    type_digit: u8,
-    hguid: &str,
-    file_id: u64,
-    timestamp: &str,
-    inner: &[u8],
-    key: &[u8; AES_BLOCK],
-    public_key: &RsaPublicKey,
-) -> Result<Bzmany2Entry> {
-    if public_key.n().bits() != RSA_BITS {
-        return Err(BzError::Crypto(
-            "native chunk requires an RSA-2048 key".into(),
-        ));
-    }
-    let limit = zlib_len_bound(inner.len())
-        .ok_or_else(|| BzError::Format("native zlib size overflow".into()))?;
-    let mut compressed = compress(inner, Compression::default())?;
-    if compressed.len() > limit {
-        compressed = compress(inner, Compression::none())?;
-        if compressed.len() > limit {
-            return Err(BzError::Format(
-                "native zlib stream exceeded its size bound".into(),
-            ));
-        }
-    }
-
-    seal_payload(
-        type_digit,
-        hguid,
-        file_id,
-        timestamp,
-        &compressed,
-        key,
-        public_key,
-    )
 }
 
 /// Seal `body` (already compressed, or stored) under `key` with a fresh IV and frame it.
@@ -142,7 +79,7 @@ pub fn encode_record(line: &str) -> Vec<u8> {
 /// Split a record off the front of `inner`, returning its `bz_done` line text and the file
 /// bytes. `None` unless the whole record checks out: the length prefix, a `5` line of 14
 /// columns, and the line's SHA-1 equals the SHA-1 of the bytes after it. That last check is
-/// what tells a record from older Glaze data that begins with arbitrary file bytes.
+/// what tells a record from arbitrary bytes.
 #[must_use]
 pub fn split_record(inner: &[u8]) -> Option<(&str, &[u8])> {
     let n = usize::from_str_radix(std::str::from_utf8(inner.get(..8)?).ok()?, 16).ok()?;
@@ -238,8 +175,8 @@ pub fn build_official_chunk(
     seal_payload(0, hguid, file_id, timestamp, &inner, key, public_key)
 }
 
-/// Recover the file bytes of a native bzff32x chunk: official form (a record, then the bytes,
-/// see [`build_official_chunk`]) or the older Glaze form (the bytes alone, always zlib).
+/// Recover the file bytes of a native bzff32x chunk (a record, then the bytes, see
+/// [`build_official_chunk`]).
 ///
 /// Checks the JAMCRC trailer and the `q` terminator, unseals the AES key and IV from the first
 /// 256 payload bytes with RSA PKCS#1 v1.5, decrypts, and inflates. `keys` are tried in order
@@ -288,30 +225,25 @@ fn open_with_key(
     }
     let (aes_key, iv) = key_and_iv.split_at(AES_BLOCK);
     let body = crypto::aes_decrypt(ciphertext, aes_key, iv)?;
-    // Type 0 is a stored record in the official form, and a zlib stream in what older Glaze
-    // wrote for the first chunk of a batch. A stored record verifies (length, columns, SHA-1);
-    // a zlib stream never does.
-    if type_digit == 0 {
-        if let Some((_, data)) = split_record(&body) {
-            return check_len(data.to_vec(), max_inner);
+    // Type 0 is a stored record, anything else a zlib stream holding one.
+    let inner = if type_digit == 0 {
+        body
+    } else {
+        let mut inner = Vec::new();
+        ZlibDecoder::new(body.as_slice())
+            .take(max_inner as u64 + 1)
+            .read_to_end(&mut inner)
+            .map_err(|e| BzError::Format(format!("native zlib stream: {e}")))?;
+        if inner.len() > max_inner {
+            return Err(BzError::Format(
+                "native chunk inflates past its recorded length".into(),
+            ));
         }
-    }
-    let mut inner = Vec::new();
-    ZlibDecoder::new(body.as_slice())
-        .take(max_inner as u64 + 1)
-        .read_to_end(&mut inner)
-        .map_err(|e| BzError::Format(format!("native zlib stream: {e}")))?;
-    if inner.len() > max_inner {
-        return Err(BzError::Format(
-            "native chunk inflates past its recorded length".into(),
-        ));
-    }
-    // Official chunks carry a record in front of the file bytes; older Glaze chunks are the
-    // bytes alone.
-    match split_record(&inner) {
-        Some((_, data)) => Ok(data.to_vec()),
-        None => Ok(inner),
-    }
+        inner
+    };
+    let (_, data) = split_record(&inner)
+        .ok_or_else(|| BzError::Format("chunk does not hold a valid record".into()))?;
+    check_len(data.to_vec(), max_inner)
 }
 
 fn check_len(data: Vec<u8>, max_inner: usize) -> Result<Vec<u8>> {
@@ -327,37 +259,17 @@ fn check_len(data: Vec<u8>, max_inner: usize) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn native_envelope_wraps_caller_bytes() {
-        let keys = crypto::generate_rsa_keypair(2048).unwrap();
-        let input = b"inner bytes, including \0 and \xff".repeat(32);
-        let entry = build_bzff_chunk(
-            1,
+    fn chunk_of(data: &[u8], public_key: &RsaPublicKey) -> Result<Bzmany2Entry> {
+        build_official_chunk(
             "0123456789abcdef01234567",
-            42,
-            "20261207225836",
-            &input,
-            &keys.public_key,
+            7,
+            "20261210234431",
+            "a.bin",
+            &line_for(data, 7),
+            data,
+            &crypto::random_aes128_key(),
+            public_key,
         )
-        .unwrap();
-        let chunk = livewire::decode_bzff_chunk(&entry.chunk).unwrap();
-        assert_eq!((chunk.type_digit, chunk.file_id), (1, 42));
-        let marker = entry.chunk.len() - 10;
-        assert_eq!(&entry.chunk[marker..marker + 6], b"qbzend");
-        assert!(livewire::verify_bzff_trailer(&entry.chunk));
-        assert_eq!(entry.content_sha1, livewire::sha1(&entry.chunk));
-
-        let envelope = &chunk.payload[..RSA_BYTES];
-        let ciphertext = &chunk.payload[RSA_BYTES..chunk.payload.len() - 1];
-        let key_and_iv = keys.private_key.decrypt(Pkcs1v15Encrypt, envelope).unwrap();
-        assert_eq!(key_and_iv.len(), 32);
-        let (key, iv) = key_and_iv.split_at(16);
-        let compressed = crypto::aes_decrypt(ciphertext, key, iv).unwrap();
-        let mut output = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut output)
-            .unwrap();
-        assert_eq!(output, input);
     }
 
     #[test]
@@ -367,36 +279,21 @@ mod tests {
             crypto::generate_rsa_keypair(2048).unwrap(),
         );
         let input = b"hello glaze".repeat(100);
-        let entry = build_bzff_chunk(
-            0,
-            "0123456789abcdef01234567",
-            7,
-            "20261207225836",
-            &input,
-            &old.public_key,
-        )
-        .unwrap();
+        let entry = chunk_of(&input, &old.public_key).unwrap();
         let keys = [new.private_key.clone(), old.private_key.clone()];
-        assert_eq!(open_bzff_chunk(&entry.chunk, &keys, 4096).unwrap(), input);
-        assert!(open_bzff_chunk(&entry.chunk, &keys[..1], 4096).is_err());
+        let cap = input.len() + RECORD_FIXED_MAX;
+        assert_eq!(open_bzff_chunk(&entry.chunk, &keys, cap).unwrap(), input);
+        assert!(open_bzff_chunk(&entry.chunk, &keys[..1], cap).is_err());
         assert!(open_bzff_chunk(&entry.chunk, &keys, input.len() - 1).is_err());
         let mut torn = entry.chunk.clone();
         torn[100] ^= 1;
-        assert!(open_bzff_chunk(&torn, &keys, 4096).is_err());
+        assert!(open_bzff_chunk(&torn, &keys, cap).is_err());
     }
 
     #[test]
     fn rejects_wrong_rsa_size_and_overflowing_bound() {
         let keys = crypto::generate_rsa_keypair(1024).unwrap();
-        assert!(build_bzff_chunk(
-            0,
-            "0123456789abcdef01234567",
-            42,
-            "20261207225836",
-            b"",
-            &keys.public_key
-        )
-        .is_err());
+        assert!(chunk_of(b"", &keys.public_key).is_err());
         assert!(chunk_wire_len_bound(usize::MAX).is_err());
     }
 
@@ -479,26 +376,5 @@ mod tests {
         assert!(split_record(&inner).is_none());
         assert!(split_record(b"00000000_5\t").is_none());
         assert!(split_record(b"plain file bytes that look nothing like it").is_none());
-    }
-
-    #[test]
-    fn older_glaze_chunks_still_open() {
-        let keys = crypto::generate_rsa_keypair(2048).unwrap();
-        let hguid = "0123456789abcdef01234567";
-        // The old writer: raw bytes, always zlib, type 0 first in a batch and 1 after.
-        for digit in [0, 1] {
-            let data = b"older glaze data, no record ".repeat(10);
-            let e = build_bzff_chunk(digit, hguid, 3, "20261207225836", &data, &keys.public_key)
-                .unwrap();
-            assert_eq!(
-                open_bzff_chunk(
-                    &e.chunk,
-                    std::slice::from_ref(&keys.private_key),
-                    data.len()
-                )
-                .unwrap(),
-                data
-            );
-        }
     }
 }

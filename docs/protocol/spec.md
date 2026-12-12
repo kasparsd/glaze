@@ -56,8 +56,7 @@ REPORTED = described by the official client's author (`u/brianwski`), not observ
   links and ages out Glaze versions is unverified: its pruning reads the uploaded `bz_done`,
   which Glaze writes locally (§4) but does not yet publish
   ([destinations open questions](../apps/destinations.md#open-questions)). Glaze now splits
-  files as the stock client does (below); versions uploaded earlier used 62,096-byte chunks
-  and stay readable.
+  files as the stock client does (below).
 
 ## 2. `bz_many_files_2` batch
 
@@ -145,9 +144,7 @@ A tab or newline in a path can't sit in a line. How the official client records 
 Production accepts any plaintext (it validates framing only), so this matters to whatever reads
 the record later (View/Restore, USB restore). On a self-hosted server in `backblaze` mode the
 local emulator opens the chunk when the data key is the registered key, and refuses a record whose
-length, columns, SHA-1, size or fileId disagree with the bytes. It still accepts chunks written
-by older Glaze clients (raw bytes, always zlib), and so does the Glaze restore: a chunk is a
-record only if the whole record checks out.
+length, columns, SHA-1, size or fileId disagree with the bytes. A chunk that is not a record that checks out is refused on restore.
 
 ## 4. Payload formats and pod acceptance
 
@@ -488,19 +485,12 @@ why the uploaded `bz_done` is a contract and not a private client file.
   mentioned in his accounts
   ([source](https://www.reddit.com/r/backblaze/comments/opvc2t/_/h6hhs7k/)).
 
-### Glaze payload (legacy, read-only)
+### Glaze payload (removed)
 
-Earlier self-hosted uploads used a one-byte flag `0x7d`, a 16-byte plaintext IV,
-and AES-128-CBC ciphertext over the raw slice (no zlib), followed by `qbzend`. The
-file key was sealed separately with RSA-OAEP(SHA-1) and kept in the local index and
-the encrypted catalog (256 bytes per version).
-
-Nothing writes this layout any more. It does not match the official client, so it
-could not be read by Backblaze's tools. The client still reads it, so chunks stored
-this way stay restorable. It tells the two layouts apart by the version key in the
-index: a 256-byte sealed file key is this layout, a 16-byte random tag is the official
-envelope. Native file and catalog records and end-to-end production restore remain
-unverified.
+Earlier self-hosted test builds used a one-byte flag `0x7d`, a 16-byte plaintext IV, and
+AES-128-CBC ciphertext over the raw slice (no zlib). Glaze neither writes nor reads it any more
+(removed 2026-12-12: no such build ran outside test hosts). The capture log's early sections
+describe it.
 
 ### Pod acceptance
 

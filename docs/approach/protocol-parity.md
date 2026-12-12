@@ -95,7 +95,7 @@ switched or removed, and each is marked transitional. They stay in the table wit
 
 | # | Area | Official client | Glaze today | Evidence for the official side |
 |---|---|---|---|---|
-| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_bzff_chunk_with_key`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) is read-only | CONFIRMED (decrypted real chunks) |
+| 1 | Payload envelope | `sealed_FEK(256) ‖ AES-128-CBC(zlib(data))`, key and IV sealed with RSA PKCS#1 v1.5 to the account key ([spec §4](../protocol/spec.md#backblaze-default-account-payload)) | **Closed.** Both destinations write it (`native::build_official_chunk`). The key travels inside each chunk and the index keeps none. The old Glaze payload (`0x7d ‖ IV ‖ AES-CBC(data)`) reader was removed on 2026-12-12 (no Glaze build had run outside test hosts) | CONFIRMED (decrypted real chunks) |
 | 2 | Chunk and batch sizing | small files whole, batched (up to 999 files); medium files one unit (`k0_n00000`); large files in 10 MiB parts (`k5_nXXXXX`). Cutoffs vary by release | **Closed (capture 2026-12-11).** Both destinations plan as the client does (`pack::plan_official_records`): files up to 15,000,000 B batch (sent at 10 MiB plaintext or 999 files; a file that would pass 15,000,000 B sends the batch and goes alone), larger files whole and alone by `upload_to_vault` up to 100 MiB, files over 100 MiB in 10 MiB parts. Constants are in `bzkit/src/pack.rs` | CONFIRMED by the capture except the large cutoff (between 99 and 120 MiB) ([spec §4](../protocol/spec.md#official-client-sizing-bz_done-v5-and-bz_comb-catalog)) |
 | 3 | fileIds | one 16-hex short fileId per path for life (`bzfileids.dat`); large-file parts carry their own `cf<16hex>` ids; every version reuses the path's id | **Closed.** Both destinations: one id per path for life, reused by every version (`Index::path_file_ids`); a large file's parts take their own stable ids. The self-hosted server keys a chunk by fileId plus the upload's timestamp | REPORTED ([spec §1](../protocol/spec.md#1-identifiers)) |
 | 4 | Catalog | `bz_done_YYYYMMDD_0.dat` v5 lines, uploaded as `bz_comb` (`upload_bzcomb`), with the state extras (`upload_backup_state_extras`), `host_testimony` and `filecheck`. Read by View/Restore, version pruning, USB restore, "Inherit Backup State" and the mobile apps | **Closed (production, P9 and P10).** The log is written locally, append-only ([spec §4](../protocol/spec.md#what-glaze-writes-locally-step-3)) and, after each pass, the changed days go up as `bz_comb` with the extras, testimony and file check, in the official order (`bzengine::publish`; [spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Glaze's own encrypted catalog (`/glaze/v1/blobs`, self-hosted only) still drives recovery until the official one is read back; nothing on Backblaze | `bz_comb`, extras, testimony and file check CONFIRMED from two machines of the official client and re-derived by Glaze's code; Mac values of the extras ASSUMED; what the server does with a shrunk comb or a non-clean check UNKNOWN |
@@ -132,7 +132,7 @@ Nothing here was sent to production by the change that follows from it.
 
 The local server (`apps/emulator`) accepts and checks the official `sync_host_info` (the `bzpostp`
 key must be the public half of the host's registered key), `get_b1_upload_urls` and
-`upload_to_vault` forms, and still accepts the older Glaze forms.
+`upload_to_vault` forms. The older Glaze forms were removed on 2026-12-12.
 
 **Still open, in the order that matters:**
 
@@ -199,14 +199,12 @@ key must be the public half of the host's registered key), `get_b1_upload_urls` 
 Each step lands on its own and keeps both destinations restorable.
 
 1. **One envelope (gap 1). Done.** The self-hosted destination uploads the official envelope too.
-   The client unseals the key with its own private key on restore, so the index keeps no file keys
-   for new versions. Existing Glaze-payload chunks stay readable, found by the version key's length.
-   - Both destinations name a version with a random 16-byte tag. Older self-hosted versions keep
-     their 256-byte sealed file key.
+   The client unseals the key with its own private key on restore, so the index keeps no file keys.
+   - Both destinations name a version with a random 16-byte tag.
    - The tag's length no longer says which destination a row is for. Step 2 removed the column that
      once did (`chunks.shared_file_id`).
    - The encrypted catalog is unchanged. It lists the tag as the version key, and recovery restores
-     from the chunks with the data key. Old versions still carry their sealed key there.
+     from the chunks with the data key.
    - Chunk size (62,096 bytes) and fresh self-hosted fileIds were untouched by step 1. Step 2
      changes them.
 2. **Official sizing and fileIds (gaps 2, 3). Done.** Both destinations plan, batch and name files
@@ -308,9 +306,7 @@ local file as input (a restored Time Machine copy, say). It would not help a los
 `bz_done` is gone. The only way to put it on the server today is a Glaze-only blob of the raw log,
 which is a Glaze wire format that leaks paths in the clear, so it was not built. When E1 and E5
 land, recovery reads `bz_done` through inherit, for versions written with the official envelope.
-Versions written with the older Glaze payload (a sealed key in the index) have no official
-record of their key, so the encrypted catalog would have to keep serving them, or those
-versions be re-uploaded.
+
 
 ### Captures that unblock step 4
 

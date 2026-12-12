@@ -152,8 +152,7 @@ no official counterpart: Glaze keeps the data key off the server on purpose (gap
 | `GET /glaze/v1/hosts` | `Authorization: <signed-in session authToken>` (unexpired) | `{hosts:[{hguid,nqhost,registeredAt,lastSync,hasEnvelope,meta}]}` for the session's account |
 
 `POST /glaze/v1/get_chunk` takes `{hguid, fileId, timestamp, authToken}`. `timestamp` is the
-14-digit stamp of the chunk's header. Without it the server reads the chunk stored before stamps
-existed. A malformed one is HTTP 400.
+14-digit stamp of the chunk's header. A missing or malformed one is HTTP 400.
 
 A stored chunk is never overwritten with different content: `upload_batch_of_files` re-sends of an
 identical chunk (same size and SHA-1) are accepted, but a batch that carries a

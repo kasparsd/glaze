@@ -304,7 +304,7 @@ async fn upload_pass_inner(
     if job.is_none()
         && (backblaze || catalog.is_none() || !catalog.as_ref().map_or(Ok(false), |c| c.due(ix))?)
     {
-        record_if_complete(ix, backblaze, &report)?;
+        record_if_complete(ix, &report)?;
         return Ok(report);
     }
     let hguid = id.hguid.clone();
@@ -544,7 +544,7 @@ async fn upload_pass_inner(
             }
         }
     }
-    record_if_complete(ix, backblaze, &report)?;
+    record_if_complete(ix, &report)?;
     Ok(report)
 }
 
@@ -745,7 +745,7 @@ async fn send_batch(
 /// Record `last_complete_pass_at` when a pass ended with nothing left to upload: nothing
 /// pending or rejected, no refused batch, no early stop. That is the mark health's `stale`
 /// is measured from, so an unchanged Mac (nothing to upload for days) stays healthy.
-fn record_if_complete(ix: &Index, backblaze: bool, report: &PassReport) -> Result<()> {
+fn record_if_complete(ix: &Index, report: &PassReport) -> Result<()> {
     if report.batches_refused > 0
         || report.stopped_early
         || report.interrupted
@@ -753,11 +753,7 @@ fn record_if_complete(ix: &Index, backblaze: bool, report: &PassReport) -> Resul
     {
         return Ok(());
     }
-    let counts = if backblaze {
-        ix.counts_backblaze()?
-    } else {
-        ix.counts()?
-    };
+    let counts = ix.counts()?;
     if counts.pending == 0 && counts.rejected == 0 {
         ix.record_complete_pass(chrono::Utc::now().timestamp())?;
     }
@@ -1199,7 +1195,7 @@ mod tests {
         let ix = Index::open_in_memory().unwrap();
         let clean = PassReport::default();
         // Nothing indexed at all: nothing is left, so the pass is complete.
-        record_if_complete(&ix, false, &clean).unwrap();
+        record_if_complete(&ix, &clean).unwrap();
         let first = ix.last_complete_pass_at().unwrap().unwrap();
         assert!(first > 0);
 
@@ -1208,7 +1204,7 @@ mod tests {
         let st = Stat::default();
         // A file still waiting: not complete.
         ix.mark_pending("/p", &st).unwrap();
-        record_if_complete(&ix, false, &clean).unwrap();
+        record_if_complete(&ix, &clean).unwrap();
         assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
         // Uploaded, but a batch was refused (or the pass stopped early): not complete.
         ix.mark_uploaded("/p", &st, &[1; 20], b"k").unwrap();
@@ -1226,15 +1222,15 @@ mod tests {
                 ..PassReport::default()
             },
         ] {
-            record_if_complete(&ix, false, &report).unwrap();
+            record_if_complete(&ix, &report).unwrap();
             assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
         }
         // A rejected file is retried every pass; it keeps the pass incomplete.
         ix.mark_rejected("/p", "refused").unwrap();
-        record_if_complete(&ix, false, &clean).unwrap();
+        record_if_complete(&ix, &clean).unwrap();
         assert_eq!(ix.last_complete_pass_at().unwrap(), Some(past));
         ix.mark_uploaded("/p", &st, &[1; 20], b"k").unwrap();
-        record_if_complete(&ix, false, &clean).unwrap();
+        record_if_complete(&ix, &clean).unwrap();
         assert!(ix.last_complete_pass_at().unwrap().unwrap() > past);
     }
 
