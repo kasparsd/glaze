@@ -45,7 +45,8 @@ interactive mocks are in [`apps/mocks`](apps/mocks/README.md).
 glaze/
 ├── apps/
 │   ├── emulator/          TypeScript, Node 24 — the 1:1 datacenter API emulator
-│   ├── bzclient/          Rust — cross-platform CLI (Windows/macOS/Linux)
+│   ├── bzclient/          Rust — cross-platform CLI and daemon (Windows/macOS/Linux)
+│   ├── glaze-macos/       Swift — the macOS menu bar app; runs the bundled bzclient
 │   └── mocks/             Svelte + Vite — interactive UI mocks (macOS, Windows, Linux, iOS)
 ├── packages/
 │   ├── protocol-ts/       TypeScript — CANONICAL codec + validator + TS client
@@ -53,6 +54,9 @@ glaze/
 │   ├── bzengine/          Rust — THE engine: index, scan, upload/restore, recovery, watcher
 │   └── BackblazeKit/      Swift — protocol library for Apple apps (engine via Rust)
 ├── conformance/           byte vectors shared across all implementations
+├── e2e/                   named end-to-end scenarios against the emulator (see e2e/README.md)
+├── tools/                 capture and analysis scripts
+├── bench/                 benchmarks against the official client
 └── docs/                  architecture, protocol spec, methodology, notes
 ```
 
@@ -68,6 +72,7 @@ npm install
 npm run emulator           # starts the emulator from apps/emulator
 npm run emulator:smoke     # account → PEK → fguid → filecheck → upload → restore
 npm run conformance        # TS reproduces the shared vectors
+npm run e2e                # bzclient against the emulator (build bzclient first)
 npm run mocks              # UI mocks for every platform at http://localhost:5173
 
 # Rust workspace (Cargo workspace at the root)
