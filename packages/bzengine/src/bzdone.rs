@@ -694,22 +694,6 @@ impl Index {
         Ok(day)
     }
 
-    /// Drop held part lines: of one path, or all of them. An upload plan does not call this: it
-    /// keeps the lines of unfinished versions it resumes and drops the rest
-    /// ([`Index::discard_orphan_done_parts`]).
-    ///
-    /// # Errors
-    /// On a database error.
-    pub fn discard_done_parts(&self, path: Option<&str>) -> Result<()> {
-        match path {
-            Some(p) => self
-                .conn
-                .execute("DELETE FROM done_parts WHERE path = ?1", [p])?,
-            None => self.conn.execute("DELETE FROM done_parts", [])?,
-        };
-        Ok(())
-    }
-
     /// Log a new modification time on a file whose bytes did not change: a `=` line with flags
     /// `dp-` (CONFIRMED, capture), the path's own fileId and the fguid of its latest upload,
     /// the new time, the SHA-1 and size unchanged. Nothing is uploaded. Returns whether a line

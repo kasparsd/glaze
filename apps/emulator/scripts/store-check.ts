@@ -24,8 +24,6 @@ function check(cond: unknown, msg: string, detail = ''): void {
   console.log('FAIL ' + msg + (detail ? '\n' + detail.replace(/^/gm, '     | ') : ''));
 }
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const sha1 = (b: Uint8Array): string => crypto.createHash('sha1').update(b).digest('hex');
-const sha256 = (b: Uint8Array): string => crypto.createHash('sha256').update(b).digest('hex');
 
 interface Srv { url: string; proc: ChildProcess; stop: () => Promise<void>; kill9: () => Promise<void>; exited: Promise<number | null> }
 
