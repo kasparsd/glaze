@@ -50,8 +50,8 @@
     // Seats are stated in the terms and shown in the apps, never enforced. A plan id is in
     // every token sold under it: add new plans rather than changing what an id means.
     "PLANS": {
-      "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_personal_placeholder" },
-      "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_family_placeholder" }
+      "personal": { "name": "Personal", "seats": 1, "products": ["backups"], "stripe_price": "price_1UloZBQ27B9LCW3GJ0VTh8JS" },
+      "family": { "name": "Family", "seats": 6, "products": ["backups"], "stripe_price": "price_1UloZCQ27B9LCW3GHVJsJCHT" }
     },
     // Every public key that may have signed a token in the wild, by kid (base64url, raw 32 bytes).
     // Must include the kid of LICENSE_SIGNING_KEY. Never remove a kid the apps still accept.

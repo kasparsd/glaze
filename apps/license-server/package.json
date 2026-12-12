@@ -15,6 +15,7 @@
     "typecheck": "wrangler types --strict-vars=false --env-file /dev/null --check && tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
     "types": "wrangler types --strict-vars=false --env-file /dev/null",
     "keygen": "node scripts/keygen.ts",
+    "stripe:setup": "node scripts/stripe-setup.ts",
     "vectors": "node scripts/vectors.ts"
   },
   "engines": {

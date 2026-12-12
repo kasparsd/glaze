@@ -116,12 +116,16 @@ email (printed, not sent). Put test secrets in `.dev.vars` (ignored by git). `st
 
 ## Staging
 
-The Worker runs at `https://my.psss.app` (and `psss-licenses.damb-is.workers.dev`) with Stripe in
+The Worker runs at `https://my.psss.app` (the workers.dev address is off once the route is on) with Stripe in
 sandbox mode and a throwaway signing key, kid `staging`, that no app trusts. Deploy it with:
 
 ```bash
 npx wrangler deploy --var 'LICENSE_PUBLIC_KEYS:{"staging":"5EzXLhUNYOZFPcXcUx9lmzgBF4aGySoKMXoimzc8gaw"}'
 ```
+
+Sandbox product and prices come from `npm run stripe:setup`, which reads the sandbox key from
+`.dev.vars` and is safe to run again. At launch run it with a live restricted key
+(`STRIPE_KEY=rk_live_… npm run stripe:setup`) and put the printed ids in `PLANS`.
 
 At launch: make the production key (`npm run keygen`), put its public half in
 `LICENSE_PUBLIC_KEYS` and the app's key table, replace the `LICENSE_SIGNING_KEY` secret, swap the
