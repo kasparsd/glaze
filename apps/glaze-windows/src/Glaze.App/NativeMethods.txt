@@ -31,3 +31,9 @@ SetWindowLongPtr
 SetLayeredWindowAttributes
 DwmGetWindowAttribute
 GetWindowRect
+SHGetStockIconInfo
+SHSTOCKICONINFO
+GetIconInfo
+GetDIBits
+GetObject
+BITMAP

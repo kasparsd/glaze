@@ -48,6 +48,16 @@
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
+            <!-- Updates and License are about the app, not about a backup: they stay in view at the bottom of the pane however
+                 many backups are listed, as Windows Update does at the foot of Windows Settings. -->
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="UpdatesItem" Content="Updates" Tag="updates">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE895;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="LicenseItem" Content="License" Tag="license">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xEB51;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
             <Frame x:Name="ContentFrame" />
         </NavigationView>
     </Grid>

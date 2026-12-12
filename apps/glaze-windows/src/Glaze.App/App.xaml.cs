@@ -1,6 +1,8 @@
 using Glaze.App.Flyout;
 using Glaze.App.Native;
 using Glaze.App.Settings;
+using Glaze.App.Setup;
+using Glaze.Core;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
 
@@ -15,6 +17,7 @@ public partial class App : Application
     TrayIcon? _tray;
     ContextMenuHost? _menu;
     SettingsWindow? _settings;
+    SetupWindow? _setup;
 
     public App() => InitializeComponent();
 
@@ -34,6 +37,7 @@ public partial class App : Application
             case OpenTarget.Flyout: ShowFlyoutAtIcon(); break;
             case OpenTarget.Menu: _menu.Show(IconPoint()); break;
             case OpenTarget.Settings: OpenSettings(); break;
+            case OpenTarget.Setup: OpenSetup(); break;
         }
     }
 
@@ -69,6 +73,18 @@ public partial class App : Application
             _settings.Closed += (_, _) => _settings = null;
         }
         _settings.Activate();
+    }
+
+    /// <summary>The setup window, on one of the named setup fixtures (--setup). Not wired to the engine yet.</summary>
+    void OpenSetup()
+    {
+        _flyout?.Dismiss();
+        if (_setup is null)
+        {
+            _setup = new SetupWindow(new SetupSession(SetupFixtures.Get(Options.Setup)), Options);
+            _setup.Closed += (_, _) => _setup = null;
+        }
+        _setup.Activate();
     }
 
     void ExitApp()

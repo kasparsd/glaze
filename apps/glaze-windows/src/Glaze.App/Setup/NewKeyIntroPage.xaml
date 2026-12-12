@@ -1,0 +1,19 @@
+<Page
+    x:Class="Glaze.App.Setup.NewKeyIntroPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Padding="32,0,32,16" Spacing="12">
+            <InfoBar x:Name="ErrorBar" IsOpen="False" IsClosable="False" Severity="Error" />
+            <controls:SettingsCard Header="Backup">
+                <TextBlock x:Name="BackupText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+            <StackPanel x:Name="BusyRow" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
+                <ProgressRing IsActive="True" Width="20" Height="20" />
+                <TextBlock x:Name="BusyText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

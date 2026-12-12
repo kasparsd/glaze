@@ -1,0 +1,36 @@
+<Page
+    x:Class="Glaze.App.Setup.RecoveryKeyPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer>
+        <StackPanel Padding="32,0,32,16" Spacing="16">
+            <InfoBar x:Name="WarningBar" IsOpen="False" IsClosable="False" Severity="Warning" />
+
+            <!-- The key itself: monospaced and selectable, so it can be copied by hand or read aloud. -->
+            <Border Padding="20,16" CornerRadius="{ThemeResource ControlCornerRadius}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <TextBlock x:Name="KeyText" FontFamily="Consolas" FontSize="22" FontWeight="SemiBold" IsTextSelectionEnabled="True"
+                           TextAlignment="Center" LineHeight="36" HorizontalAlignment="Center" />
+            </Border>
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                <Button x:Name="CopyButton" Click="OnCopy">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon x:Name="CopyGlyph" Glyph="&#xE8C8;" FontSize="16" />
+                        <TextBlock x:Name="CopyLabel" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="SaveButton" Click="OnSave">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon x:Name="SaveGlyph" Glyph="&#xE74E;" FontSize="16" />
+                        <TextBlock x:Name="SaveLabel" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+
+            <CheckBox x:Name="SavedBox" Checked="OnSavedChanged" Unchecked="OnSavedChanged" HorizontalAlignment="Center" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -1,4 +1,5 @@
 using Glaze.App.Native;
+using Glaze.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -15,10 +16,14 @@ namespace Glaze.App.Settings;
 public sealed partial class SettingsWindow : Window
 {
     readonly AppStatus _status;
+    readonly UpdatesController _updates;
+    readonly LicenseController _license;
 
     public SettingsWindow(AppStatus status, Cli cli)
     {
         _status = status;
+        _updates = new UpdatesController(UpdateLicenseFixtures.Update(cli.Update));
+        _license = new LicenseController(UpdateLicenseFixtures.License(cli.License));
         InitializeComponent();
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
@@ -45,6 +50,10 @@ public sealed partial class SettingsWindow : Window
         if (issues > 0)
             ActivityItem.InfoBadge = new InfoBadge { Value = issues, Style = (Style)Application.Current.Resources["AttentionValueInfoBadgeStyle"] };
 
+        // A dot on Updates while an update waits (a warning dot for an important one).
+        ShowUpdateBadge();
+        _updates.Changed += ShowUpdateBadge;
+
         // Size in effective pixels, within the work area, centred.
         var (_, work, scale) = Placement.MonitorAt(Placement.CursorRect());
         var w = Math.Min((int)(1000 * scale), work.Width - 40);
@@ -52,6 +61,16 @@ public sealed partial class SettingsWindow : Window
         AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - w) / 2, work.Y + (work.Height - h) / 2, w, h));
 
         Nav.SelectedItem = Pick(cli.Pane);
+    }
+
+    void ShowUpdateBadge()
+    {
+        UpdatesItem.InfoBadge = _updates.Model.Badge switch
+        {
+            NavBadge.Update => new InfoBadge { Style = (Style)Application.Current.Resources["AttentionDotInfoBadgeStyle"] },
+            NavBadge.Important => new InfoBadge { Style = (Style)Application.Current.Resources["CautionDotInfoBadgeStyle"] },
+            _ => null,
+        };
     }
 
     NavigationViewItem Pick(string pane)
@@ -62,7 +81,7 @@ public sealed partial class SettingsWindow : Window
             var backups = Nav.MenuItems.OfType<NavigationViewItem>().Where(i => i.Tag is RowModel).ToList();
             if (backups.Count > 0) return backups[Math.Min(index, backups.Count - 1)];
         }
-        return Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag as string == pane)
+        return Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag as string == pane)
             ?? Nav.MenuItems.OfType<NavigationViewItem>().First();
     }
 
@@ -80,6 +99,8 @@ public sealed partial class SettingsWindow : Window
             case "activity": ContentFrame.Navigate(typeof(ActivityPage), _status); break;
             case "restore": ContentFrame.Navigate(typeof(RestorePage)); break;
             case "add": ContentFrame.Navigate(typeof(AddBackupPage)); break;
+            case "updates": ContentFrame.Navigate(typeof(UpdatesPage), _updates); break;
+            case "license": ContentFrame.Navigate(typeof(LicensePage), _license); break;
         }
     }
 }

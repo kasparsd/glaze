@@ -1,0 +1,63 @@
+<Page
+    x:Class="Glaze.App.Settings.LicensePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    Loaded="OnLoaded">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <!-- What needs explaining: renewal coming up, ended, another app's license, unreadable. -->
+            <InfoBar x:Name="NoticeBar" IsOpen="False" IsClosable="False" Margin="0,0,0,4">
+                <InfoBar.ActionButton>
+                    <Button x:Name="NoticeAction" Content="Manage subscription…" Click="OnManage" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+            <!-- What Check license or a link did, and why a check failed. -->
+            <InfoBar x:Name="ResultBar" Severity="Success" IsOpen="False" Margin="0,0,0,4" Closed="OnResultClosed" />
+            <InfoBar x:Name="ErrorBar" Severity="Error" IsOpen="False" Margin="0,0,0,4" Closed="OnResultClosed" />
+
+            <controls:SettingsCard x:Name="StatusCard">
+                <controls:SettingsCard.HeaderIcon><FontIcon x:Name="StatusIcon" Glyph="&#xE00B;" /></controls:SettingsCard.HeaderIcon>
+                <StackPanel x:Name="CheckPanel" Orientation="Horizontal" Spacing="12">
+                    <ProgressRing x:Name="CheckRing" Width="20" Height="20" IsActive="False" Visibility="Collapsed"
+                                  AutomationProperties.Name="Checking the license" />
+                    <Button x:Name="CheckButton" Content="Check license" Click="OnCheck" />
+                </StackPanel>
+            </controls:SettingsCard>
+
+            <!-- The address the license was bought with (Find my license and Manage subscription ask for it). -->
+            <controls:SettingsCard x:Name="EmailCard" Header="Email" Visibility="Collapsed">
+                <TextBlock x:Name="EmailText" IsTextSelectionEnabled="True"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </controls:SettingsCard>
+
+            <StackPanel x:Name="SupportHost" Spacing="4">
+                <TextBlock Text="Support Glaze" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+                <controls:SettingsCard Header="Become a supporter"
+                                       Description="A yearly subscription: Personal, $9 a year, or Family, $18 a year, for up to 6 computers in one household. Buying opens a checkout page in your browser.">
+                    <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEB51;" /></controls:SettingsCard.HeaderIcon>
+                    <Button Content="Support Glaze…" Style="{StaticResource AccentButtonStyle}" Click="OnSupport" />
+                </controls:SettingsCard>
+            </StackPanel>
+
+            <TextBlock Text="Your license" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+            <controls:SettingsCard x:Name="EnterCard">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8D7;" /></controls:SettingsCard.HeaderIcon>
+                <Button x:Name="EnterButton" Click="OnEnter" />
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="ManageCard" Header="Manage subscription" Description="Change the card, see invoices or cancel, on the payment page.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8C7;" /></controls:SettingsCard.HeaderIcon>
+                <Button Content="Manage subscription…" Click="OnManage" />
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="RemoveCard" Header="Remove license" Description="Glaze works the same without it.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE74D;" /></controls:SettingsCard.HeaderIcon>
+                <Button Content="Remove license…" Click="OnRemove" />
+            </controls:SettingsCard>
+            <controls:SettingsCard Header="Find my license" Description="We email every license bought with your address.">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE721;" /></controls:SettingsCard.HeaderIcon>
+                <HyperlinkButton Content="Find my license…" NavigateUri="https://my.psss.app/recover" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

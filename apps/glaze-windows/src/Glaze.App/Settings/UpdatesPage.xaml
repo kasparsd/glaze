@@ -1,0 +1,52 @@
+<Page
+    x:Class="Glaze.App.Settings.UpdatesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <ScrollViewer>
+        <StackPanel Spacing="4" Padding="36,0,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <!-- The backup engine on this computer is newer than Glaze. -->
+            <InfoBar x:Name="EngineBar" IsOpen="False" IsClosable="False" Margin="0,0,0,4" />
+
+            <!-- News, only when there is some: an update on offer or on its way, a failed check, or what changed after an update.
+                 The bar's close button is "Later". -->
+            <InfoBar x:Name="NewsBar" IsOpen="False" Margin="0,0,0,4" Closed="OnNewsClosed">
+                <InfoBar.ActionButton>
+                    <Button x:Name="NewsAction" Click="OnNewsAction" />
+                </InfoBar.ActionButton>
+                <InfoBar.Content>
+                    <StackPanel x:Name="NewsContent" Spacing="4" Margin="0,0,0,8">
+                        <ProgressBar x:Name="NewsProgress" Visibility="Collapsed" />
+                        <HyperlinkButton x:Name="SkipButton" Padding="0" Click="OnSkip" />
+                    </StackPanel>
+                </InfoBar.Content>
+            </InfoBar>
+            <StackPanel x:Name="NewsNotesHost" Spacing="4" />
+
+            <!-- This computer's version, the last check and Check for updates, as in Windows Update. -->
+            <controls:SettingsCard x:Name="VersionCard">
+                <controls:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE895;" /></controls:SettingsCard.HeaderIcon>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <ProgressRing x:Name="CheckRing" Width="20" Height="20" IsActive="False" Visibility="Collapsed"
+                                  AutomationProperties.Name="Checking for updates" />
+                    <Button x:Name="CheckButton" Content="Check for updates" Click="OnCheck" />
+                </StackPanel>
+            </controls:SettingsCard>
+
+            <StackPanel x:Name="HistoryHost" Spacing="4" />
+
+            <StackPanel x:Name="AutomaticHost" Spacing="4">
+                <TextBlock Text="Automatic updates" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,24,0,4" />
+                <controls:SettingsCard x:Name="AutoCheckCard" Header="Check for updates automatically">
+                    <ToggleSwitch x:Name="AutoCheckToggle" Toggled="OnAutoCheck" AutomationProperties.Name="Check for updates automatically" />
+                </controls:SettingsCard>
+                <controls:SettingsCard x:Name="AutoDownloadCard" Header="Download and install updates automatically">
+                    <ToggleSwitch x:Name="AutoDownloadToggle" Toggled="OnAutoDownload" AutomationProperties.Name="Download and install updates automatically" />
+                </controls:SettingsCard>
+                <TextBlock x:Name="FooterText" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="1,8,0,0" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

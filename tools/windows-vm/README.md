@@ -71,7 +71,11 @@ with an interactive logon), and `screenshot` captures that screen to a PNG on th
 ```sh
 tools/windows-vm/win.sh desktop "Start-Process notepad"
 tools/windows-vm/win.sh screenshot shot.png
+tools/windows-vm/win.sh appshot 'C:\glaze\…\Glaze.App.exe' '--open settings' shot.png 6
 ```
+
+`appshot` starts an app, waits, captures the screen and stops the app while holding a lock, so
+parallel agents sharing the one desktop don't capture each other's windows.
 
 `GLAZE_VM_DIR='C:\glaze-other'` gives `sync` and `run` a separate copy of the checkout, so two
 agents can build at once without sharing `obj` folders.

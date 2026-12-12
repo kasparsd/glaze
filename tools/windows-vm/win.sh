@@ -9,6 +9,8 @@
 #   tools/windows-vm/win.sh provision     install the developer tools (provision.ps1); safe to repeat
 #   tools/windows-vm/win.sh desktop <cmd…>   run a command in the signed-in desktop session (GUI apps)
 #   tools/windows-vm/win.sh screenshot <local.png>   capture the VM's screen
+#   tools/windows-vm/win.sh appshot <exe> '<args>' <local.png> [seconds]
+#                                         start a GUI app, capture the screen, stop it; one at a time
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -68,9 +70,23 @@ case "${1:-}" in
         vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File \$HOME\glaze-desktop.ps1 -Screenshot \$HOME\\$shot"
         scp -q "${ssh_opts[@]}" "$user@$(vm_ip):$shot" "$out"
         vm_ssh "Remove-Item \$HOME\\$shot" ;;
+    appshot)
+        # The desktop is shared: hold a lock from start to stop so parallel agents don't capture
+        # each other's windows.
+        exe="${2:?usage: win.sh appshot <exe> '<args>' <local.png> [seconds]}"; args="${3:-}"
+        out="${4:?usage: win.sh appshot <exe> '<args>' <local.png> [seconds]}"; wait="${5:-5}"
+        proc="$(basename "${exe//\\//}" .exe)"
+        mkdir -p "$build"
+        until mkdir "$build/desktop.lock" 2>/dev/null; do sleep 0.2; done
+        trap 'rmdir "$build/desktop.lock" 2>/dev/null || true' EXIT
+        vm_ssh "Stop-Process -Name '$proc' -ErrorAction SilentlyContinue" || true
+        "$0" desktop "Start-Process '$exe' -ArgumentList '$args'"
+        sleep "$wait"
+        "$0" screenshot "$out"
+        vm_ssh "Stop-Process -Name '$proc' -ErrorAction SilentlyContinue" || true ;;
     provision)
         scp -q "${ssh_opts[@]}" "$here/provision.ps1" "$user@$(vm_ip):glaze-provision.ps1"
         vm_ssh 'powershell -NoProfile -ExecutionPolicy Bypass -File $HOME\glaze-provision.ps1' ;;
     fetch) scp -r -q "${ssh_opts[@]}" "$user@$(vm_ip):${2:?remote path}" "${3:?local path}" ;;
-    *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
