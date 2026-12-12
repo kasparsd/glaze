@@ -21,31 +21,58 @@ bzclient [--data <dir>] [--profile <name>] [--threads <n>] <command>
 
   signin   sign in and register this host with a destination:
            --server <url> (your own server) or --server production (Backblaze)
-  restore  verify and restore a file from a Glaze destination to --to <file>
+           [--label <name>] [--host <name>] [--json] [--force]
+  restore  verify and restore a file from a self-hosted destination to --to <file>
+           [--version <uploaded_at|index>]
+  restore-account  restore from a Backblaze account the way the official Restore App does:
+           sign in, list the account's computers, pick files or folders, download and verify
+           (needs no local backup). --computer <hguid|name>, --browse <folder>, --to <dir>
+  ls       list what a backup can restore, with versions [--under <path>] [--json]
   scan     walk paths, update the dirty-gate index, queue changed files
   backup   scan + seal + upload changed files
   watch    event-driven backup: native watcher drives incremental uploads
            (scan/backup/watch: omit paths to reuse the prefix's recorded ones;
             --all runs every prefix)
   push     upload specific files
+  sources set <paths...>   replace the recorded folders without scanning or uploading
   verify   compare local files with the existing backup index
            [paths...] [--check-sha1]
   inherit  take over the official Backblaze client's backup (same hguid, key, fileIds, bz_done);
            --dry-run only reports. [--from <bzdata dir>] [--install-dir <dir with userPub.pem>]
            [--public-key <file>] [--server production|<url>] [--lenient] [--skip-running-check]
            [--verify-sha1] [--json] [--samples N]. Stop the official client first.
+  takeover continue a backup whose state was copied from another Mac on this one
+  daemon   supervise every backup that has recorded folders (event-driven, rescan every 6 h);
+           one per data directory
+  pause / resume   stop or allow the daemon starting new passes
+  service install | uninstall | status   the login service (LaunchAgent, systemd user unit)
   status   index summary, recovery state, and known drives
-           --all for every prefix; --check to evaluate backup health
+           --all for every prefix; --check to evaluate backup health; --json (with --all)
+  remove   stop backing up --profile <name>; moves it to <data>/removed/
   recovery setup   create or rotate this backup's recovery key (own server only)
   recover  rebuild a backup on a new machine: --server <url> --email <e>
            [--backup <name|hguid>]; asks for the recovery key (or BZ_RECOVERY_KEY)
 ```
 
 Global `--data` (or `BZCLIENT_DATA`) sets the state directory; `--threads`
-defaults to cores − 1. Upload verbs take `--dry-run` and `--max-failures` (consecutive batches both of whose tries failed before the pass ends; default 1, as the official client). A pass that ends with refused batches prints `NOT FINISHED: N file(s) still waiting` and exits 1. `BZCLIENT_UPLOAD_TRACE=1` logs every upload attempt (target host, slot, sizes, timings, the pod's answer) to stderr. Chunk and batch sizing
-is the official client's (files up to 15,000,000 bytes batched, bigger files whole and alone up to
-100 MiB, larger files in 10 MiB parts; a file with the same bytes as an earlier upload is not
-sent again); it is not a setting.
+defaults to cores - 1. `backup`, `watch`, `push` and `daemon` take `--dry-run` and `--max-failures`.
+Chunk and batch sizing is the official client's (files up to 15,000,000 bytes batched, bigger
+files whole and alone up to 100 MiB, larger files in 10 MiB parts; a file with the same bytes as
+an earlier upload is not sent again); it is not a setting.
+
+### Upload retries and exit status
+
+A pass follows the official client's target policy: it fetches four upload targets once, sends
+each batch to its slot's target, and sends a refused batch at once to the slot's fallback target.
+If both refuse, the pass fetches targets once more and ends; the batch waits for the next pass.
+`--max-failures` (default 1, as the official client) is how many such batches in a row end the
+pass. Each batch gets its own timestamp, as the official client's does.
+
+A pass that ends with files still waiting (refused, or not tried) prints
+`NOT FINISHED: N file(s) still waiting to upload` and exits 1. The daemon treats that as a failed
+pass and tries again after 120 seconds instead of waiting for a file change.
+`BZCLIENT_UPLOAD_TRACE=1` writes one line to stderr for each upload attempt: the call, the
+target's host (no path or query), the request size and the pod's answer.
 
 ## Profiles (multiple backups, one destination)
 
@@ -195,14 +222,25 @@ restorable). Design: [docs/approach/recovery.md](../../docs/approach/recovery.md
 
 ## Backblaze production
 
-Production uploads are experimental. The client compresses its file slices
-with zlib and wraps each chunk's AES key and IV in the recovered
-default-account envelope. An accepted batch confirms pod acknowledgement.
-Existing Backblaze prefixes submit files previously acknowledged in the older
-Glaze format on their next upload pass.
-Glaze restore for this destination is unavailable pending native file and
-catalog records and a verified Backblaze restore.
-[Protocol coverage](../../docs/protocol/coverage.md)
+On a Backblaze destination Glaze uploads what the official client uploads: the same payload
+envelope, sizing, fileIds and `bz_done` / `bz_comb` catalog
+([protocol-parity.md](../../docs/approach/protocol-parity.md)). Production accepts the uploads
+(small-file batches, medium files and 10 MiB parts), the web restore lists them and returns
+them byte for byte, and so does the official Restore App
+([production results](../../docs/approach/protocol-parity.md#production-results-2026-12-11)).
+A Backblaze upload is "uploaded to Backblaze" or "accepted by the upload service" in the
+output, never "backed up".
+
+- `signin --server production` registers a new computer (named `<host>_YYYY_MM_DD`, as the
+  official client names its computers). `inherit` takes over the official client's computer
+  instead.
+- Restore from Backblaze is `restore-account`, not `restore`. `restore` reads self-hosted
+  destinations only.
+- `restore-account` refuses a computer that uses a private encryption key. The checks so far used
+  accounts without one.
+- Known differences from the official client are listed in
+  [protocol-parity.md](../../docs/approach/protocol-parity.md); coverage is in
+  [coverage.md](../../docs/protocol/coverage.md).
 
 ## Notes
 

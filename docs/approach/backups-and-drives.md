@@ -1,11 +1,11 @@
 # Backups and drives
 
 How Backblaze structures one computer's backup (host → drives → files), what we know about it
-and how firmly, and how it maps onto glaze's **prefix** (to be renamed **backup**).
+and how firmly, and how it maps onto glaze's **backup** (CLI: `--profile`; the code and older docs called it a prefix).
 
 **Summary.** Two levels, and they do different jobs:
 
-- A **backup** (Backblaze's *computer*/host; glaze's prefix) is a **trust and lifecycle
+- A **backup** (Backblaze's *computer*/host; glaze's profile) is a **trust and lifecycle
   boundary**: its own identity (hguid), key, index, license, retention and destination.
 - A **drive** is a **namespace inside one backup**: one volume of that machine. It shares the
   backup's identity and key and partitions its file tree, and restores are chosen per drive.
@@ -90,10 +90,16 @@ verified.
 - A **profile** is exactly a Backblaze host. `--data/profiles/<name>/` holds its own hguid
   (`live-identity.json`), RSA key (`keys/pek_private.der`), SQLite index, and `profile.json`
   (recorded `sources`, `excludes` and `server`). See `apps/bzclient/README.md`.
-- A profile's sources are a flat list of paths. There is **no drive concept**: the index keys
-  files by absolute path.
-- We send **no catalog** (review item 2), so the server knows no paths or drives. All restore
-  metadata lives in the local index, which is also why losing the machine loses the backup today.
+- A profile's sources are a flat list of paths. The index still keys files by absolute path, but
+  it records each volume the scan meets in a `drives` table (id, label, mount point, whether the
+  identity is stable, last seen). `status` lists the drives, and `status --check` raises `drives`
+  when one has been away longer than `--max-drive-absence-days` (7 by default). A missing source
+  (an unplugged drive) is recorded, warned about and not treated as deleted.
+- On Backblaze, Glaze reports its volumes the way the official client does (`bzvolumes.xml`,
+  `.bzvol/bzvol_id.xml`, the testimony), and the dashboard shows the boot volume as
+  `Macintosh HD` (P14 in [protocol-parity.md](protocol-parity.md#production-results-2026-12-11)).
+- On a self-hosted server the encrypted catalog has one segment per drive
+  ([recovery.md](recovery.md)). On Backblaze the catalog is the official `bz_comb`.
 
 ---
 
@@ -104,12 +110,12 @@ verified.
 | account | account (owner mode: exactly one) | server-side; `signin --email` |
 | computer / host (`hguid`, license, retention) | **backup** (CLI: profile) | `--profile <name>` → `profiles/<name>/` |
 | host display name (`nqhost`) | backup name + machine | `profile.json` `name`; `nqhost` at registration |
-| drive (volume, `.bzvol`, `hexTopLevelDriveName`) | **drive** (new, derived) | index `drives` table (proposed, §5) |
+| drive (volume, `.bzvol`, `hexTopLevelDriveName`) | **drive** (derived from the volume) | index `drives` table; files are not yet keyed by drive (§5) |
 | selected folders + exclusions | backup sources + excludes | `profile.json` `sources` / `excludes` |
 | destination (implicit: Backblaze) | backup destination | `profile.json` `server` (`--server`) |
-| catalog (`.bzcf`, encrypted) | catalog (review item 2) | not yet sent |
+| catalog (`.bzcf`, encrypted) | `bz_comb` on Backblaze; the encrypted per-drive catalog on a self-hosted server | sent after each pass |
 | inherit backup state (new machine) | move or adopt a backup | copy `profiles/<name>/` (future: `adopt`) |
-| restore (one drive, zip, server decrypts) | restore (client decrypts) | `bzclient restore <path>`; per drive (proposed) |
+| restore (one drive, zip, server decrypts) | restore (client decrypts) on a self-hosted server; `restore-account` on Backblaze | `bzclient restore <path>`; per drive (proposed) |
 
 ---
 
@@ -144,7 +150,7 @@ encrypted at rest with a passphrase.
 1. **Naming (done).** The CLI and engine call the setup for one backup a **profile**
    (`--profile <name>`, `profiles/<name>/`), so that "backup" can mean what is stored at the
    destination. The apps still show the list as Backups.
-2. **Drives in the index.** Add a `drives` table, `{drive_id, label, fs_uuid, last_mount,
+2. **Drives in the index.** *The `drives` table is built (see §2); keying files by drive is not.* Add a `drives` table, `{drive_id, label, fs_uuid, last_mount,
    last_seen}`, and key files by `(drive_id, path relative to the drive root)` instead of the
    absolute path. Identity comes from the volume, not the mount point:
 
@@ -156,7 +162,7 @@ encrypted at rest with a passphrase.
 
    A volume without a stable identity (some network shares) falls back to its mount point,
    and `status` says so.
-3. **Catalog per drive** (review item 2). The encrypted catalog is organized by drive, so
+3. **Catalog per drive.** *Built for the self-hosted catalog.* The encrypted catalog is organized by drive, so
    restoring a single drive, or listing what a drive holds, needs only that section.
 4. **What the server sees.** On Backblaze the server reads everything. For glaze servers, decide
    explicitly. Proposal: drive **labels and counts** go in plaintext (status pages and the
