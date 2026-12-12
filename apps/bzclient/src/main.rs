@@ -1330,7 +1330,7 @@ fn print_scan(ctx: &Ctx, r: &ScanReport) {
     if r.deleted > 0 {
         say!(
             ctx,
-            "  {} file(s) deleted locally (their backed-up versions stay)",
+            "  {} file(s) deleted locally (their uploaded versions stay)",
             r.deleted
         );
     }

@@ -1064,7 +1064,7 @@ impl Index {
         }
         if let Some(n) = self.done_meta("unlogged")?.filter(|n| n != "0") {
             parts.push(format!(
-                "{n} file(s) are backed up but not in the bz_done log: the path holds a tab or newline"
+                "{n} file(s) are uploaded but not in the bz_done log: the path holds a tab or newline"
             ));
         }
         Ok((!parts.is_empty()).then(|| parts.join("; ")))
