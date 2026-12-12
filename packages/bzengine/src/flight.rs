@@ -911,7 +911,10 @@ mod tests {
         r.result.unwrap();
         assert_eq!(r.report.batches_refused, 4);
         assert_eq!(wire.sent().len(), 8, "two tries each, nothing after");
-        assert_eq!(r.report.target_fetches, 2, "one fetch more, not one per batch");
+        assert_eq!(
+            r.report.target_fetches, 2,
+            "one fetch more, not one per batch"
+        );
         let c = ix.counts().unwrap();
         assert_eq!((c.uploaded, c.rejected, c.pending), (0, 12, 24));
     }
