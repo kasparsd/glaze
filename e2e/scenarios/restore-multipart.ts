@@ -57,9 +57,16 @@ const scenario: Scenario = {
 
     // 3. A part that is cut short on the way: no file under the final name and no temporary.
     to = path.join(tmp, 'mp-cut');
-    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 200, times: 5, mode: 'truncate' }] });
+    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 200, times: 50, mode: 'truncate' }] });
     r = await restore(to, '/Users/seed/Big/large.bin');
-    check(!r.ok && walk(to).length === 0, 'a large file with a failed part leaves nothing', r.out + walk(to).join(' '));
+    check(!r.ok && walk(to).length === 0 && /part 1 of 6: .*tried 5 times/s.test(r.out), 'a large file with a failed part names it and leaves nothing', r.out + walk(to).join(' '));
+    await setFaults({ faults: [] });
+
+    // A download that fails twice and then works: the file still restores.
+    to = path.join(tmp, 'mp-retry');
+    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 500, times: 2 }] });
+    r = await restore(to, '/Users/seed/Big/large.bin');
+    check(r.ok && whole(to) && /trying again/.test(r.out), 'a part that fails twice is retried and the file restores', r.out);
     await setFaults({ faults: [] });
 
     // Recording the list: every line is saved, nothing is downloaded.
@@ -99,7 +106,7 @@ const scenario: Scenario = {
 
     // 4c. A download cut short leaves nothing under the final name.
     to = path.join(tmp, 'safe-cut');
-    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 200, times: 5, mode: 'truncate' }] });
+    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 200, times: 50, mode: 'truncate' }] });
     r = await restore(to, docs);
     check(!r.ok && walk(to).length === 0, 'an interrupted download leaves no file and no temporary', r.out + walk(to).join(' '));
   },

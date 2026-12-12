@@ -414,8 +414,11 @@ fn restore_file(
     restore_write::preflight(root, rel).map_err(werr)?;
     let mut staged = Staged::create(root, rel).map_err(werr)?;
     let mut written = 0u64;
-    for c in chunks {
-        let data = fetch(c)?;
+    for (i, c) in chunks.iter().enumerate() {
+        let data = fetch(c).map_err(|(e, corrupt)| match shape {
+            Shape::Parts(_) => (format!("part {} of {}: {e}", i + 1, chunks.len()), corrupt),
+            Shape::Whole(_) => (e, corrupt),
+        })?;
         if hex::encode(Sha1::digest(&data)) != c.sha1 {
             return Err((
                 "the downloaded bytes do not match the SHA-1 in the candidate list".into(),
@@ -438,6 +441,29 @@ fn restore_file(
     Ok(staged.commit(when).map_err(werr)?.mtime_warning)
 }
 
+/// Tries per chunk. The vault can fail one request and serve the next (production returned HTTP
+/// 500 from a storage pod for one part, 2026-12-12); the official app retries too.
+const ATTEMPTS: u32 = 5;
+
+/// Run `fetch` until it succeeds or has failed [`ATTEMPTS`] times, waiting 1, 2, 4 and 8 s.
+fn retrying<T>(
+    mut fetch: impl FnMut() -> Result<T, String>,
+    mut wait: impl FnMut(Duration),
+) -> Result<T, String> {
+    let mut attempt = 1;
+    loop {
+        match fetch() {
+            Err(e) if attempt < ATTEMPTS => {
+                eprintln!("download failed, trying again: {e}");
+                wait(Duration::from_secs(1 << (attempt - 1)));
+                attempt += 1;
+            }
+            Err(e) => return Err(format!("{e} (tried {ATTEMPTS} times)")),
+            done => return done,
+        }
+    }
+}
+
 /// Download one chunk (a whole file, or a part) from the vault.
 fn fetch_chunk(
     rt: &tokio::runtime::Runtime,
@@ -446,24 +472,32 @@ fn fetch_chunk(
     hguid: &str,
     cand: &Candidate,
 ) -> Result<Vec<u8>, (String, bool)> {
-    let plain = |e: String| (e, false);
-    let got = rt
-        .block_on(c.download_from_vault(s, hguid, &[(cand.fguid.clone(), cand.sha1.clone())]))
-        .map_err(|e| plain(e.to_string()))?;
-    let f = got
-        .into_iter()
-        .find(|f| f.fguid == cand.fguid)
-        .ok_or_else(|| plain("the vault did not answer for this file".into()))?;
-    if !f.ok {
-        return Err(plain(format!("the vault refused it: {}", f.reason)));
-    }
+    let want = [(cand.fguid.clone(), cand.sha1.clone())];
+    let f = retrying(
+        || {
+            let got = rt
+                .block_on(c.download_from_vault(s, hguid, &want))
+                .map_err(|e| e.to_string())?;
+            let f = got
+                .into_iter()
+                .find(|f| f.fguid == cand.fguid)
+                .ok_or("the vault did not answer for this file")?;
+            if !f.ok {
+                return Err(format!("the vault refused it: {}", f.reason));
+            }
+            Ok(f)
+        },
+        std::thread::sleep,
+    )
+    .map_err(|e| (e, false))?;
     if f.sealed {
-        return Err(plain(
+        return Err((
             "the vault returned the file encrypted (private encryption key): not supported".into(),
+            false,
         ));
     }
     f.data
-        .ok_or_else(|| plain("the vault reply holds no file".into()))
+        .ok_or_else(|| ("the vault reply holds no file".into(), false))
 }
 
 #[cfg(test)]
@@ -549,6 +583,31 @@ mod dest_tests {
             assert!(restore_file(d.path(), Path::new("big"), size, shape, fetch).is_err());
             assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn a_download_is_retried_a_few_times() {
+        let mut waits = Vec::new();
+        let mut calls = 0;
+        let ok = super::retrying(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err("500".to_string())
+                } else {
+                    Ok(calls)
+                }
+            },
+            |d| waits.push(d.as_secs()),
+        );
+        assert_eq!((ok, waits.clone()), (Ok(3), vec![1, 2]));
+        waits.clear();
+        let err = super::retrying(
+            || Err::<(), _>("500".to_string()),
+            |d| waits.push(d.as_secs()),
+        );
+        assert_eq!(err, Err("500 (tried 5 times)".to_string()));
+        assert_eq!(waits, [1, 2, 4, 8]);
     }
 
     #[test]
