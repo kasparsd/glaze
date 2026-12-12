@@ -103,12 +103,32 @@ export function recoverMail(env: AppEnv, email: string, licenses: { license: Lic
   };
 }
 
-export function manageMail(env: AppEnv, email: string, link: string): Mail {
+/**
+ * Billing links for an address, one per billing account. With several, each says which licenses
+ * it manages, so the person can tell them apart.
+ */
+export function manageMail(env: AppEnv, email: string, accounts: { licenses: LicenseRow[]; link: string }[]): Mail {
+  const describe = (licenses: LicenseRow[]) =>
+    licenses.map((l) => `${licenseTitle(env, l)}, paid through ${formatDay(l.paid_through)}`).join('; ');
+  const ignore = "If you didn't ask for this, ignore this email.";
+  if (accounts.length === 1) {
+    const { licenses, link } = accounts[0]!;
+    return {
+      to: email,
+      subject: 'Manage your supporter subscription',
+      text: `Open this link within 30 minutes to manage or cancel your supporter subscription (${describe(licenses)}):\n${link}\n\n${ignore}\n`,
+      html: `<p><a href="${escapeHtml(link)}">Manage or cancel your supporter subscription</a> (the link works once, for 30 minutes).</p><p>${escapeHtml(describe(licenses))}.</p><p style="color:#666;font-size:13px">${escapeHtml(ignore)}</p>`,
+    };
+  }
   return {
     to: email,
-    subject: 'Manage your supporter subscription',
-    text: `Open this link within 30 minutes to manage or cancel your supporter subscription:\n${link}\n\nIf you didn't ask for this, ignore this email.\n`,
-    html: `<p><a href="${escapeHtml(link)}">Manage or cancel your supporter subscription</a> (the link works once, for 30 minutes).</p><p style="color:#666;font-size:13px">If you didn't ask for this, ignore this email.</p>`,
+    subject: 'Manage your supporter subscriptions',
+    text: `This address has ${accounts.length} supporter subscriptions. Each link opens one of them, works once, for 30 minutes:\n\n${accounts
+      .map(({ licenses, link }) => `${describe(licenses)}\n${link}`)
+      .join('\n\n')}\n\n${ignore}\n`,
+    html: `<p>This address has ${accounts.length} supporter subscriptions. Each link opens one of them, and works once, for 30 minutes.</p><ul>${accounts
+      .map(({ licenses, link }) => `<li><a href="${escapeHtml(link)}">${escapeHtml(describe(licenses))}</a></li>`)
+      .join('')}</ul><p style="color:#666;font-size:13px">${escapeHtml(ignore)}</p>`,
   };
 }
 

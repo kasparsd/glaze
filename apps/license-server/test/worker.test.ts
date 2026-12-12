@@ -418,6 +418,28 @@ describe('/manage', () => {
     expect((await open()).status).toBe(410);
   });
 
+  it('emails one link per billing account when an address has several', async () => {
+    // Two checkouts with the same address: two Stripe customers, two subscriptions.
+    addSub('sub_sh1', { customer: { id: 'cus_sh1', email: 'shared@example.com', name: 'Jane' } });
+    addSub('sub_sh2', { price: 'price_personal', customer: { id: 'cus_sh2', email: 'Shared@example.com', name: 'Someone' } });
+    expect((await webhook(invoicePaid('evt_sh1', 'sub_sh1'))).status).toBe(200);
+    expect((await webhook(invoicePaid('evt_sh2', 'sub_sh2'))).status).toBe(200);
+    await call('/manage', { method: 'POST', body: new URLSearchParams({ email: 'shared@example.com' }) });
+    const mail = mails.at(-1)!;
+    expect(mail.subject).toBe('Manage your supporter subscriptions');
+    expect(mail.text).toContain('Family supporter license');
+    expect(mail.text).toContain('Personal supporter license');
+    const tokens = [...mail.text.matchAll(/\/manage\/open\?t=([A-Za-z0-9_-]+)/g)].map((m) => m[1]!);
+    expect(tokens).toHaveLength(2);
+    const portals = [];
+    for (const t of tokens) {
+      const r = await call('/manage/open', { method: 'POST', body: new URLSearchParams({ t }) });
+      expect(r.status).toBe(303);
+      portals.push(r.headers.get('location'));
+    }
+    expect(portals.sort()).toEqual(['https://billing.stripe.com/p/session/cus_sh1', 'https://billing.stripe.com/p/session/cus_sh2']);
+  });
+
   it('sends nothing for an address without a subscription', async () => {
     await call('/manage', { method: 'POST', body: new URLSearchParams({ email: 'none@example.com' }) });
     expect(mails).toHaveLength(0);

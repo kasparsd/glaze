@@ -25,7 +25,7 @@ cd apps/license-server && npm ci && npm test
 | `POST /webhooks/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` (first payment and renewals), `customer.subscription.deleted` |
 | `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed, new email), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited |
 | `GET`/`POST /recover` | Emails every license bought with an address. Same answer whether or not it exists |
-| `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal |
+| `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal, one per billing account when the address has several (bought twice, or another buyer typed it), each labelled with its licenses |
 | `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal. Only this page's CSP allows `form-action https://billing.stripe.com`: browsers apply `form-action` to the redirect a POST ends in, so without it Chrome blocks the hop to Stripe |
 
 ### Limits

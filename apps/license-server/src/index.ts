@@ -182,15 +182,25 @@ async function handleManage(request: Request, env: AppEnv, ctx: ExecutionContext
   const email = await formEmail(request);
   if (!email) return emailForm('/manage', 'Manage subscription', 'That email address doesn’t look right. Try again.', 'Email Me a Link');
   const provider = providerFor(env);
-  const license = (await licensesByEmail(env, email)).find((l) => l.provider === provider.name);
-  if (license && (await allowRequestMail(env, email, 'manage'))) {
-    const secret = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
+  // One link per billing account: an address can have several (bought twice, or someone else
+  // typed this address at checkout), and each opens a different Stripe billing page.
+  const byCustomer = new Map<string, LicenseRow[]>();
+  for (const l of await licensesByEmail(env, email)) {
+    if (l.provider !== provider.name) continue;
+    byCustomer.set(l.customer_ref, [...(byCustomer.get(l.customer_ref) ?? []), l]);
+  }
+  if (byCustomer.size > 0 && (await allowRequestMail(env, email, 'manage'))) {
     const now = Date.now();
     await env.DB.prepare('DELETE FROM logins WHERE expires_at < ?').bind(new Date(now).toISOString()).run();
-    await env.DB.prepare('INSERT INTO logins (token_hash, provider, customer_ref, expires_at) VALUES (?, ?, ?, ?)')
-      .bind(await sha256Hex(secret), provider.name, license.customer_ref, new Date(now + 30 * 60_000).toISOString())
-      .run();
-    ctx.waitUntil(sendMail(env, manageMail(env, email, `${env.PUBLIC_URL}/manage/open?t=${secret}`)));
+    const links: { licenses: LicenseRow[]; link: string }[] = [];
+    for (const [customerRef, licenses] of byCustomer) {
+      const secret = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
+      await env.DB.prepare('INSERT INTO logins (token_hash, provider, customer_ref, expires_at) VALUES (?, ?, ?, ?)')
+        .bind(await sha256Hex(secret), provider.name, customerRef, new Date(now + 30 * 60_000).toISOString())
+        .run();
+      links.push({ licenses, link: `${env.PUBLIC_URL}/manage/open?t=${secret}` });
+    }
+    ctx.waitUntil(sendMail(env, manageMail(env, email, links)));
   }
   return htmlResponse({ title: 'Check your email', body: `<h1>Check your email</h1><p>If ${escapeHtml(email)} has a supporter subscription, a link to manage it is on the way.</p>` });
 }

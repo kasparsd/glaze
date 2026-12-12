@@ -196,7 +196,7 @@ that now covers more apps. Add a new plan id rather than changing what an existi
 | `POST /webhooks/polar` | Same for Polar; only if the fallback is ever used |
 | `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a new key, a new name or email, or a changed plan or apps) |
 | `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour, and no `mail_log` row for an address without a license |
-| `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal |
+| `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal; one link per billing account when the address has several (bought twice, or another buyer typed this address at checkout), each labelled with its licenses |
 | `GET`/`POST /manage/open` | GET only shows a button (mail scanners fetch links); POST uses the link up and redirects to the portal |
 
 A token is not a secret and is never enough to manage a subscription: `/manage` always goes
