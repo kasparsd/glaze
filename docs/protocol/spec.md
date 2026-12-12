@@ -896,8 +896,8 @@ CONFIRMED in code, ASSUMED on the wire):**
 - The scan has a bound (a `0x64` = 100 constant is compared against the scan position); its exact
   meaning is UNRESOLVED. In practice: an extension further than about 100 bytes from the end of
   the path was not examined, and probably gives `.`.
-- Glaze differs (lower-case and empty extension): R20 in
-  [protocol-parity.md](../approach/protocol-parity.md).
+- Glaze follows this rule since 2026-12-12 (`bzkit::catalog::index_extension`, R20 in
+  [protocol-parity.md](../approach/protocol-parity.md)); on the wire it is still ASSUMED until E8.
 
 **A comb is never smaller than the last one sent for its day** (the client's log: "the final
 bz_comb (N bytes) is same or larger than previous bz_comb (M bytes)"). If the new comb would not be
