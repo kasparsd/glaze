@@ -21,7 +21,15 @@ import { accountForInstall } from '../auth/sessions.ts';
 import * as authStore from '../auth/store.ts';
 import { publicUrl } from '../lib/http.ts';
 
-interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string }
+/**
+ * `mode` makes a transport fault instead of an HTTP answer (MODELLED; what a real network does is not captured):
+ *  - `drop`: the connection is closed before anything is read from it (the request never gets an answer)
+ *  - `dropAfter`: the request is handled in full (the batch is stored, the catalog written), then the connection is closed
+ *    without the answer: the client cannot tell whether the server has it
+ *  - `truncate`: the answer's headers promise the whole body, half of it is sent, the connection is closed
+ *  - `delay`: the answer comes `delayMs` late (a slow server; a delay past the client's timeout is a timeout)
+ */
+interface Fault { path: string; pod?: number; status: number; times: number; skip: number; reason?: string; body?: string; type?: string; mode?: 'drop' | 'dropAfter' | 'truncate' | 'delay'; delayMs?: number }
 let faults: Fault[] = [];
 let podCount = 1;
 /**
@@ -139,6 +147,24 @@ function inject(req: Request, res: Response, next: NextFunction): void {
   f.times--;
   const e = (res as Response & { journalEntry?: Entry }).journalEntry;
   if (e) e.fault = true;
+  if (f.mode === 'drop') { req.socket.destroy(); return; }
+  if (f.mode === 'dropAfter') {
+    res.end = ((): Response => { req.socket.destroy(); return res; }) as typeof res.end;
+    return next();
+  }
+  if (f.mode === 'truncate') {
+    const end = res.end.bind(res) as (chunk?: unknown) => Response;
+    res.end = ((chunk?: unknown): Response => {
+      if (chunk === undefined || chunk === null || typeof chunk === 'function') { req.socket.destroy(); return res; }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      if (!res.headersSent) res.setHeader('content-length', String(buf.length));
+      res.write(buf.subarray(0, Math.max(1, Math.floor(buf.length / 2))), () => req.socket.destroy());
+      void end;
+      return res;
+    }) as typeof res.end;
+    return next();
+  }
+  if (f.mode === 'delay') { setTimeout(() => next(), f.delayMs ?? 1000); return; }
   if (f.type === 'xml') {
     res.status(f.status).type('text/xml').send(f.body ?? `<?xml version="1.0" encoding="UTF-8" ?><content><response result="false" reason="${f.reason ?? 'internal_error'}"/></content>`);
   } else {
@@ -164,8 +190,8 @@ r.post('/debug/faults', (req: Request, res: Response) => {
   const b = (req.body ?? {}) as { faults?: Array<Partial<Fault>>; uploadTargets?: number; distinctTargets?: boolean; replace?: boolean };
   if (b.replace !== false) faults = [];
   for (const f of b.faults ?? []) {
-    if (typeof f.path !== 'string' || typeof f.status !== 'number') return void res.status(400).json({ error: 'path and status are required' });
-    faults.push({ path: f.path, pod: f.pod, status: f.status, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });
+    if (typeof f.path !== 'string' || (typeof f.status !== 'number' && !f.mode)) return void res.status(400).json({ error: 'path and status (or mode) are required' });
+    faults.push({ path: f.path, pod: f.pod, status: f.status ?? 0, mode: f.mode, delayMs: f.delayMs, times: f.times ?? 1, skip: f.skip ?? 0, reason: f.reason, body: f.body, type: f.type ?? (f.path.startsWith('/api/') ? 'xml' : 'json') });
   }
   if (typeof b.uploadTargets === 'number') podCount = Math.max(1, Math.min(8, b.uploadTargets));
   if (typeof b.distinctTargets === 'boolean') { distinctTargets = b.distinctTargets; podCvts.clear(); }

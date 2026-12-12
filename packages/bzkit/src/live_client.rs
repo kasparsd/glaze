@@ -282,6 +282,14 @@ const MAX_RESPONSE_BYTES: u64 = 100 * 1024 * 1024;
 /// Whole-request ceiling for moving `bytes`: the base allowance plus the time `bytes` take at
 /// the slowest rate we still call progress. A 100 MiB batch gets about 1 h 52 min.
 pub fn transfer_timeout(bytes: u64) -> std::time::Duration {
+    // Debug builds only (the resilience tests): a server that never answers must not cost five minutes.
+    #[cfg(debug_assertions)]
+    if let Some(s) = std::env::var("BZCLIENT_REQUEST_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return std::time::Duration::from_secs(s);
+    }
     std::time::Duration::from_secs(REQUEST_BASE_TIMEOUT_SECS + bytes / MIN_TRANSFER_BYTES_PER_SEC)
 }
 

@@ -87,6 +87,10 @@ pub struct PassReport {
     pub target_fetches: usize,
     pub bytes: u64,
     pub changed: usize,
+    /// Files that could not be opened or read (they stay queued; see [`PreparedBatch::unreadable`]).
+    pub unreadable: usize,
+    /// The first of them, with the system's reason.
+    pub last_unreadable: Option<(String, String)>,
     pub stopped_early: bool,
     /// The caller asked the pass to stop ([`BackupOptions::stop`]); pending files remain.
     pub interrupted: bool,
@@ -355,6 +359,13 @@ async fn upload_pass_inner(
                 };
                 let prepared = prepared?;
                 report.changed += prepared.changed().len();
+                // Can't be read at all: not "changed". Health names the file and the reason, and
+                // the file stays queued, so a fixed permission is picked up by the next pass.
+                for (path, reason) in prepared.unreadable() {
+                    ix.mark_unreadable(path, reason)?;
+                    report.unreadable += 1;
+                    report.last_unreadable.get_or_insert_with(|| (path.clone(), reason.clone()));
+                }
                 // Saved parts that no longer match their file: start that file over next pass.
                 for path in prepared.torn() {
                     ix.abandon_partial(path, chrono::Utc::now().timestamp())?;
@@ -379,6 +390,12 @@ async fn upload_pass_inner(
                     }
                     continue;
                 }
+
+                // The pod may accept this batch and this process die before the commit records it.
+                // The next pass must then start past the batch's stamp: a pod refuses an fguid it
+                // already holds (time plus the target's cvt), and a burst of small batches is
+                // stamped one second apart, ahead of the clock.
+                ix.note_upload_stamp(prepared.stamp())?;
 
                 // The first try: the slot's primary target (sealed ahead during the previous
                 // batch when the targets were already known).
@@ -753,6 +770,7 @@ fn record_if_complete(ix: &Index, report: &PassReport) -> Result<()> {
         || report.stopped_early
         || report.interrupted
         || report.changed > 0
+        || report.unreadable > 0
     {
         return Ok(());
     }
