@@ -25,7 +25,7 @@ Every mock surface carries one of three tags in the gallery, and the design note
 |---|---|
 | **Implemented** | Built in `apps/glaze-macos`. The mock reproduces it: same states, headlines, subtitles, buttons and order. macOS menu bar menu and setup window. |
 | **Future** | Designed, not built (macOS Settings window, CPU sparkline, restore browser, first-backup and offline states). Kept so the idea isn't lost; never presented as shipped. |
-| **Not implemented yet** | Windows, Linux and iOS have no finished native app. The engine and CLI run on Windows and Linux; native UI pending. Their mocks are guidance, aligned with the macOS wording and state model. Windows also has a WinUI 3 scaffold (`apps/glaze-windows`, fixture data only, no engine yet); the Windows mocks follow it: WinUI controls, the tray flyout and its right-click context menu. |
+| **Not implemented yet** | Windows, Linux and iOS have no finished native app. The engine and CLI run on Windows and Linux; native UI pending. Their mocks are guidance, aligned with the macOS wording and state model. Windows also has a WinUI 3 scaffold (`apps/glaze-windows`, fixture data only, no engine yet); the Windows mocks follow it: WinUI controls, the tray flyout, its right-click context menu, the setup window, and Updates and License in Settings. |
 
 To change what a mock says, change `apps/glaze-macos` first (or the contract doc), then follow it here.
 

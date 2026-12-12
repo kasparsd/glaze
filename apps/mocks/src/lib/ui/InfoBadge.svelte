@@ -1,10 +1,10 @@
 <script lang="ts">
   /** WinUI InfoBadge (Windows only): a small round badge on a navigation item, with a number or a caution glyph. */
-  let { value, caution = false, label }: { value?: number; caution?: boolean; label?: string } = $props();
+  let { value, caution = false, dot = false, label }: { value?: number; caution?: boolean; dot?: boolean; label?: string } = $props();
 </script>
 
-<span class="g-badge" class:caution class:dot={!caution && value === undefined} role="img" aria-label={label ?? (caution ? 'Needs attention' : String(value ?? ''))}>
-  {#if caution}!{:else if value !== undefined}{value}{/if}
+<span class="g-badge" class:caution class:dot={dot || (!caution && value === undefined)} role="img" aria-label={label ?? (caution ? 'Needs attention' : String(value ?? ''))}>
+  {#if caution && !dot}!{:else if value !== undefined}{value}{/if}
 </span>
 
 <style>
@@ -14,5 +14,6 @@
   }
   .caution { width: 16px; padding: 0; background: var(--warn); color: #fff; font-size: 11px; font-weight: 700; }
   :global(.p-windows.dark) .caution { color: #000; }
+  .caution.dot { width: 6px; }
   .dot { min-width: 6px; width: 6px; height: 6px; padding: 0; border-radius: 3px; }
 </style>

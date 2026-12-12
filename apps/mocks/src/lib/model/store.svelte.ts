@@ -44,6 +44,9 @@ export const scenarios = {
   'license-link-added': { label: 'License added from a link', future: false, blurb: 'A glaze://license link was opened with no license stored (or one that doesn’t count). It was added at once, and a line under the status says “License added from the link you opened.”.' },
   'license-check-up-to-date': { label: 'Check License, up to date', future: false, blurb: 'After Check License found nothing newer: “Up to date. Paid through 20 December 2027.” under the status. A newer license reads “License renewed through …”; a server that doesn’t answer or doesn’t know the license shows an error at the top.' },
   'license-replace': { label: 'Use a Different License…', future: false, blurb: 'The Enter License field shown over a stored license, with Cancel and Add License; adding replaces the current license.' },
+  // Windows only: states of the WinUI Settings › License page that the macOS pane has no counterpart for.
+  'license-ending-soon': { label: 'License ending soon (Windows)', future: false, pending: true, blurb: 'Windows only: a supporter license with under 30 days left. An informational bar offers Manage subscription…; the status card is unchanged.' },
+  'license-check-failed': { label: 'Check license, no connection (Windows)', future: false, pending: true, blurb: 'Windows only: Check license couldn’t reach the license server. A closable error bar says so and that the license is unchanged.' },
 } as const;
 
 export type ScenarioId = keyof typeof scenarios;

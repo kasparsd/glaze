@@ -156,6 +156,49 @@ The same split as macOS: app-wide pages, then a Backups section with one item pe
 | ![Backup](mocks/windows/settings/backups.png)<br>Backup | ![Backup, folders](mocks/windows/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/windows/settings/backups-exclusions.png)<br>Backup, exclusions |
 | ![Not set up](mocks/windows/settings/not-set-up.png)<br>Not set up |  |  |
 
+Updates and License are footer items at the bottom of the navigation pane, below the backups; a dot on Updates says an update is waiting. Both are fixture-driven scaffolds (not wired to `bzclient`), as in `apps/glaze-windows`.
+
+### Updates · Not built yet
+
+| Update available | Downloading | Ready to restart |
+|---|---|---|
+| ![Update available](mocks/windows/updates/available.png) | ![Downloading](mocks/windows/updates/downloading.png) | ![Ready](mocks/windows/updates/ready.png) |
+
+|  |  |  |
+|---|---|---|
+| ![Dark](mocks/windows/updates/available-dark.png)<br>Update available, dark | ![After an update](mocks/windows/updates/after-update.png)<br>After an update | ![Important](mocks/windows/updates/important.png)<br>Important update |
+| ![Failed](mocks/windows/updates/failed.png)<br>Failed | ![Engine newer](mocks/windows/updates/engine-newer.png)<br>Glaze older than the engine | ![Checking](mocks/windows/updates/checking.png)<br>Checking |
+| ![Up to date](mocks/windows/updates/up-to-date.png)<br>Up to date |  |  |
+
+### License · Not built yet
+
+| Supporter | Unregistered | Dark |
+|---|---|---|
+| ![Supporter](mocks/windows/license/supporter.png) | ![Unregistered](mocks/windows/license/unregistered.png) | ![Supporter, dark](mocks/windows/license/supporter-dark.png) |
+
+|  |  |  |
+|---|---|---|
+| ![Ended](mocks/windows/license/ended.png)<br>Ended | ![Ending soon](mocks/windows/license/ending-soon.png)<br>Ending soon | ![Other app](mocks/windows/license/other-app.png)<br>License for another app |
+| ![Not valid](mocks/windows/license/invalid.png)<br>Not valid | ![No connection](mocks/windows/license/check-failed.png)<br>Check license, no connection | ![Use a different license](mocks/windows/license/replace.png)<br>Use a different license |
+| ![Enter license](mocks/windows/license/enter-dialog.png)<br>Enter license dialog | ![Entry error](mocks/windows/license/entry-error.png)<br>Entry error | ![Remove license](mocks/windows/license/remove-dialog.png)<br>Remove confirmation |
+
+### Setup window · Not built yet
+
+A window of its own (640 × 650, “Set up Glaze”), as in `apps/glaze-windows`: Back, the accent button and Cancel at the bottom right, “Step N of M” above the title, no Full Disk Access step, and the UAC shield on each button that starts the elevated helper.
+
+| Light | Dark |
+|---|---|
+| ![Welcome, light](mocks/windows/setup/welcome.png) | ![Welcome, dark](mocks/windows/setup/welcome-dark.png) |
+
+|  |  |  |
+|---|---|---|
+| ![Take over](mocks/windows/setup/takeover.png)<br>Take over | ![Checked](mocks/windows/setup/takeover-found.png)<br>Take over, checked | ![Declined](mocks/windows/setup/takeover-declined.png)<br>Windows permission declined |
+| ![Running](mocks/windows/setup/takeover-running.png)<br>Taking over | ![Sign in](mocks/windows/setup/signin.png)<br>Sign in | ![Server](mocks/windows/setup/signin-server.png)<br>Sign in, Glaze server |
+| ![Password error](mocks/windows/setup/password-error.png)<br>Wrong password | ![Code](mocks/windows/setup/code.png)<br>Verify your sign-in | ![Recovery key](mocks/windows/setup/recovery-key.png)<br>Recovery key |
+| ![Unsaved key](mocks/windows/setup/recovery-key-unsaved.png)<br>Closing with an unsaved key | ![Folders](mocks/windows/setup/folders.png)<br>Folders | ![Starting](mocks/windows/setup/finishing.png)<br>Starting |
+| ![Keep in view](mocks/windows/setup/keep-in-view.png)<br>Keep Glaze in view | ![Resume](mocks/windows/setup/finish-folders.png)<br>Finish setup | ![New key](mocks/windows/setup/new-key-intro.png)<br>New recovery key |
+| ![New key shown](mocks/windows/setup/new-key.png)<br>New recovery key, shown | ![Add backup](mocks/windows/setup/add-signin.png)<br>Add backup | ![Add folders](mocks/windows/setup/add-folders.png)<br>Add backup, folders |
+
 ## Linux
 
 Not built yet: the engine and CLI run on Linux; native UI pending.

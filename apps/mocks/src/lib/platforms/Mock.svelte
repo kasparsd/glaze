@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { Platform } from '../model/types';
-  /** `setup` (the setup window) and `restore` are their own surfaces on macOS only; the others open setup as a dialog over Settings. */
+  /** `setup` (the setup window) is its own surface on macOS and Windows, and `restore` on macOS only; Linux opens setup as a dialog over Settings. */
   export type Surface = 'menubar' | 'setup' | 'settings' | 'restore' | 'menu';
 
   /** Natural pixel size of each mock, before the gallery scales it to fit. */
@@ -8,14 +8,14 @@
 
   export const surfaceLabel: Record<Platform, Record<Surface, string>> = {
     macos: { menubar: 'Menu bar extra', setup: 'Setup window', settings: 'Settings window', restore: 'Restore Files window', menu: '' },
-    windows: { menubar: 'Tray flyout', setup: 'Setup', settings: 'Settings window', restore: 'Restore', menu: 'Tray context menu' },
+    windows: { menubar: 'Tray flyout', setup: 'Setup window', settings: 'Settings window', restore: 'Restore', menu: 'Tray context menu' },
     linux: { menubar: 'Top bar indicator', setup: 'Setup', settings: 'Preferences window', restore: 'Restore', menu: '' },
     ios: { menubar: 'Home screen widget', setup: 'Sign-in', settings: 'Companion app', restore: 'Restore', menu: '' },
   };
 
   /** The surfaces each platform has a mock for. */
   export const surfacesOf = (p: Platform): Surface[] =>
-    p === 'macos' ? ['menubar', 'setup', 'settings', 'restore'] : p === 'windows' ? ['menubar', 'menu', 'settings'] : ['menubar', 'settings'];
+    p === 'macos' ? ['menubar', 'setup', 'settings', 'restore'] : p === 'windows' ? ['menubar', 'menu', 'setup', 'settings'] : ['menubar', 'settings'];
 </script>
 
 <script lang="ts">
@@ -37,6 +37,7 @@
   import MacDesktop from '../shells/macos/MacDesktop.svelte';
   import MacSettings from '../screens/settings/MacSettings.svelte';
   import SetupSheet from '../screens/SetupSheet.svelte';
+  import WinSetup from '../screens/WinSetup.svelte';
   import MacRestoreWindow from '../shells/macos/MacRestoreWindow.svelte';
   import RestoreBrowser from '../screens/RestoreBrowser.svelte';
   import WinDesktop from '../shells/windows/WinDesktop.svelte';
@@ -64,9 +65,13 @@
     open('backups');
   }
 
-  /** macOS opens setup in a window of its own; the others open it as a dialog over Settings. */
+  /** Where Windows' setup window returns to when it closes: the surface that opened it. */
+  let setupFrom: Surface = 'menubar';
+
+  /** macOS and Windows open setup in a window of its own; Linux opens it as a dialog over Settings. */
   function showSheet() {
     if (platform === 'macos') { onsurface?.('setup'); return; }
+    if (platform === 'windows') { if (surface !== 'setup') setupFrom = surface === 'settings' ? 'settings' : 'menubar'; onsurface?.('setup'); return; }
     setup.sheetOn = platform;
     onpane('backups');
     onsurface?.('settings');
@@ -74,7 +79,7 @@
 
   function closeSheet() {
     setup.sheetOn = null;
-    if (surface === 'setup') onsurface?.('menubar');
+    if (surface === 'setup') onsurface?.(platform === 'windows' ? setupFrom : 'menubar');
   }
 
   function addBackup(copyFrom?: string) {
@@ -125,12 +130,16 @@
       </Desktop>
     {:else if surface === 'setup'}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
-        <div class="alone"><SetupSheet onclose={closeSheet} onrestore={() => onsurface?.('restore')} /></div>
+        {#if platform === 'windows'}
+          <div class="alone win"><WinSetup onclose={closeSheet} /></div>
+        {:else}
+          <div class="alone"><SetupSheet onclose={closeSheet} onrestore={() => onsurface?.('restore')} /></div>
+        {/if}
       </Desktop>
     {:else}
       <Desktop status={s} open={false} ontray={() => onsurface?.('menubar')}>
         {#if platform !== 'macos'}
-          <DesktopSettings {pane} {onpane} sheet={setup.sheetOn === platform} onsheet={() => (setup.sheetOn = platform)} onsheetclose={closeSheet} />
+          <DesktopSettings {pane} {onpane} sheet={setup.sheetOn === platform} onsheet={() => (platform === 'windows' ? showSheet() : (setup.sheetOn = platform))} onsheetclose={closeSheet} />
         {:else}
           <MacSettings {pane} {onpane} onclose={() => onsurface?.('menubar')} onadd={addBackup} onsetup={openSetup}
             sheet={setup.sheetOn === platform} onsheetclose={closeSheet} onrestore={() => onsurface?.('restore')} />
@@ -143,4 +152,5 @@
 <style>
   .mock { width: 100%; height: 100%; }
   .alone { position: relative; width: 720px; height: 660px; }
+  .alone.win { width: 640px; height: 650px; }
 </style>

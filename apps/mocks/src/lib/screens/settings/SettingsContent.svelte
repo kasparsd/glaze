@@ -9,8 +9,13 @@
   import RestorePane from './RestorePane.svelte';
   import LicensePane from './LicensePane.svelte';
   import UpdatesPane from './UpdatesPane.svelte';
+  import WinLicensePane from './WinLicensePane.svelte';
+  import WinUpdatesPane from './WinUpdatesPane.svelte';
+  import { usePlatform } from '../../model/platform';
 
   let { pane, onopen }: { pane: PaneId; onopen?: (pane: string) => void } = $props();
+  /** Windows has its own Updates and License pages, built from WinUI controls and wording (WinUpdatesPane, WinLicensePane). */
+  const win = usePlatform() === 'windows';
 </script>
 
 <div class="settings-content">
@@ -21,8 +26,8 @@
   {:else if pane === 'performance'}<PerformancePane />
   {:else if pane === 'activity'}<ActivityPane />
   {:else if pane === 'restore'}<RestorePane />
-  {:else if pane === 'updates'}<UpdatesPane />
-  {:else if pane === 'license'}<LicensePane />
+  {:else if pane === 'updates'}{#if win}<WinUpdatesPane />{:else}<UpdatesPane />{/if}
+  {:else if pane === 'license'}{#if win}<WinLicensePane />{:else}<LicensePane />{/if}
   {/if}
 </div>
 

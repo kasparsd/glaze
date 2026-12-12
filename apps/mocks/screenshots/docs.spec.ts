@@ -168,6 +168,38 @@ for (const p of ['windows', 'linux']) {
   windowShot(`${p}/settings${q('not-set-up')}`, `${p}/settings/not-set-up.png`);
 }
 
+// Windows setup window (WinSetup.svelte) and the Updates and License pages (footer items of the Settings navigation).
+const win = (page: Page) => page.locator('.focus-stage .win, .focus-stage .sheet').first();
+const click = (name: string) => async (page: Page) => { await win(page).getByRole('button', { name }).first().click(); await page.clock.runFor(1500); };
+const fill = (label: string, value: string) => async (page: Page) => { await win(page).getByLabel(label, { exact: true }).fill(value); };
+const all = (...steps: ((page: Page) => Promise<void>)[]) => async (page: Page) => { for (const f of steps) await f(page); };
+for (const step of ['welcome', 'takeover', 'takeover-declined', 'takeover-running', 'recovery-key', 'folders', 'finishing', 'keep-in-view',
+  'finish-folders', 'new-key-intro', 'new-key', 'add-signin', 'add-folders']) {
+  windowShot(`windows/setup${q('not-set-up', false, step)}`, `windows/setup/${step}.png`);
+}
+windowShot(`windows/setup${q('not-set-up', false, 'takeover')}`, 'windows/setup/takeover-found.png', click('Check backup'));
+windowShot(`windows/setup${q('not-set-up', false, 'signin')}`, 'windows/setup/signin.png', all(fill('Email', 'alex@example.com'), fill('Password', 'hunter22')));
+windowShot(`windows/setup${q('not-set-up', false, 'signin')}`, 'windows/setup/signin-server.png',
+  all(async (page) => { await win(page).getByRole('radio', { name: /My Glaze server/ }).click(); }, fill('Server', 'https://backup.example.com'), fill('Email', 'alex@example.com'), fill('Password', 'hunter22')));
+windowShot(`windows/setup${q('not-set-up', false, 'password-error')}`, 'windows/setup/password-error.png');
+windowShot(`windows/setup${q('not-set-up', false, 'code')}`, 'windows/setup/code.png');
+windowShot(`windows/setup${q('not-set-up', false, 'recovery-key')}`, 'windows/setup/recovery-key-unsaved.png', click('Cancel'));
+for (const step of ['welcome', 'takeover', 'recovery-key', 'keep-in-view']) windowShot(`windows/setup${q('not-set-up', true, step)}`, `windows/setup/${step}-dark.png`);
+
+// Windows Settings: Updates and License are footer items; a dot on Updates says an update is waiting.
+const winUpd = (state: string, dark = false) => `windows/settings${q('multiple', dark)}&updates=${state}`;
+for (const state of ['available', 'downloading', 'ready', 'after-update', 'important', 'failed', 'engine-newer', 'checking', 'up-to-date']) {
+  windowShot(winUpd(state), `windows/updates/${state}.png`, openPane('Updates'));
+}
+windowShot(winUpd('available', true), 'windows/updates/available-dark.png', openPane('Updates'));
+const winLic = (scenario: string, dark = false) => `windows/settings${q(scenario, dark)}`;
+for (const scenario of ['supporter', 'unregistered', 'license-ended', 'license-ending-soon', 'license-other-app', 'license-invalid', 'license-check-failed', 'license-entry-error', 'license-replace']) {
+  windowShot(winLic(scenario), `windows/license/${scenario.replace('license-', '')}.png`);
+}
+windowShot(winLic('supporter', true), 'windows/license/supporter-dark.png');
+windowShot(winLic('unregistered'), 'windows/license/enter-dialog.png', click('Enter license…'));
+windowShot(winLic('supporter'), 'windows/license/remove-dialog.png', click('Remove license…'));
+
 // iOS
 function iosShot(file: string, hash: string, tab?: string) {
   shot(file, async (page) => {

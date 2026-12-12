@@ -5,7 +5,11 @@
  */
 export type LicenseState = 'unregistered' | 'supporter' | 'ended' | 'other-app' | 'invalid';
 
-type Start = { state: LicenseState; error?: boolean; fromLink?: boolean; linkAdded?: boolean; checked?: boolean; replacing?: boolean };
+type Start = {
+  state: LicenseState; error?: boolean; fromLink?: boolean; linkAdded?: boolean; checked?: boolean; replacing?: boolean;
+  /** Windows only: the paid year ends within 30 days, or the last Check license couldn’t reach the server. */
+  endingSoon?: boolean; checkFailed?: boolean;
+};
 
 /** The scenarios that belong to the license design, and what each one starts from. */
 export const licenseScenarios = {
@@ -21,6 +25,9 @@ export const licenseScenarios = {
   'license-link-added': { state: 'supporter', linkAdded: true },
   'license-check-up-to-date': { state: 'supporter', checked: true },
   'license-replace': { state: 'supporter', replacing: true },
+  // Windows only (Settings › License, UpdateLicenseFixtures.cs: ending-soon, check-failed).
+  'license-ending-soon': { state: 'supporter', endingSoon: true },
+  'license-check-failed': { state: 'supporter', checkFailed: true },
 } as const satisfies Record<string, Start>;
 
 export type LicenseScenarioId = keyof typeof licenseScenarios;
@@ -63,6 +70,10 @@ class LicenseView {
   removing = $state(false);
   /** Check License is running. */
   checking = $state(false);
+  /** Windows: the license ends within 30 days (an InfoBar offers Manage subscription…). */
+  endingSoon = $state(false);
+  /** Windows: Check license couldn’t reach the license server (an error InfoBar). */
+  checkFailed = $state(false);
 
   /** A license is stored: everything except Unregistered and “can’t be read” (Settings keeps the token either way, as in the app). */
   get stored() {
@@ -96,6 +107,8 @@ class LicenseView {
     this.replacing = s?.replacing ?? false;
     this.removing = false;
     this.checking = false;
+    this.endingSoon = s?.endingSoon ?? false;
+    this.checkFailed = s?.checkFailed ?? false;
   }
 
   /** The menu line shows only in the license scenarios, so the other menu states stay as they are. */
@@ -127,6 +140,7 @@ class LicenseView {
   check() {
     this.checking = true;
     this.result = null;
+    this.checkFailed = false;
     setTimeout(() => {
       this.checking = false;
       this.result = upToDate;

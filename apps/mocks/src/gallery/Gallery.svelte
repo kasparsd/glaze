@@ -9,6 +9,7 @@
   import { setup, setupJumps } from '../lib/model/setup.svelte';
   import { scenarioInfo, scenarios, store, type ScenarioId } from '../lib/model/store.svelte';
   import { isLicenseScenario } from '../lib/model/license.svelte';
+  import { updateStates, winUpdates } from '../lib/model/updates.svelte';
   import { platformNames } from '../lib/model/platform';
   import { status } from '../lib/model/status';
   import type { PaneId } from '../lib/screens/settings/panes';
@@ -33,6 +34,7 @@
       scenario: (params.get('scenario') ?? 'backed-up') as ScenarioId,
       dark: params.get('theme') === 'dark',
       step: params.get('step'),
+      updates: params.get('updates'),
     };
   }
   const initial = parse();
@@ -44,6 +46,10 @@
   let dark = $state(initial.dark);
   store.load(initial.scenario in scenarios ? initial.scenario : 'backed-up');
   if (initial.step && setupJumps.some((j) => j.id === initial.step)) setup.jump(initial.step);
+  // Windows' Settings › Updates states (`&updates=important`), the fixtures of the app's `--update <name>`.
+  const startUpdates = initial.updates && (updateStates as readonly string[]).includes(initial.updates) ? initial.updates : 'available';
+  let updatesState = $state(startUpdates);
+  winUpdates.load(startUpdates);
 
   $effect(() => {
     const step = setup.jumpId === 'welcome' ? '' : `&step=${setup.jumpId}`;
@@ -83,8 +89,8 @@
     for (const p of platforms) panes[p] = pane;
     // With several backups, macOS Settings opens on the tab that is about them.
     if (store.scenario === 'multiple') panes.macos = 'backups';
-    // The license scenarios open on Settings › License (a macOS pane only; the others have none yet).
-    if (isLicenseScenario(store.scenario)) panes.macos = 'license';
+    // The license scenarios open on Settings › License (macOS and Windows; the others have none yet).
+    if (isLicenseScenario(store.scenario)) panes.macos = panes.windows = 'license';
   });
   let surfaceOverride = $state<Partial<Record<Platform, Surface>>>({});
 
@@ -125,10 +131,18 @@
       </label>
       <label>
         <span>Setup step</span>
-        <select value={setup.jumpId} onchange={(e) => { setup.jump(e.currentTarget.value); if (focus?.platform === 'macos') focus = { platform: 'macos', surface: 'setup' }; }}>
+        <select value={setup.jumpId} onchange={(e) => { setup.jump(e.currentTarget.value); if (focus?.platform === 'macos' || focus?.platform === 'windows') focus = { platform: focus.platform, surface: 'setup' }; }}>
           {#each setupJumps as j (j.id)}<option value={j.id}>{j.label}</option>{/each}
         </select>
       </label>
+      {#if focus?.platform === 'windows'}
+        <label>
+          <span>Updates state</span>
+          <select value={updatesState} onchange={(e) => { updatesState = e.currentTarget.value; winUpdates.load(updatesState); if (focus) panes.windows = 'updates'; }}>
+            {#each updateStates as u (u)}<option value={u}>{u}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <button class="theme" onclick={() => (dark = !dark)}>{dark ? '☾ Dark' : '☀︎ Light'}</button>
     </div>
   </header>

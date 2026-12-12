@@ -3,6 +3,8 @@
    * A Windows 11 settings window as the WinUI scaffold builds it (apps/glaze-windows, Settings/SettingsWindow.xaml): a title bar
    * with the pane-toggle button, then a NavigationView: app-wide pages first, then a "Backups" section header with one
    * single-line item per backup and “Add backup” under it, as Accounts apps list accounts. Warnings and counts are InfoBadges.
+   * Updates and License are footer items, pinned at the bottom of the pane below the backups (NavigationView.FooterMenuItems);
+   * a dot on Updates says an update is waiting.
    */
   import type { Snippet } from 'svelte';
   import { Icon, InfoBadge, Logo } from '../../ui';
@@ -10,6 +12,7 @@
   import { store } from '../../model/store.svelte';
   import { backupsView } from '../../model/backups.svelte';
   import { backupProblems } from '../../model/contract';
+  import { winUpdates } from '../../model/updates.svelte';
 
   let { current, title, onpane, onbackup, onadd, flush = false, children }: {
     current: PaneId; title?: string; onpane: (p: PaneId) => void; onbackup: (name: string) => void; onadd: () => void;
@@ -37,6 +40,7 @@
   <div class="body">
     <aside>
       <nav aria-label="Settings">
+        <div class="items">
         {#each appPanes as p (p.id)}
           <button class:active={p.id === current} aria-current={p.id === current ? 'page' : undefined} onclick={() => onpane(p.id)}>
             <Icon name={glyph[p.id as keyof typeof glyph]} size={16} />{p.label}
@@ -54,6 +58,16 @@
           </button>
         {/each}
         <button onclick={onadd}><Icon name="plus" size={16} />{backups.length ? 'Add backup' : 'Set up a backup'}</button>
+        </div>
+        <div class="footer-items">
+          <button class:active={current === 'updates'} aria-current={current === 'updates' ? 'page' : undefined} onclick={() => onpane('updates')}>
+            <Icon name="refresh" size={16} />Updates
+            {#if winUpdates.badge !== 'none'}<span class="badge"><InfoBadge dot caution={winUpdates.badge === 'important'} label={winUpdates.badge === 'important' ? 'Important update available' : 'Update available'} /></span>{/if}
+          </button>
+          <button class:active={current === 'license'} aria-current={current === 'license' ? 'page' : undefined} onclick={() => onpane('license')}>
+            <Icon name="heart" size={16} />License
+          </button>
+        </div>
       </nav>
     </aside>
     <main class:flush>
@@ -75,7 +89,9 @@
   .caption .close:hover { background: #c42b1c; color: #fff; }
   .body { flex: 1; display: flex; min-height: 0; }
   aside { width: 280px; flex: none; padding: 4px 4px 12px 4px; display: flex; flex-direction: column; min-height: 0; }
-  nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 0 4px; }
+  nav { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; padding: 0 4px; }
+  .items { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+  .footer-items { flex: none; display: flex; flex-direction: column; gap: 4px; }
   nav hr { flex: none; width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--separator-strong); }
   nav h2 { margin: 6px 12px 2px; font-size: 14px; font-weight: 400; color: var(--text-2); }
   nav button { position: relative; flex: none; display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 12px; border: 0; background: none; border-radius: 4px; text-align: left; cursor: default; font: inherit; color: var(--text); }

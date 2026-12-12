@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * Setup over the Settings window: a window of its own on macOS (apps/glaze-macos SetupWindow.swift),
-   * a content dialog on Windows, a dialog on Linux. Clicking outside does nothing, so a half-finished
+   * a dialog on Linux (Windows has its own wizard window, WinSetup.svelte). Clicking outside does nothing, so a half-finished
    * sign-in is only abandoned with Cancel, Escape or the close button.
    */
   import SetupFlow from './SetupFlow.svelte';
@@ -57,15 +57,13 @@
   .titlebar .close, .titlebar .dot { width: 12px; height: 12px; padding: 0; border: 0; border-radius: 50%; background: var(--bg-selected); }
   .titlebar .close { background: #ff5f57; }
   .titlebar strong { position: absolute; left: 0; right: 0; text-align: center; font-size: 13px; pointer-events: none; }
-  :global(.p-windows) .sheet { border-radius: 8px; }
   :global(.p-linux) .sheet { border-radius: 14px; }
   .alert { width: 300px; padding: 20px; border-radius: 18px; background: var(--bg-window); box-shadow: var(--shadow-window); display: flex; flex-direction: column; gap: 8px; }
   .alert p { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
   .alert button { padding: 6px 0; border: 0; border-radius: 999px; background: var(--bg-selected); color: var(--text); font: inherit; font-size: 13px; }
   .alert button.danger { color: var(--error); }
-  /* Windows ContentDialog and AdwAlertDialog put the buttons side by side. */
-  :global(.p-windows) .alert, :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }
-  :global(.p-windows) .alert > :not(button), :global(.p-linux) .alert > :not(button) { grid-column: 1 / -1; }
-  :global(.p-windows) .alert, :global(.p-windows) .alert button { border-radius: 4px; }
+  /* AdwAlertDialog puts the buttons side by side. */
+  :global(.p-linux) .alert { display: grid; grid-template-columns: 1fr 1fr; width: 380px; }
+  :global(.p-linux) .alert > :not(button) { grid-column: 1 / -1; }
   :global(.p-linux) .alert button { border-radius: 8px; font-weight: 700; }
 </style>

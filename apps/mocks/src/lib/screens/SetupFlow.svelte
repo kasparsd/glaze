@@ -4,8 +4,8 @@
    * (apps/glaze-macos/Sources/GlazeUI/SetupView.swift); destination, email,
    * password and code are one sign-in page, then recovery key (right after sign-in) and folders, which starts the backup and closes; plus resuming, changing folders and a new recovery key. Wording is Strings.swift via contract.ts.
    *
-   * The desktops show it over Settings (SetupSheet: a window on macOS), which passes `oncancel`; the iOS
-   * companion embeds it. The radio buttons lead their labels and the sign-in fields sit under the
+   * macOS shows it in a window and Linux as a dialog over Settings (SetupSheet), which passes `oncancel`; the iOS
+   * companion embeds it. Windows has its own wizard window (WinSetup.svelte), so this file has no Windows styling. The radio buttons lead their labels and the sign-in fields sit under the
    * selected one (HIG: Radio buttons; Layout, indentation).
    *
    * First run opens with “What would you like to do?” (HIG: Onboarding), then the destination and
@@ -40,7 +40,8 @@
   const nested = p !== 'ios';
 
   // The iOS viewer has no folders or recovery key: it ends after sign-in.
-  const step = $derived<SetupStepId>(!viewer ? setup.step : ['folders', 'recovery-key'].includes(setup.step) ? 'done' : setup.step === 'welcome' ? 'signin' : setup.step);
+  // “Keep Glaze in view” is Windows' last step (WinSetup.svelte); here the folders page stands in for it.
+  const step = $derived<SetupStepId>(!viewer ? (setup.step === 'keep-in-view' ? 'folders' : setup.step) : ['folders', 'recovery-key'].includes(setup.step) ? 'done' : setup.step === 'welcome' ? 'signin' : setup.step);
   const rotating = $derived(setup.purpose === 'new-key');
   const restoring = $derived(setup.purpose === 'restore');
   const replacing = $derived(restoring && setup.intent === 'replace');
@@ -83,6 +84,7 @@
         ? { icon: 'hard-drive', title: 'Which computer?', sub: 'These are the computers on your Backblaze account.' }
         : { icon: 'hard-drive', title: 'Which backup?', sub: 'These are the backups on your account.' };
       case 'unlock': return { icon: 'key', title: 'Enter the recovery key', sub: `The key you saved when “${setup.remote}” was set up. Without it the files can’t be read.` };
+      case 'keep-in-view':
       case 'folders':
         if (setup.takeoverChecked) return { icon: 'folder', title: 'What should Glaze upload?', sub: 'Files Backblaze already has aren’t sent again. Your whole home folder is a good start.' };
         if (restoring) return { icon: 'folder', title: `Where should the files go?`, sub: `These folders were backed up from “${setup.remote}”. Choose where they live on this ${machine}.` };
@@ -308,7 +310,7 @@
         {/each}
         {#if !setup.folders.length}<li class="none">No folders chosen</li>{/if}
         <li class="row2">
-        <button class="btn" disabled={starting} onclick={() => setup.addFolder()}>{p === 'windows' ? 'Add folder' : 'Add Folder…'}</button>
+        <button class="btn" disabled={starting} onclick={() => setup.addFolder()}>Add Folder…</button>
         {#if setup.purpose === 'add'}
           <select class="btn" disabled={starting} aria-label="Same folders as" value="" onchange={(e) => { setup.addFoldersFrom(e.currentTarget.value); e.currentTarget.value = ''; }}>
             <option value="" disabled>{label('Same Folders As…')}</option>
@@ -500,22 +502,6 @@
   :global(.p-macos) .btn { border-radius: 999px; padding: 6px 18px; background: var(--control-bg); box-shadow: 0 0 0 .5px var(--control-border), 0 1px 2px rgba(0,0,0,.1); }
   :global(.p-macos) .btn.primary { background: var(--accent); box-shadow: none; }
 
-  /* Windows (Fluent): boxed text fields with a stronger bottom edge, tight corners, and dialog
-     buttons together at the right with the primary one first. */
-  :global(.p-windows) .choices, :global(.p-windows) .folders, :global(.p-windows) .key { border-radius: 4px; }
-  :global(.p-windows) .choices { background: none; box-shadow: none; padding: 0; }
-  :global(.p-windows) .pick { padding: 5px 0; }
-  :global(.p-windows) .pick + .pick { border: 0; }
-  :global(.p-windows) .under { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 8px 26px; }
-  :global(.p-windows) .lines > :global(* + *) { border: 0; }
-  :global(.p-windows) .lines { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-  :global(.p-windows) .line { flex-direction: column; align-items: stretch; gap: 3px; border: 0; box-shadow: none; }
-  :global(.p-windows) .line input { flex: none; text-align: left; padding: 4px 8px; border-radius: 4px; background: var(--control-bg); border: 1px solid var(--control-border); border-bottom-color: var(--text-3); }
-  :global(.p-windows) .line input:focus { border-bottom: 2px solid var(--accent); }
-  :global(.p-windows) .note, :global(.p-windows) .more { padding: 0; }
-  :global(.p-windows) footer { flex-direction: row-reverse; justify-content: flex-start; gap: 8px; }
-  :global(.p-windows) footer .row2 { flex-direction: row-reverse; gap: 8px; }
-
   /* Linux (libadwaita): entry rows in a boxed list, the label small above the text. */
   :global(.p-linux) .choices, :global(.p-linux) .lines, :global(.p-linux) .folders, :global(.p-linux) .key { border-radius: 12px; }
   :global(.p-linux) .line { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 3px 0; }
@@ -535,5 +521,4 @@
   :global(.p-ios) .btn { border-radius: 999px; padding: 10px 20px; }
   :global(.p-ios) .setup { padding: 0; background: transparent; }
   :global(.p-linux) .btn { border-radius: 8px; font-weight: 700; }
-  :global(.p-windows) .btn { border-radius: 4px; }
 </style>

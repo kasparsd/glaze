@@ -17,7 +17,9 @@ import {
  * for a Glaze server (Backblaze reports `recovery: unsupported`). Nothing here is a real
  * network call; timers stand in for the CLI.
  */
-export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro' | 'welcome' | 'takeover' | 'pick' | 'unlock';
+export type SetupStepId = 'signin' | 'code' | 'recovery-key' | 'folders' | 'done' | 'new-key-intro' | 'welcome' | 'takeover' | 'pick' | 'unlock'
+  // Windows only: where the tray icon is and starting it at sign-in, after the folders (WinSetup.svelte).
+  | 'keep-in-view';
 /**
  * Why the window is open: the full setup, resuming a half-finished one, changing folders, a new recovery key, or
  * (Future) getting at another computer's backup.
@@ -40,6 +42,8 @@ export const setupJumps = [
   { id: 'welcome', label: 'Welcome' },
   { id: 'welcome-takeover', label: 'Welcome, Backblaze app installed' },
   { id: 'takeover', label: 'Take over from the Backblaze app' },
+  { id: 'takeover-declined', label: 'Take over: permission declined (Windows)' },
+  { id: 'takeover-running', label: 'Take over: Backblaze still running (Windows)' },
   setupSteps[0],
   { id: 'password-error', label: 'Sign in (wrong password)' },
   { id: 'code', label: 'Code from an authenticator app' },
@@ -47,6 +51,7 @@ export const setupJumps = [
   { id: 'code-sms', label: 'Code by text message (Backblaze)' },
   ...setupSteps.slice(2),
   { id: 'finishing', label: 'Folders (starting the backup)' },
+  { id: 'keep-in-view', label: 'Keep Glaze in view (Windows)' },
   { id: 'finish-folders', label: 'Finish setup (resume at folders)' },
   { id: 'new-key-intro', label: 'New Recovery Key… (warning)' },
   { id: 'new-key', label: 'New Recovery Key (shown)' },
@@ -57,6 +62,8 @@ export const setupJumps = [
   { id: 'restore-unlock-error', label: 'Restore files: wrong recovery key (Future)' },
   { id: 'replace-signin', label: 'Replace a computer: sign in (Future)' },
   { id: 'replace-folders', label: 'Replace a computer: folders (Future)' },
+  { id: 'add-signin', label: 'Add a backup: sign in' },
+  { id: 'add-folders', label: 'Add a backup: folders' },
 ];
 
 /**
@@ -111,6 +118,12 @@ class SetupStore {
   backblazeApp = $state(false);
   /** Takeover: the existing backup has been read and can be carried on. */
   takeoverChecked = $state(false);
+  /** Windows: why the takeover check stopped (permission declined, the Backblaze app still running). */
+  takeoverProblem = $state<{ message: string; declined: boolean } | null>(null);
+  /** Windows: the elevated helper is running, so Windows already gave permission and the next command shows no shield. */
+  elevated = $state(false);
+  /** Where the folders step goes once the backup has started: the end, or Windows' “Keep Glaze in view”. */
+  private afterFinish: 'done' | 'keep-in-view' = 'done';
   private timers: ReturnType<typeof setTimeout>[] = [];
   private later(ms: number, fn: () => void) {
     this.timers.push(setTimeout(fn, ms));
@@ -153,15 +166,17 @@ class SetupStore {
 
   backToWelcome() {
     this.clear(); this.busy = false; this.error = null; this.password = ''; this.typedKey = '';
-    this.takeoverChecked = false; this.purpose = 'setup'; this.step = 'welcome';
+    this.takeoverChecked = false; this.takeoverProblem = null; this.purpose = 'setup'; this.step = 'welcome';
   }
 
   /** `bzclient inherit --dry-run` first, then `bzclient inherit` once the Backblaze app is stopped; then the folders. */
   advanceTakeover() {
     if (this.busy) return;
     this.busy = true;
+    this.takeoverProblem = null;
     this.later(1200, () => {
       this.busy = false;
+      this.elevated = true;
       if (this.takeoverChecked) { this.choice = 'backblaze'; this.step = 'folders'; } else this.takeoverChecked = true;
     });
   }
@@ -196,6 +211,7 @@ class SetupStore {
     this.busy = true;
     this.later(900, () => {
       this.busy = false;
+      this.elevated = true;
       if (this.password.toLowerCase() === 'wrong') { this.password = ''; this.error = badPasswordMessage; return; }
       this.answer = '';
       this.codeResent = false;
@@ -250,9 +266,11 @@ class SetupStore {
     this.folders = this.folders.filter((f) => f !== path);
   }
 
-  continueFromFolders() {
+  /** `next` is where the backup goes once it has started: closing, or (Windows) the “Keep Glaze in view” step. */
+  continueFromFolders(next: 'done' | 'keep-in-view' = 'done') {
     if (!this.folders.length) { this.error = 'Choose at least one folder to back up.'; return; }
     this.error = null;
+    this.afterFinish = next;
     this.beginFinishing();
   }
 
@@ -328,7 +346,7 @@ class SetupStore {
     else if (mode === 'new-key') this.step = 'new-key-intro';
     else this.step = mode ? 'signin' : 'welcome';
     this.intent = this.backblazeApp ? 'takeover' : 'backup';
-    this.takeoverChecked = false;
+    this.takeoverChecked = false; this.takeoverProblem = null; this.elevated = false;
   }
 
   /** Design: “Add Backup…”, or “Copy to Another Destination…” with that backup’s folders filled in. */
@@ -372,7 +390,8 @@ class SetupStore {
           });
         }
       } else store.foldersSaved(this.folders.map((f) => f.replace(/^~/, '/Users/me')), this.target?.name);
-      this.step = 'done';
+      this.elevated = true;
+      this.step = this.afterFinish;
     });
   }
 
@@ -388,6 +407,7 @@ class SetupStore {
     this.error = null; this.busy = false; this.finishStatus = '';
     this.remote = remoteBackups[0].name; this.typedKey = '';
     this.intent = 'backup'; this.backblazeApp = false; this.takeoverChecked = false;
+    this.takeoverProblem = null; this.elevated = false; this.afterFinish = 'done';
   }
 
   /** Gallery: jump to a step with the same fixture values the app's snapshots use. */
@@ -401,10 +421,14 @@ class SetupStore {
     this.finishStatus = '';
     this.recoveryConfirmed = false;
     this.recoveryWarning = null;
-    this.choice = ['welcome', 'welcome-takeover', 'takeover', 'signin', 'password-error', 'code-sms'].includes(id) ? 'backblaze' : 'glaze';
-    this.backblazeApp = id === 'welcome-takeover' || id === 'takeover';
+    this.choice = ['welcome', 'welcome-takeover', 'takeover', 'takeover-declined', 'takeover-running', 'keep-in-view', 'signin', 'password-error', 'code-sms'].includes(id) ? 'backblaze' : 'glaze';
+    this.backblazeApp = ['welcome-takeover', 'takeover', 'takeover-declined', 'takeover-running'].includes(id);
+    this.takeoverProblem = null;
+    // Windows: Windows has been asked for permission once the sign-in or the takeover check has run.
+    this.elevated = !['welcome', 'welcome-takeover', 'takeover', 'takeover-declined', 'signin', 'password-error', 'finish-folders', 'new-key-intro', 'add-signin'].includes(id);
     this.intent = this.backblazeApp ? 'takeover' : 'backup';
     this.takeoverChecked = false;
+    this.name = '';
     this.serverURL = 'https://backup.example.com';
     this.email = this.email || 'mum@example.com';
     this.folders = ['~', '/Volumes/Photos SSD/Family'];
@@ -420,6 +444,21 @@ class SetupStore {
     switch (id) {
       case 'welcome':
       case 'welcome-takeover': this.step = 'welcome'; break;
+      case 'takeover-declined':
+        this.step = 'takeover';
+        this.takeoverProblem = { message: 'Windows didn’t give Glaze permission. Select Check backup and choose Yes when Windows asks.', declined: true };
+        break;
+      case 'takeover-running':
+        this.step = 'takeover'; this.takeoverChecked = true;
+        this.takeoverProblem = { message: 'The Backblaze app is still running. Exit it from the system tray, then try again.', declined: false };
+        break;
+      case 'keep-in-view': this.step = 'keep-in-view'; this.folders = ['~']; break;
+      case 'add-signin':
+        this.purpose = 'add'; this.step = 'signin'; this.serverURL = 'https://offsite.example.com'; this.name = 'Photos offsite'; this.folders = [];
+        break;
+      case 'add-folders':
+        this.purpose = 'add'; this.step = 'folders'; this.serverURL = 'https://offsite.example.com'; this.name = 'Photos offsite'; this.folders = ['~/Pictures'];
+        break;
       case 'finish-folders': this.purpose = 'finish'; this.step = 'folders'; this.folders = ['~']; break;
       case 'new-key-intro': this.purpose = 'new-key'; this.step = 'new-key-intro'; break;
       case 'new-key': this.purpose = 'new-key'; this.step = 'recovery-key'; this.recoveryKey = 'WXYZ-2345-ABCD-EFGH-JKLM-NPQR-STUV-6789'; break;
@@ -438,6 +477,9 @@ class SetupStore {
   /** The id the gallery selector shows for the current step. */
   get jumpId() {
     if (this.step === 'welcome') return this.backblazeApp ? 'welcome-takeover' : 'welcome';
+    if (this.step === 'keep-in-view') return 'keep-in-view';
+    if (this.step === 'takeover' && this.takeoverProblem) return this.takeoverProblem.declined ? 'takeover-declined' : 'takeover-running';
+    if (this.purpose === 'add' && (this.step === 'signin' || this.step === 'folders')) return `add-${this.step}`;
     if (this.purpose === 'restore') {
       if (this.step === 'folders') return 'replace-folders';
       if (this.step === 'unlock') return this.error ? 'restore-unlock-error' : 'restore-unlock';
