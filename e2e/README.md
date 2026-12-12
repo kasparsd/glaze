@@ -41,7 +41,42 @@ The Wine capture machines (`tools/capture/wine`) are separate and not part of th
   `incorrect_ibs_code`, a refused vault upload) are emulator routes, only with `BZ_DEBUG=1`:
   `POST /debug/faults`, `POST /debug/seed`, `GET /debug/requests`, `POST /debug/reset`
   (see `apps/emulator/src/routes/debug.ts`).
+- Transport faults are emulator faults too (`POST /debug/faults` with `mode`): `drop` closes the
+  connection before an answer, `dropAfter` handles the request in full and then closes it (a lost
+  acknowledgement: the server has the batch, the client does not know), `truncate` sends half of the
+  answer's body, `delay` answers `delayMs` late. `POST /debug/expire-tokens` forgets every write
+  token (a laptop that slept past its session).
 - Network faults (latency, slow link, a connection cut mid-upload) are Toxiproxy toxics.
+- Process, disk and clock faults are **failpoints** in debug builds of the client
+  (`packages/bzengine/src/failpoint.rs`; a release build has none). `BZCLIENT_FAILPOINTS=name=action[@n]`
+  with `kill` (SIGKILL itself, the Nth time the point is reached), `sleep:<ms>` or `enospc`. The
+  points: `scan.walked`, `scan.before_commit`, `seal.batch`, `seal.done`, `batch.accepted` (the pod
+  has the batch, the index does not), `commit.before` (the index transaction is open),
+  `batch.committed`, `comb.before`, `comb.sent` (the server has the comb, the client has not
+  recorded it), `bzdone.write` (`enospc`). `BZCLIENT_FAILPOINT_LOG=<file>` lists the points a run
+  reached. `BZCLIENT_DB_MAX_PAGES=<n>` caps the SQLite index (`database or disk is full`) and
+  `BZCLIENT_REQUEST_TIMEOUT_SECS=<n>` shortens the per-request timeout (debug builds only).
+  `run-native` and `run-docker` build the debug binary; a release `BZCLIENT_BIN` makes the
+  failpoint checks fail with "the process died there" rather than pass silently.
+
+## Resilience
+
+Two scenarios break the client and then check that it converges. They share `e2e/lib/chaos.ts`.
+
+| Scenario | What it does |
+|---|---|
+| `resilience` | One fault at a time, then the next pass: server 500/503 and cut or lost answers on sync, targets, upload, inventory, comb, testimony and file check; slow and timed-out answers; DNS failure, refused port, TLS to a non-TLS port and to an untrusted certificate; `kill -9` at each failpoint; a full index and a full `bz_done` log; a zero-byte tail in the log; a read-only data directory; a permission-denied file; files that grow, shrink, vanish or are replaced mid-read; odd names; clock jumps; a laptop asleep mid-batch with an expired session; the daemon paused and resumed mid-batch, killed, and started twice; a manual `backup` during the daemon's pass; two `backup` processes at once |
+| `chaos` | Seeded (`E2E_SEED`, default 20261212; `E2E_CHAOS_ROUNDS`, default 15). Each round changes the tree (new, rewritten, grown, deleted files, a 16 MiB file) and kills the client at a random failpoint or after a random delay; every third round a clean pass must converge |
+
+After a crash the checks are: the index passes `integrity_check`; no fguid names two batches with
+different stamps (client index and server); no comb on the server shrank; nothing the index calls
+uploaded is missing on the server. After the clean pass: every file on disk is recorded as uploaded
+and the server holds its chunk, each day's comb on the server has the size the client recorded, and a
+further pass sends nothing. At the end the files are restored through the account and compared byte
+for byte. The comb checks need macOS (a Linux client reports no volumes, so it never gets that far).
+A failed run keeps its state directory; rerun with the same `E2E_SEED`.
+
+What these runs found is listed in `docs/approach/resilience.md`.
 
 ## Request shapes
 
@@ -71,6 +106,7 @@ expected shapes come from.
 | Scenario | Linux container | macOS host |
 |---|---|---|
 | backup-restore-recovery | yes | yes |
+| chaos | yes, without the comb checks | yes |
 | batch-timestamps | not restricted | yes |
 | clientversion | not restricted | yes |
 | computer-name | not restricted | yes |
@@ -81,6 +117,7 @@ expected shapes come from.
 | native-upload (testimony with volumes, catalog pass) | skipped: a Linux client reports no volumes and the emulator refuses its testimony (HTTP 400) | yes |
 | network-faults | yes, with Toxiproxy | yes, with Toxiproxy |
 | official-shapes | skipped, same reason | yes |
+| resilience | yes, without the comb checks and the macOS-only ones | yes |
 | restore-seeded | yes | yes |
 | signin-json | yes | yes |
 | sizes | yes | yes |

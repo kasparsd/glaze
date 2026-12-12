@@ -553,7 +553,9 @@ pub async fn publish_pass(
             let (comb, payload, bloat) = build_not_smaller(
                 &hguid, &cluster, &day, now, &local, &file, previous, public_key,
             )?;
+            crate::failpoint::hit("comb.before");
             live.upload_bzcomb(&hs, &name, comb.bytes.clone()).await?;
+            crate::failpoint::hit("comb.sent");
             // The bloat lines join the day's file, where the official client has them.
             if !bloat.is_empty() {
                 ix.log_bloat(&day, &bloat)?;

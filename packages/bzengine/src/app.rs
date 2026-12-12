@@ -496,7 +496,10 @@ pub fn seal_pipeline(
                 break;
             }
             let skip = failed.lock().map(|set| set.clone()).unwrap_or_default();
-            if tx.blocking_send(job.prepare(batch, &skip)).is_err() {
+            crate::failpoint::hit("seal.batch");
+            let prepared = job.prepare(batch, &skip);
+            crate::failpoint::hit("seal.done");
+            if tx.blocking_send(prepared).is_err() {
                 break;
             }
         }

@@ -368,6 +368,7 @@ impl Index {
              );
              CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, uploaded_at);",
         )?;
+        crate::failpoint::configure(&conn);
         Ok(Index { conn })
     }
 
