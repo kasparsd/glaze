@@ -71,8 +71,11 @@ Backblaze is verified ([production results](protocol-parity.md#production-result
 - A batch commits **all-or-nothing**: a partial batch never advances a file's
   stored version, so a crash cannot leave a file marked uploaded with missing
   chunks.
-- Pods are tried primary → fallback; after `max_failures` consecutive refusals the
-  pass stops rather than hammering.
+- Targets follow the official client's policy (`bzengine::targets`): one fetch of four
+  targets per pass, a primary and a fallback per slot, a refused batch goes at once to the
+  fallback, and a batch refused by both ends the pass (`--max-failures`, default 1). A pass
+  that ends with files waiting says `NOT FINISHED` and exits 1; the daemon retries after 120 s.
+  Every batch has its own timestamp. Details: [protocol-parity.md](protocol-parity.md) (R9, R26).
 
 ### Resumable large-file uploads
 
@@ -142,8 +145,9 @@ are still assumed are in [spec.md §4](../protocol/spec.md#what-glaze-writes-loc
   failure raises the `bzdone` health condition.
 - **Published after each pass.** `bzengine::publish` sends each changed day as `bz_comb`, then the
   state extras, testimony and file check, as the official client does
-  ([spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Whether Backblaze now
-  lists the files is the pending production check in [protocol-parity.md](protocol-parity.md#gap-4-the-bz_done-catalog).
+  ([spec §9](../protocol/spec.md#9-what-the-client-publishes-after-a-pass)). Production
+  lists the files and restores them byte for byte (P9, P10 in
+  [protocol-parity.md](protocol-parity.md#production-results-2026-12-11)).
 - **Not a replacement for the index.** The index still drives dirty checks, restore and the
   encrypted catalog. The log is what Backblaze's own readers need.
 

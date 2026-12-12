@@ -380,6 +380,8 @@ and all six are included in JAMCRC.
 The round-trip compared bytes decrypted locally from the client's input. The
 experiment did not retrieve the upload from Backblaze.
 
+<a id="backblaze-chunk-encryption"></a>
+
 ### Encryption key (Backblaze's own format) — RECOVERED: a per-chunk RSA-sealed FEK (SOLVED)
 
 **Correction of an earlier conclusion.** Earlier notes said "no per-chunk sealed FEK; the per-file
