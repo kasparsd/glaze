@@ -114,6 +114,21 @@ npm run vectors   # writes conformance/license/v1.json (deterministic)
 email (printed, not sent). Put test secrets in `.dev.vars` (ignored by git). `stripe listen
 --forward-to localhost:8787/webhooks/stripe` delivers test webhooks.
 
+## Staging
+
+A test deployment runs at `https://psss-licenses.damb-is.workers.dev` with the production D1
+database and a throwaway signing key, kid `staging` (no app trusts it). It is deployed with:
+
+```bash
+npx wrangler deploy --var 'LICENSE_PUBLIC_KEYS:{"staging":"5EzXLhUNYOZFPcXcUx9lmzgBF4aGySoKMXoimzc8gaw"}' \
+  --var PUBLIC_URL:https://psss-licenses.damb-is.workers.dev
+```
+
+Stripe test-mode keys go in with `npx wrangler secret put STRIPE_KEY` and
+`STRIPE_WEBHOOK_SECRET`. At launch: make the production key (`npm run keygen`), put its public
+half in `LICENSE_PUBLIC_KEYS` and the app's key table, replace the `LICENSE_SIGNING_KEY` secret,
+uncomment the `my.psss.app` route and deploy without `--var`.
+
 ## Local
 
 Everything runs on this Mac under `*.localhost`, which browsers and macOS resolve to 127.0.0.1

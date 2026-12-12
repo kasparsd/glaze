@@ -15,7 +15,7 @@
     {
       "binding": "DB",
       "database_name": "psss-licenses",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "f248d9de-4e55-4e15-a359-e96c3806a4a2",
       "migrations_dir": "migrations"
     }
   ],

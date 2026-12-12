@@ -68,7 +68,11 @@ $0.80–1.00 either way.
 
 **Decision (2026-12-12):** take payments with **Stripe Managed Payments** in our existing
 Stripe account. Stripe is then the merchant of record, so our tax work is one payout a month,
-and there is no second vendor account to run.
+and there is no second vendor account to run. Reconfirmed at Stripe account setup: "Let us
+handle it" (Managed Payments) rather than "Pick what you need". Stripe allows changing this
+later, and the Worker switches with `STRIPE_MANAGED_PAYMENTS`; without it we would be the seller
+(EU VAT through OSS, UK VAT from the first sale, our own receipts and disputes) to save about
+30¢ on a $9 sale. Ask Stripe how existing subscriptions move before ever switching.
 
 - Managed Payments works only through Stripe Checkout (hosted or embedded) and Payment Links.
   The Worker uses hosted Checkout, so that fits.
