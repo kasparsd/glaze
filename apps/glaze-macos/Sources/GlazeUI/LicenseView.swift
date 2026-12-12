@@ -69,12 +69,20 @@ struct LicensePage: View {
         .task { await license.refreshIfDue() }
         .onAppear(perform: takeLink)
         .onChange(of: license.pendingToken) { _ in takeLink() }
+        .onChange(of: license.lastResult) { announce($0) }
+        .onChange(of: license.lastError) { announce($0) }
+        .onChange(of: entryError) { announce($0) }
         .alert("Remove the license from this Mac?", isPresented: $confirmsRemoval) {
             Button("Remove", role: .destructive) { license.remove() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Glaze works the same without it. You can add it again from your license email.")
         }
+    }
+
+    /// Results and errors show as plain text; say them aloud for VoiceOver when they appear.
+    private func announce(_ message: String?) {
+        if let message { announceToVoiceOver(message) }
     }
 
     // MARK: Status
