@@ -10,7 +10,8 @@ Shared concepts are in [client-apps.md](client-apps.md). Why the shell looks lik
 state names and headlines, the Backblaze safety wording ("Uploaded to Backblaze", never
 "backed up"), the same button set (sentence case, Quit is "Exit Glaze"), the same recovery
 key format (32 base32 characters, 8 groups of 4) and the same setup steps. The macOS app is the source of truth;
-where it changes, this page and the mock follow. Full Disk Access doesn't exist on Windows: unreadable files read
+where it changes, this page and the mock follow. How it gets built (framework, process model,
+packaging, testing, phases): [approach/windows-app.md](../approach/windows-app.md). Full Disk Access doesn't exist on Windows: unreadable files read
 as "Needs attention".
 
 ## Platform conventions that matter
