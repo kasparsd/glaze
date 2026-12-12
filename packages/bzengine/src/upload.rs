@@ -241,7 +241,7 @@ fn pending_files(index: &Index) -> Result<Vec<(String, Stat)>> {
 
     for (path, stat) in raw {
         let drive_id = drives
-            .drive_of(Path::new(&path))
+            .drive_of_file(Path::new(&path))
             .map(|d| d.id)
             .unwrap_or_default();
         if seen_drives.insert(drive_id) {

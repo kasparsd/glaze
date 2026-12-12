@@ -88,6 +88,75 @@ struct Walk {
     /// Hashes of the regular files seen, so a deletion pass needs no list of paths in memory.
     /// A collision can only hide a deletion until the next scan, never invent one.
     seen: HashSet<u64>,
+    /// Files with nothing to compare (new, changed with no upload to compare to, back after a
+    /// deletion) are queued as they are met, a batch at a time, instead of being held until the
+    /// walk ends: a first scan of a million files would otherwise keep a million paths.
+    queue: Vec<(String, Stat)>,
+    /// Files seen by the walk whose `stat` is still to do: see [`Walk::stat_batch`].
+    to_stat: Vec<PathBuf>,
+    /// A full scan replaces the unreadable list as a whole; a partial one clears single paths.
+    full: bool,
+}
+
+/// How many queued files go into one transaction.
+const QUEUE_BATCH: usize = 8192;
+
+/// How many files are `stat`ed together.
+const STAT_BATCH: usize = 2048;
+
+/// The threads that `stat` a batch. A `stat` of a file in a deep tree is a path lookup and often a
+/// wait for the disk, so a few in flight finish a scan sooner and cost the same CPU. A few, so a
+/// background rescan doesn't take every core.
+fn stat_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n.clamp(1, 4))
+            .thread_name(|i| format!("scan-stat-{i}"))
+            .build()
+            .expect("a thread pool")
+    })
+}
+
+impl Walk {
+    fn new(full: bool) -> Self {
+        Walk {
+            full,
+            ..Walk::default()
+        }
+    }
+
+    /// `stat` the files held by the walk (in parallel) and examine each, in walk order.
+    fn stat_batch(&mut self, index: &Index, report: &mut ScanReport) -> Result<()> {
+        if self.to_stat.is_empty() {
+            return Ok(());
+        }
+        let paths = std::mem::take(&mut self.to_stat);
+        let metas: Vec<std::io::Result<std::fs::Metadata>> =
+            stat_pool().install(|| paths.par_iter().map(std::fs::metadata).collect());
+        for (path, meta) in paths.iter().zip(metas) {
+            examine(index, path, meta, report, self)?;
+        }
+        Ok(())
+    }
+
+    /// Queue the held files for upload now.
+    fn flush(&mut self, index: &Index, report: &mut ScanReport) -> Result<()> {
+        if self.queue.is_empty() {
+            return Ok(());
+        }
+        let tx = index.begin()?;
+        for (key, stat) in self.queue.drain(..) {
+            if !self.full {
+                index.clear_unreadable(&key)?;
+            }
+            index.mark_pending(&key, &stat)?;
+            report.queued += 1;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 fn path_hash(path: &str) -> u64 {
@@ -105,7 +174,7 @@ fn path_hash(path: &str) -> u64 {
 /// On an index error. Filesystem errors are collected in the report instead.
 pub fn scan(index: &Index, roots: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
-    let mut walk = Walk::default();
+    let mut walk = Walk::new(true);
     scan_roots(index, roots, excludes, &mut report, &mut walk)?;
     let plan = Some(Tombstoning { roots, excludes });
     settle(index, walk, plan, &mut report)?;
@@ -148,18 +217,22 @@ fn scan_roots(
                     continue;
                 }
             };
-            if (entry.depth() == 0 || entry.file_type().is_file())
-                && !entry.file_type().is_symlink()
-            {
+            if entry.depth() == 0 && !entry.file_type().is_symlink() {
                 let _ = walk.drives.drive_of(entry.path());
+            } else if entry.file_type().is_file() {
+                let _ = walk.drives.drive_of_file(entry.path());
             }
             if !entry.file_type().is_file() {
                 continue;
             }
             report.seen += 1;
-            examine(index, entry.path(), report, walk)?;
+            walk.to_stat.push(entry.into_path());
+            if walk.to_stat.len() >= STAT_BATCH {
+                walk.stat_batch(index, report)?;
+            }
         }
         drop(it);
+        walk.stat_batch(index, report)?;
         report.excluded += pruned.get();
     }
     Ok(())
@@ -172,7 +245,7 @@ fn scan_roots(
 /// On an index error.
 pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Result<ScanReport> {
     let mut report = ScanReport::default();
-    let mut walk = Walk::default();
+    let mut walk = Walk::new(false);
     for p in paths {
         let Ok(meta) = std::fs::symlink_metadata(p) else {
             continue;
@@ -190,9 +263,9 @@ pub fn scan_paths(index: &Index, paths: &[PathBuf], excludes: &Excludes) -> Resu
                 &mut walk,
             )?;
         } else if meta.is_file() {
-            let _ = walk.drives.drive_of(p);
+            let _ = walk.drives.drive_of_file(p);
             report.seen += 1;
-            examine(index, p, &mut report, &mut walk)?;
+            examine(index, p, std::fs::metadata(p), &mut report, &mut walk)?;
         }
     }
     settle(index, walk, None, &mut report)?;
@@ -244,12 +317,18 @@ pub fn scan_events(
     Ok(report)
 }
 
-fn examine(index: &Index, path: &Path, report: &mut ScanReport, walk: &mut Walk) -> Result<()> {
+fn examine(
+    index: &Index,
+    path: &Path,
+    meta: std::io::Result<std::fs::Metadata>,
+    report: &mut ScanReport,
+    walk: &mut Walk,
+) -> Result<()> {
     let Some(key) = path.to_str() else {
         report.non_utf8 += 1;
         return Ok(());
     };
-    let meta = match std::fs::metadata(path) {
+    let meta = match meta {
         Ok(m) => m,
         Err(e) => {
             walk.unreadable.push((key.to_string(), e.to_string()));
@@ -260,37 +339,37 @@ fn examine(index: &Index, path: &Path, report: &mut ScanReport, walk: &mut Walk)
     walk.seen.insert(path_hash(key));
     let stat = Stat::of(&meta);
     let row = index.get(key)?;
-    let out = &mut walk.candidates;
-    match row {
+    // Only a previously uploaded file whose stat changed needs its content read (to tell a touch
+    // from an edit); everything else that is dirty is queued at once.
+    let queue = match row {
         // Back after a deletion: queue it again whatever its stat says, as a new version (a
         // touch-only refresh would leave the log saying `-`).
-        Some(r) if r.deleted_at.is_some() => out.push(Candidate {
-            path: path.to_path_buf(),
-            key: key.to_string(),
-            stat,
-            uploaded_sha1: None,
-            mtime_changed: false,
-        }),
-        Some(r) if r.state == FileState::Uploaded && r.stat == stat => report.clean += 1,
-        Some(r) if r.stat == stat => report.still_pending += 1,
-        Some(r) => out.push(Candidate {
-            path: path.to_path_buf(),
-            key: key.to_string(),
-            stat,
-            uploaded_sha1: if r.state == FileState::Uploaded {
-                r.sha1
-            } else {
-                None
-            },
-            mtime_changed: r.stat.mtime_ns != stat.mtime_ns,
-        }),
-        None => out.push(Candidate {
-            path: path.to_path_buf(),
-            key: key.to_string(),
-            stat,
-            uploaded_sha1: None,
-            mtime_changed: false,
-        }),
+        Some(r) if r.deleted_at.is_some() => true,
+        Some(r) if r.state == FileState::Uploaded && r.stat == stat => {
+            report.clean += 1;
+            return Ok(());
+        }
+        Some(r) if r.stat == stat => {
+            report.still_pending += 1;
+            return Ok(());
+        }
+        Some(r) if r.state == FileState::Uploaded => {
+            walk.candidates.push(Candidate {
+                path: path.to_path_buf(),
+                key: key.to_string(),
+                stat,
+                uploaded_sha1: r.sha1,
+                mtime_changed: r.stat.mtime_ns != stat.mtime_ns,
+            });
+            return Ok(());
+        }
+        Some(_) | None => true,
+    };
+    if queue {
+        walk.queue.push((key.to_string(), stat));
+        if walk.queue.len() >= QUEUE_BATCH {
+            walk.flush(index, report)?;
+        }
     }
     Ok(())
 }
@@ -303,15 +382,17 @@ struct Tombstoning<'a> {
 
 fn settle(
     index: &Index,
-    walk: Walk,
+    mut walk: Walk,
     plan: Option<Tombstoning<'_>>,
     report: &mut ScanReport,
 ) -> Result<()> {
+    walk.flush(index, report)?;
     let Walk {
         candidates,
         unreadable,
         drives,
         seen,
+        ..
     } = walk;
     let full_scan = plan.is_some();
     // Hash only the previously-uploaded candidates, in parallel, to spot content-unchanged touches.
@@ -528,6 +609,51 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let r = scan(&ix, std::slice::from_ref(&share), &ex()).unwrap();
         assert_eq!(r.deleted, 1);
+    }
+
+    #[test]
+    fn a_scan_bigger_than_the_stat_and_queue_batches_queues_every_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = QUEUE_BATCH + STAT_BATCH + 17;
+        for d in 0..9 {
+            std::fs::create_dir_all(dir.path().join(format!("d{d}"))).unwrap();
+        }
+        for i in 0..n {
+            std::fs::write(dir.path().join(format!("d{}/f{i}", i % 9)), [b'x'; 3]).unwrap();
+        }
+        let ix = Index::open_in_memory().unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let r = scan(&ix, &roots, &ex()).unwrap();
+        assert_eq!(
+            (r.seen, r.queued, r.clean, r.still_pending),
+            (n as u64, n as u64, 0, 0)
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let c = ix.counts().unwrap();
+        assert_eq!((c.total, c.pending), (n as u64, n as u64));
+        // Again: all are known and waiting, nothing is queued twice.
+        let r = scan(&ix, &roots, &ex()).unwrap();
+        assert_eq!((r.seen, r.queued, r.still_pending), (n as u64, 0, n as u64));
+        // Uploaded files are clean, and a changed one is queued while the rest stay clean.
+        let all: Vec<(String, Stat)> = ix.pending().unwrap();
+        for (p, st) in &all {
+            ix.mark_uploaded(p, st, &[7; 20], b"tag").unwrap();
+        }
+        std::fs::write(dir.path().join("d3/f3"), b"longer content").unwrap();
+        let r = scan(&ix, &roots, &ex()).unwrap();
+        assert_eq!((r.clean, r.queued + r.touched), (n as u64 - 1, 1));
+    }
+
+    #[test]
+    fn a_file_in_a_scan_batch_that_vanished_is_a_warning_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("broken")).unwrap();
+        let ix = Index::open_in_memory().unwrap();
+        let r = scan(&ix, &[dir.path().to_path_buf()], &ex()).unwrap();
+        // The link is not a regular file: it is not looked at, and the file is queued.
+        assert_eq!((r.seen, r.queued), (1, 1));
+        assert!(r.errors.is_empty());
     }
 
     #[test]

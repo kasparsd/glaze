@@ -63,11 +63,47 @@ pub fn drive_of(path: &Path) -> std::io::Result<Drive> {
 #[derive(Default)]
 pub struct DriveCache {
     map: HashMap<imp::Key, Drive>,
+    /// The volume key of each directory already asked about, for [`DriveCache::drive_of_file`].
+    dirs: HashMap<std::path::PathBuf, imp::Key>,
 }
 
 impl DriveCache {
     pub(crate) fn into_observed(self) -> impl Iterator<Item = Drive> {
         self.map.into_values()
+    }
+
+    /// [`DriveCache::drive_of`] for a path that is not a directory (a file, or a link to one).
+    /// A file is on its parent directory's volume, so the lookup is remembered per directory:
+    /// a million files in 50,000 directories cost 50,000 `stat`s (on Windows, canonicalisations),
+    /// not a million. Don't use it for a directory: a mount point is on another volume than its
+    /// parent.
+    ///
+    /// # Errors
+    /// If the path does not exist or cannot be inspected.
+    // `Key` is a `Copy` integer on unix and a path on Windows: the clones are for Windows.
+    #[allow(clippy::clone_on_copy)]
+    pub fn drive_of_file(&mut self, file: &Path) -> std::io::Result<Drive> {
+        let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return self.drive_of(file);
+        };
+        let key = if let Some(k) = self.dirs.get(parent) {
+            k.clone()
+        } else {
+            let k = imp::key(file)?;
+            self.dirs.insert(parent.to_path_buf(), k.clone());
+            k
+        };
+        self.drive_for_key(&key, file)
+    }
+
+    #[allow(clippy::clone_on_copy)]
+    fn drive_for_key(&mut self, key: &imp::Key, path: &Path) -> std::io::Result<Drive> {
+        if let Some(d) = self.map.get(key) {
+            return Ok(d.clone());
+        }
+        let d = imp::drive_of(path)?;
+        self.map.insert(key.clone(), d.clone());
+        Ok(d)
     }
 
     /// # Errors
@@ -391,6 +427,25 @@ mod tests {
         let mut c = DriveCache::default();
         assert_eq!(c.drive_of(dir.path()).unwrap(), d);
         assert_eq!(c.drive_of(&dir.path().join("f")).unwrap(), d);
+    }
+
+    #[test]
+    fn a_file_has_its_directorys_drive_and_the_lookup_is_remembered_per_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        for f in ["a", "b"] {
+            std::fs::write(sub.join(f), "x").unwrap();
+        }
+        let want = drive_of(&sub.join("a")).unwrap();
+        let mut c = DriveCache::default();
+        assert_eq!(c.drive_of_file(&sub.join("a")).unwrap(), want);
+        // The second file of the directory needs no lookup of its own: it works even if the file
+        // is gone by then, which a per-file `stat` could not.
+        std::fs::remove_file(sub.join("b")).unwrap();
+        assert_eq!(c.drive_of_file(&sub.join("b")).unwrap(), want);
+        assert!(DriveCache::default().drive_of_file(&sub.join("b")).is_err());
+        assert_eq!(c.into_observed().count(), 1);
     }
 
     #[test]

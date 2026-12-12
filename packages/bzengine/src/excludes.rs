@@ -97,11 +97,8 @@ impl Rule {
         self.starts_with
             .as_ref()
             .is_none_or(|s| roots.iter().any(|r| r.starts_with(s.as_str())))
-            && self.contains.iter().all(|c| norm.contains(c.as_str()))
-            && !self
-                .does_not_contain
-                .iter()
-                .any(|d| norm.contains(d.as_str()))
+            && self.contains.iter().all(|c| contains(norm, c))
+            && !self.does_not_contain.iter().any(|d| contains(norm, d))
             && self
                 .ends_with
                 .as_ref()
@@ -111,6 +108,34 @@ impl Rule {
                 .as_ref()
                 .is_none_or(|x| norm.rsplit_once('.').is_some_and(|(_, e)| e == x))
     }
+}
+
+/// `hay.contains(needle)` without `str::contains`, whose searcher computes a two-way table on every
+/// call: with a few hundred rules tried per path that setup was a quarter of a scan's CPU. The
+/// needles here are short, so a scan for the first byte and a compare is faster.
+fn contains(hay: &str, needle: &str) -> bool {
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    let Some((&first, rest)) = n.split_first() else {
+        return true;
+    };
+    if h.len() < n.len() {
+        return false;
+    }
+    let last_start = h.len() - n.len();
+    let mut i = 0;
+    while i <= last_start {
+        match h[i..=last_start].iter().position(|&b| b == first) {
+            None => return false,
+            Some(p) => {
+                i += p;
+                if &h[i + 1..i + n.len()] == rest {
+                    return true;
+                }
+                i += 1;
+            }
+        }
+    }
+    false
 }
 
 /// The official rules for `os`.
@@ -294,6 +319,37 @@ mod tests {
 
     fn dir(ex: &Excludes, p: &str) -> bool {
         ex.is_excluded(Path::new(p), true)
+    }
+
+    #[test]
+    fn contains_agrees_with_str_contains() {
+        let hays = [
+            "",
+            "a",
+            "abc",
+            "/users/a/library/caches/x",
+            "aab",
+            "abab",
+            "ñandú/ünï",
+        ];
+        let needles = [
+            "",
+            "a",
+            "ab",
+            "b",
+            "abc",
+            "aab",
+            "/caches/",
+            "ba",
+            "abd",
+            "ü",
+            "ñandú/ünï!",
+        ];
+        for h in hays {
+            for n in needles {
+                assert_eq!(contains(h, n), h.contains(n), "{h:?} {n:?}");
+            }
+        }
     }
 
     #[test]
