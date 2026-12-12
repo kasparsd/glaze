@@ -464,7 +464,10 @@ async fn upload_pass_inner(
                             livewire::fguid(&hguid, 0, &t.cvt, at)?
                         };
                         let failed_now = failed.lock().map(|s| s.clone()).unwrap_or_default();
+                        // The pod has the batch; the index does not yet (test point).
+                        crate::failpoint::hit("batch.accepted");
                         upload::commit_batch(ix, &sealed, &fguid, &t.cvt, &failed_now)?;
+                        crate::failpoint::hit("batch.committed");
                         sync_log(false, &mut report);
                         report.batches_ok += 1;
                         let bytes = sealed.wire_len() as u64;

@@ -323,6 +323,7 @@ fn settle(
         })
         .collect();
 
+    crate::failpoint::hit("scan.walked");
     let tx = index.begin()?;
     let now = chrono::Utc::now().timestamp();
     for drive in drives.into_observed() {
@@ -360,6 +361,7 @@ fn settle(
     if let Some(plan) = plan.filter(|_| report.errors.is_empty()) {
         tombstone_missing(index, &plan, &seen, now, report)?;
     }
+    crate::failpoint::hit("scan.before_commit");
     tx.commit()?;
     Ok(())
 }

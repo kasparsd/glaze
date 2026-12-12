@@ -344,6 +344,9 @@ fn sync_day(ix: &Index, dir: &Path, day: &str) -> Result<()> {
 }
 
 fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(e) = crate::failpoint::io_error("bzdone.write") {
+        return Err(e.into());
+    }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

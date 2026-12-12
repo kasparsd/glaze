@@ -1069,6 +1069,7 @@ pub fn commit_batch(
     } else if !dirty.is_empty() {
         index.mark_catalog_dirty(&dirty.into_iter().collect::<Vec<_>>())?;
     }
+    crate::failpoint::hit("commit.before");
     tx.commit()?;
     Ok(())
 }
