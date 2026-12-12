@@ -181,6 +181,9 @@ r.post('/debug/reset', (_req: Request, res: Response) => {
   faults = []; podCount = 1; distinctTargets = false; targetSerial = 0; podCvts.clear(); journal.length = 0; live.forgetAcceptedFguids(); res.json({ ok: true });
 });
 
+/** Every write token expires at once: what a client finds after its machine slept past its session. */
+r.post('/debug/expire-tokens', (_req: Request, res: Response) => res.json({ expired: live.expireWriteTokens() }));
+
 /**
  * `{faults: [{path, status, times, skip?, pod?, reason?, type?: 'xml'|'json', body?}], uploadTargets?: n, distinctTargets?: bool}`.
  * The next `times` requests to `path` (after `skip` good ones) get `status`. `type` defaults to xml for

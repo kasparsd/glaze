@@ -293,6 +293,27 @@ pub fn transfer_timeout(bytes: u64) -> std::time::Duration {
     std::time::Duration::from_secs(REQUEST_BASE_TIMEOUT_SECS + bytes / MIN_TRANSFER_BYTES_PER_SEC)
 }
 
+/// A transport error with its causes. reqwest's own text is only "error sending request for
+/// url (...)"; what a person needs is the next link of the chain: a DNS failure, a refused
+/// connection, a certificate that is not trusted, a reset, a timeout.
+fn why(e: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        let t = c.to_string();
+        if !text.contains(&t) {
+            text.push_str(": ");
+            text.push_str(&t);
+        }
+        cause = c.source();
+    }
+    if e.is_timeout() && !text.contains("timed out") {
+        text.push_str(" (timed out)");
+    }
+    text
+}
+
 fn join(base: &str, path: &str) -> String {
     format!(
         "{}/{}",
@@ -368,12 +389,12 @@ impl LiveClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| BzError::Api(format!("POST {url} failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("POST {url} failed: {}", why(&e))))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", why(&e))))?;
         Ok((status, bytes.to_vec()))
     }
 
@@ -1135,12 +1156,12 @@ impl LiveClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| BzError::Api(format!("{method} {url} failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("{method} {url} failed: {}", why(&e))))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| BzError::Api(format!("read body from {url} failed: {e}")))?;
+            .map_err(|e| BzError::Api(format!("read body from {url} failed: {}", why(&e))))?;
         Ok((status, bytes.to_vec()))
     }
 
@@ -1437,6 +1458,32 @@ mod tests {
                 && r.contains("<redacted>")
                 && !r.contains("abcdefgh")
         );
+    }
+
+    /// Resilience: reqwest's own text for a failed connection is "error sending request for url",
+    /// whatever the cause. The message a person reads must say whether the name did not resolve,
+    /// the port refused, or the certificate was not trusted.
+    #[tokio::test]
+    async fn a_transport_error_says_why() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let client = reqwest::Client::new();
+        let refused = client
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!refused.to_string().contains("refused"), "the bare text hides the cause");
+        let text = why(&refused);
+        assert!(text.contains("onnect") && text.to_lowercase().contains("refused"), "{text}");
+        let dns = client
+            .get("http://no-such-host.invalid/")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(why(&dns).contains("dns error"), "{}", why(&dns));
     }
 
     #[test]
