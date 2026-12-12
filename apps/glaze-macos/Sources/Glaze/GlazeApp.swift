@@ -33,7 +33,7 @@ struct GlazeApp: App {
             // A glaze://license link is added at once when no license counts; with a supporter or ended
             // license stored it fills the field in Settings › License and waits for Add License.
             AppDelegate.handleURL = { url in
-                if l.receive(url: url) { AppDelegate.openSettings?() }
+                if l.receive(url: url) { AppDelegate.showSettings() }
             }
             // A Mac that stays on for weeks: look again once a day (the controller decides if a refresh is due).
             Task { @MainActor in
@@ -77,8 +77,21 @@ struct GlazeApp: App {
 /// Opening Glaze again while it runs shows Settings: there is no Dock icon, and the menu bar extra
 /// may be hidden for lack of room (HIG: The menu bar).
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Set by the menu bar label, which has SwiftUI's way to open Settings.
-    @MainActor static var openSettings: (() -> Void)?
+    /// Set by the menu bar label, which has SwiftUI's way to open Settings. A request made before
+    /// then (a link that launched the app) waits in `settingsWaiting` and runs once it is set.
+    @MainActor static var openSettings: (() -> Void)? {
+        didSet {
+            guard let openSettings, settingsWaiting else { return }
+            settingsWaiting = false
+            openSettings()
+        }
+    }
+    @MainActor private static var settingsWaiting = false
+
+    /// Shows Settings now, or as soon as the menu bar label can.
+    @MainActor static func showSettings() {
+        if let openSettings { openSettings() } else { settingsWaiting = true }
+    }
     /// Set at launch: hands a `glaze://license?token=…` link to the license controller. A link that
     /// launched the app can arrive before this is set; it waits in `waitingURLs` until then.
     @MainActor static var handleURL: ((URL) -> Void)? {
