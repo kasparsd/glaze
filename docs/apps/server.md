@@ -58,21 +58,6 @@ was stored.) The Rust client shows it as a refused batch: `HTTP 409 conflict (ch
 
 The Rust engine takes each path's fileIds from its index (`path_file_ids` in `index.rs`) and a fresh upload stamp for every planned version (`next_upload_stamp`, strictly rising). A lost acknowledgment makes it re-plan the file under a new stamp on the next pass, so a 409 from its own retry cannot loop.
 
-This happens when two machines use one identity (a cloned disk, a restored backup of the client's
-state) and both hand out the same file ids. To take over an identity safely, ask the server
-where its ids end. (Transitional, and no Glaze client calls it today: `recover` and `takeover`
-use the catalog maximum plus a gap. The official counterpart is "inherit backup state", not yet
-captured; see [protocol-parity.md](../approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review).)
-
-```
-GET /glaze/v1/hosts/<hguid>/max-file-id
-Authorization: <session authToken of the owning account>  or  <the host's bz_auth_token>
-→ 200 {"hguid":"…","maxFileId":"00000000000001f4"|null,"chunks":1234}
-```
-
-`maxFileId` is 16 lowercase hex (null when the host has no chunks); choose ids above it. 404 for an
-unknown host or one owned by another account, 401 without a valid token.
-
 ## Upgrading from `live.json`
 
 On first start with the new server, if `$BZ_DATA_DIR/live.json` exists, the server imports it into

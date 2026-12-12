@@ -140,8 +140,7 @@ recovery there is unsupported, and the client says so. Each call stands in for a
 isn't captured well enough to implement, so none was switched or removed (step 4 review in
 [protocol-parity.md](protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)):
 `get_chunk` for `download_b1_files_from_vault`, `hosts` for `list_b1_computers`, the `catalog/*`
-blobs for the uploaded `bz_done` in `bz_comb` read back by `inherit_backup_state_*`, and
-`max-file-id` (no client calls it) for the same inherit flow. The `envelope` and `meta` blobs have
+blobs for the uploaded `bz_done` in `bz_comb` read back by `inherit_backup_state_*`. The `envelope` and `meta` blobs have
 no official counterpart: Glaze keeps the data key off the server on purpose (gap 6).
 
 | Call | Auth | Behaviour |
@@ -151,7 +150,6 @@ no official counterpart: Glaze keeps the data key off the server on purpose (gap
 | `GET /glaze/v1/blobs` | same | `{blobs:[{name,size,sha256,updatedAt}]}` |
 | `DELETE /glaze/v1/blobs/<name>` | same | 204 / 404 |
 | `GET /glaze/v1/hosts` | `Authorization: <signed-in session authToken>` (unexpired) | `{hosts:[{hguid,nqhost,registeredAt,lastSync,hasEnvelope,meta}]}` for the session's account |
-| `GET /glaze/v1/hosts/<hguid>/max-file-id` | session authToken of the owning account, or the host's own write token | `{hguid,maxFileId,chunks}`; `maxFileId` is the highest stored chunk fileId (16 lowercase hex) or `null`. A client taking over an identity on a new machine picks ids above it. 404 for an unknown host or another account's, 401 without a token |
 
 `POST /glaze/v1/get_chunk` takes `{hguid, fileId, timestamp, authToken}`. `timestamp` is the
 14-digit stamp of the chunk's header. Without it the server reads the chunk stored before stamps
@@ -218,9 +216,6 @@ the token's host; a token never reaches another host's blobs.
 
 ## 5. What this does not do yet
 
-- Reading the highest fileId from the server: the server has `max-file-id` (§3), but no client
-  calls it, so `recover` and `takeover` use the catalog maximum plus a safety gap. Using it would
-  rely on another Glaze-only call; the official route is the state "inherit backup state" hands over.
 - Recovery from the official catalog. The `bz_done` now reaches the server as `bz_comb`
   (`bzengine::publish`, spec section 9), but Glaze does not yet read it back: no
   `inherit_backup_state_*` download is implemented. The production check of the published

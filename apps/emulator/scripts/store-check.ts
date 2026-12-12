@@ -116,11 +116,13 @@ function chunk(hguid: string, fileId: bigint, pos: number, size: number, timesta
   return buildBzffChunk({ typeDigit: pos === 0 ? 0 : 1, hguid, fileId, timestamp, payload: body });
 }
 
+// The pod refuses a batch fguid it has already accepted, so every batch names its own.
+let batchNo = 0;
 async function uploadBatch(url: string, hguid: string, tok: string, entries: Bzmany2Entry[]): Promise<Response> {
   const targets = await post(url, '/api2/get_b1_upload_urls', { hguid, authToken: tok });
   const m = /^c(\d+)_v(\d+)_t(\d+)$/.exec(targets.uploadTargets?.[0]?.cvt ?? '');
   if (!m) throw new Error('no cvt');
-  const fguid = makeProdFguid({ hguid, fileId: 0, cluster: m[1]!, vault: m[2]!, target: m[3]! });
+  const fguid = makeProdFguid({ hguid, fileId: batchNo++, cluster: m[1]!, vault: m[2]!, target: m[3]! });
   return fetch(`${url}/api/upload_batch_of_files`, {
     method: 'POST', headers: { authorization: tok, 'content-type': 'text/xml' }, body: encodeBzmany2(fguid, entries),
   });
@@ -186,9 +188,6 @@ try {
   check(c.status === 200 && c.bytes.equals(chunkBytes), 'migration: migrated chunk is served byte-exact (a request without a timestamp)');
   check((await getChunk(srv.url, hOld, hex16(7n), tok)).status === 404, 'migration: the migrated chunk has no timestamp, so one is not found by a timestamp');
   check((await getChunk(srv.url, hOld, hex16(8n), tok, null)).status === 404, 'migration: unknown chunk id is still 404');
-  r = await fetch(`${srv.url}/glaze/v1/hosts/${hOld}/max-file-id`, { headers: { authorization: sess.session } });
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.maxFileId === hex16(300n) && j.chunks === 2, 'migration: max-file-id sees the migrated chunks (300 > 7 numerically)', JSON.stringify(j));
   r = await fetch(`${srv.url}/glaze/v1/blobs/envelope`, { headers: { authorization: tok } });
   check(r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(blobEnvelope), 'migration: blob served byte-exact');
   r = await fetch(`${srv.url}/api/sync_host_info`, { method: 'POST', headers: { authorization: sess.session }, body: (() => { const f = new FormData(); f.set('hguid', hOld); f.set('bzchk', '1234'); return f; })() });
@@ -246,9 +245,6 @@ try {
     check(got.status === 200 && got.bytes.equals(e.chunk), `schema 1: chunk ${e.fileId} is still served byte-exact without a timestamp`);
     check((await getChunk(srv.url, hS, hex16(e.fileId), tS)).status === 404, `schema 1: chunk ${e.fileId} is not found under a timestamp it never had`);
   }
-  r = await fetch(`${srv.url}/glaze/v1/hosts/${hS}/max-file-id`, { headers: { authorization: sS.session } });
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.maxFileId === hex16(6n) && j.chunks === 2, 'schema 1: max-file-id still works', JSON.stringify(j));
   r = await uploadBatch(srv.url, hS, tS, before); // same ids and bytes, now under a timestamp
   check(r.status === 200 && (await getChunk(srv.url, hS, hex16(5n), tS)).status === 200 && (await getChunk(srv.url, hS, hex16(5n), tS, null)).status === 200,
     'schema 1: the same fileId is stored again under a timestamp, next to the migrated row');

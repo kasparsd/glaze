@@ -47,7 +47,7 @@ The emulator's all-in-one tier serves the live flow on the real codec, so "works
 The same suite sends Rust's native envelope to the loopback pod and verifies its
 stored bytes with Node's crypto and zlib implementations. The suite is named scenarios, one file each
 in `e2e/scenarios/`, run by `npm run e2e` or in Docker ([e2e/README.md](../e2e/README.md)).
-Glaze-only extensions (`POST /glaze/v1/get_chunk` for own-key restore, blobs, the host list and `max-file-id`) live under
+Glaze-only extensions (`POST /glaze/v1/get_chunk` for own-key restore, blobs and the host list) live under
 `/glaze/` so they can't be mistaken for Backblaze protocol. All of them are **transitional**: each names the official call it
 stands in for and the capture that would replace it ([protocol-parity.md](approach/protocol-parity.md#glaze-only-endpoints-and-behaviours-step-4-review)).
 

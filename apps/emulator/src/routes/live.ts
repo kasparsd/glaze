@@ -279,7 +279,7 @@ r.post('/api/upload_batch_of_files', (req: Request, res: Response, next: NextFun
     // conflict (…)`).
     const detail = stored.conflicts.slice(0, 5).map(c => `chunk ${c.fileId} at ${c.stamp}: ${c.reason}`).join('; ')
       + (stored.conflicts.length > 5 ? `; and ${stored.conflicts.length - 5} more` : '');
-    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity; ask the server for GET /glaze/v1/hosts/<hguid>/max-file-id before choosing new ids` });
+    return xmlResponse(res, 409, { result: 'false', reason: 'conflict', glaze_detail: `${detail}. Another machine may be using this identity` });
   }
   live.noteAcceptedFguid(t.hguid, v.fguid, bodySha1);
   xmlResponse(res, 200, { result: 'true', reason: 'none' });

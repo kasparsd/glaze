@@ -112,9 +112,11 @@ try {
   const targets = await post(url, '/api2/get_b1_upload_urls', { hguid: hA, authToken: tA });
   const cvt = /^c(\d+)_v(\d+)_t(\d+)$/.exec(targets.uploadTargets?.[0]?.cvt ?? '');
   if (!cvt) throw new Error('upload target did not supply a cvt');
-  const fguid = makeProdFguid({ hguid: hA, fileId: 0, cluster: cvt[1]!, vault: cvt[2]!, target: cvt[3]! });
+  // The pod refuses a batch fguid it has already accepted, so each upload names its own.
+  let batchNo = 0;
+  const freshFguid = () => makeProdFguid({ hguid: hA, fileId: batchNo++, cluster: cvt[1]!, vault: cvt[2]!, target: cvt[3]! });
   const upload = (entries: Bzmany2Entry[]) => fetch(`${url}/api/upload_batch_of_files`, {
-    method: 'POST', headers: { authorization: tA, 'content-type': 'text/xml' }, body: encodeBzmany2(fguid, entries),
+    method: 'POST', headers: { authorization: tA, 'content-type': 'text/xml' }, body: encodeBzmany2(freshFguid(), entries),
   });
   const timestamp = '20261207225836';
   // A stored chunk is keyed by its fileId and the upload's timestamp (the header's 14 digits).
@@ -145,9 +147,7 @@ try {
 
   let r: Response;
   let j: J;
-  // idempotent re-upload, conflicting overwrite, max-file-id
-  const maxFileId = (hguid: string, tok: string | undefined) =>
-    fetch(`${url}/glaze/v1/hosts/${hguid}/max-file-id`, { headers: tok ? { authorization: tok } : {} });
+  // idempotent re-upload, conflicting overwrite
   const again = await upload([native, glaze]);
   check(again.status === 200 && /result="true"/.test(await again.text()), 're-uploading identical chunks stays accepted (idempotent)');
   const conflicting = buildBzffChunk({
@@ -161,11 +161,6 @@ try {
   check(clash.status === 409 && /reason="conflict"/.test(clashText) && /glaze_detail="[^"]*chunk 0000000000000002/.test(clashText), 'a chunk id reused with different content is refused (409 conflict, names the fileId)', `${clash.status} ${clashText}`);
   check((await getChunk(glaze)).status === 200 && (await bytesOf(await getChunk(glaze))).equals(glaze.chunk), 'the conflicting upload did not overwrite the stored chunk');
   check((await getChunk(fresh4)).status === 404, 'a conflict refuses the whole batch: its other chunk was not stored either');
-  r = await maxFileId(hA, sess.session);
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.hguid === hA && j.maxFileId === '0000000000000002' && j.chunks === 2, 'max-file-id (session token) returns the highest stored fileId', JSON.stringify(j));
-  r = await maxFileId(hA, tA);
-  check(r.status === 200 && ((await r.json()) as J).maxFileId === '0000000000000002', 'max-file-id (the host’s own write token)');
 
   // A fileId belongs to a path for life, so a later version reuses it under a new timestamp.
   const laterStamp = '20261208090000';
@@ -210,22 +205,6 @@ try {
   check((await getChunk(glaze, null)).status === 404, 'a request without a timestamp finds no chunk stored under one');
   check((await getChunk(glaze, '20250101000000')).status === 404, 'an unknown timestamp finds nothing');
   check((await getChunk(glaze, 'yesterday')).status === 400, 'a malformed timestamp is a bad request');
-  r = await maxFileId(hA, sess.session);
-  j = (await r.json()) as J;
-  check(j.maxFileId === '0000000000000002' && j.chunks === 3, 'max-file-id is unchanged by a reused fileId; chunks counts every stored version', JSON.stringify(j));
-  r = await maxFileId(hB, sess.session);
-  j = (await r.json()) as J;
-  check(r.status === 200 && j.maxFileId === null && j.chunks === 0, 'max-file-id for a host without chunks is null', JSON.stringify(j));
-  r = await maxFileId(hA, tB);
-  check(r.status === 404, 'max-file-id: another host’s write token cannot ask about this host (404)', String(r.status));
-  r = await maxFileId('c'.repeat(24), sess.session);
-  check(r.status === 404, 'max-file-id: unknown host → 404', String(r.status));
-  r = await maxFileId('not-a-guid', sess.session);
-  check(r.status === 404, 'max-file-id: malformed hguid → 404', String(r.status));
-  r = await maxFileId(hA, undefined);
-  check(r.status === 401, 'max-file-id without a token → 401', String(r.status));
-  r = await maxFileId(hA, 'garbage');
-  check(r.status === 401, 'max-file-id with a garbage token → 401', String(r.status));
 
   // round trip
   const data = crypto.randomBytes(5000);

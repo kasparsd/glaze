@@ -77,7 +77,7 @@ interface Stmts {
   getMeta: StatementSync; setMeta: StatementSync;
   getHost: StatementSync; upsertHost: StatementSync; touchHost: StatementSync; hostsForAccount: StatementSync;
   purgeTokens: StatementSync; insertToken: StatementSync; getToken: StatementSync;
-  getChunk: StatementSync; upsertChunk: StatementSync; chunksForHost: StatementSync; maxFileId: StatementSync; countChunks: StatementSync;
+  getChunk: StatementSync; upsertChunk: StatementSync; chunksForHost: StatementSync;
   getBlob: StatementSync; upsertBlob: StatementSync; listBlobs: StatementSync; deleteBlob: StatementSync;
 }
 
@@ -142,8 +142,6 @@ export function init(): void {
     chunksForHost: p('SELECT * FROM chunks WHERE hguid = ? ORDER BY file_id, stamp'),
     // file_id is fixed-width lowercase hex, so text order is numeric order, and the primary key
     // index (hguid, file_id, stamp) answers this without a scan.
-    maxFileId: p('SELECT MAX(file_id) AS m FROM chunks WHERE hguid = ?'),
-    countChunks: p('SELECT COUNT(*) AS n FROM chunks WHERE hguid = ?'),
     getBlob: p('SELECT * FROM blobs WHERE hguid = ? AND name = ?'),
     upsertBlob: p(`INSERT INTO blobs (hguid, name, size, sha256, updated_at) VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT (hguid, name) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, updated_at = excluded.updated_at`),
@@ -475,13 +473,6 @@ function toChunk(r: { hguid: string; file_id: string; stamp: string; size: numbe
 
 export function chunksForHost(hguid: string): ChunkRecord[] {
   return (conn().st.chunksForHost.all(hguid) as unknown as Parameters<typeof toChunk>[0][]).map(toChunk);
-}
-
-/** Highest fileId stored for a host (16-hex), or null if it has none: a taker-over's floor for new ids. */
-export function maxFileId(hguid: string): { maxFileId: string | null; chunks: number } {
-  const m = conn().st.maxFileId.get(hguid) as { m: string | null };
-  const n = conn().st.countChunks.get(hguid) as { n: number };
-  return { maxFileId: m.m, chunks: Number(n.n) };
 }
 
 // ---- blobs (glaze extension: envelope, meta, catalog segments) ----
