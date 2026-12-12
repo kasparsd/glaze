@@ -52,7 +52,7 @@
 <div class="p-root p-{platform} mock" class:dark>
   <Desktop status={s} open={trayOpen} ontray={() => (trayOpen = !trayOpen)}>
     {#snippet popover()}<StatusMenu onsetup={(m) => openSetup(m ?? null)} onrestore={() => {}} onadd={() => addBackup()}
-      onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} />{/snippet}
+      onbackups={(name) => { if (name) backupsView.selected = name; onpane('backups'); }} onupdates={() => onpane('updates')} />{/snippet}
     <div class="layout {platform}">
       <div class="settings">
         {#if platform !== 'macos'}

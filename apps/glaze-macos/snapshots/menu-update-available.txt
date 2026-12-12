@@ -4,6 +4,8 @@
   Mum's MacBook  (dimmed)
   Backed up 5 minutes ago  (dimmed)
 ----
+  Glaze 0.2.0 is available  (dimmed)
+----
   Back Up Now
   Pause Backups
   Restore Files…

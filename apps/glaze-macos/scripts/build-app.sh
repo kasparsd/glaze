@@ -65,6 +65,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/Glaze"
 cp "$BZ_BIN" "$APP/Contents/Resources/bzclient"
+# Release notes the app shows in Settings › Updates (GlazeCore/Changelog.swift).
+cp "$REPO/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
 # Sparkle, the updater. ditto keeps the framework's symlinks and its helper apps and XPC services.
 ditto "$SWIFT_BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 if ! otool -l "$APP/Contents/MacOS/Glaze" | grep -q "@executable_path/../Frameworks"; then
@@ -100,6 +102,12 @@ if [ -n "$ED_KEY" ]; then
   # Automatic checks are left unset on purpose: Sparkle asks on the second launch.
   plutil -insert SUFeedURL -string "$FEED_URL" "$APP/Contents/Info.plist"
   plutil -insert SUPublicEDKey -string "$ED_KEY" "$APP/Contents/Info.plist"
+  # The feed itself, release notes included, must carry the same EdDSA signature as the archives:
+  # a tampered appcast can't show false notes or point at another download.
+  plutil -insert SURequireSignedFeed -bool YES "$APP/Contents/Info.plist"
+  # Sparkle won't start with a signed feed unless archives are also checked before unpacking.
+  # This also means every update must carry the EdDSA signature: no Developer ID-only key rotation.
+  plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$APP/Contents/Info.plist"
   echo "==> updates from $FEED_URL"
 else
   echo "==> no GLAZE_SPARKLE_PUBLIC_KEY: this build doesn't check for updates"

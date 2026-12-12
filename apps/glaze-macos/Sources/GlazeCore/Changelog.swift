@@ -4,29 +4,43 @@ import Foundation
 /// (`Contents/Resources/CHANGELOG.md`), and each release's section embedded in the update feed
 /// (docs/approach/app-updates.md#release-notes).
 ///
-/// The format is deliberately small:
+/// Each release is a short piece of Markdown, written for the person using Glaze, and shown as
+/// one block of formatted text (like an App Store "What's New"):
 ///
 ///     ## 0.2.0 — 2026-12-20
-///     A line or two about the release (optional).
-///     - **New:** something people can now do.
-///     - **Fixed:** something that went wrong.
+///     Glaze now updates itself, and shows you what changed before you install.
 ///
-/// `## Unreleased` is skipped. Text before the first `##` is the file's own introduction.
+///     - Backups switch to the new version on their own.
+///     - **Fixed:** the menu no longer shows an old upload time.
+///
+///     ### For your own server
+///     - A paragraph, bullets and `###` subheadings, in any order.
+///
+/// Inline Markdown (bold, italics, code, links) works in every block. `## Unreleased` is skipped.
+/// Text before the first `##` is the file's own introduction.
 public struct Changelog: Equatable {
+    /// One piece of a release's notes, in the order written. Text is inline Markdown.
+    public enum Block: Equatable {
+        case paragraph(String)
+        case bullet(String)
+        case heading(String)
+    }
+
     public struct Release: Equatable, Identifiable {
         public var version: String
         public var date: String?
-        /// Plain paragraphs before the list, inline Markdown.
-        public var summary: [String]
-        /// One entry per list item, inline Markdown (`**New:**`, links, code).
-        public var items: [String]
+        public var blocks: [Block]
         public var id: String { version }
 
-        public init(version: String, date: String? = nil, summary: [String] = [], items: [String] = []) {
-            self.version = version; self.date = date; self.summary = summary; self.items = items
+        public init(version: String, date: String? = nil, blocks: [Block] = []) {
+            self.version = version; self.date = date; self.blocks = blocks
         }
 
-        public var isEmpty: Bool { summary.isEmpty && items.isEmpty }
+        public var isEmpty: Bool { blocks.isEmpty }
+        /// The list items, in order.
+        public var bullets: [String] { blocks.compactMap { if case .bullet(let t) = $0 { t } else { nil } } }
+        /// The paragraphs, in order.
+        public var paragraphs: [String] { blocks.compactMap { if case .paragraph(let t) = $0 { t } else { nil } } }
     }
 
     public var releases: [Release]
@@ -39,9 +53,8 @@ public struct Changelog: Equatable {
         var releases: [Release] = []
         var current: Release? = markdown.contains("\n## ") || markdown.hasPrefix("## ") ? nil : Release(version: version)
         var skipping = false
-        /// What a continuation line extends: the last list item, the last paragraph, or nothing.
-        enum Open { case none, item, paragraph }
-        var open = Open.none
+        /// Whether the next plain line continues the last block (no blank line in between).
+        var open = false
 
         func finish() {
             if let c = current, !skipping, !c.isEmpty || !c.version.isEmpty { releases.append(c) }
@@ -55,21 +68,32 @@ public struct Changelog: Equatable {
                 let (v, d) = heading(String(raw.dropFirst(3)))
                 skipping = v.lowercased() == "unreleased"
                 current = Release(version: v, date: d)
-                open = .none
+                open = false
                 continue
             }
-            guard current != nil, !line.hasPrefix("#") else { continue }
-            if line.isEmpty { open = .none; continue }
-            if let bullet = ["- ", "* "].first(where: { line.hasPrefix($0) }) {
-                current!.items.append(String(line.dropFirst(bullet.count)))
-                open = .item
+            guard current != nil else { continue }
+            if line.isEmpty { open = false; continue }
+            if line.hasPrefix("#") {
+                let text = line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty { current!.blocks.append(.heading(text)) }
+                open = false
                 continue
             }
-            switch open {
-            case .item: current!.items[current!.items.count - 1] += " " + line
-            case .paragraph: current!.summary[current!.summary.count - 1] += " " + line
-            case .none: current!.summary.append(line); open = .paragraph
+            if let marker = ["- ", "* ", "+ "].first(where: { line.hasPrefix($0) }) {
+                current!.blocks.append(.bullet(String(line.dropFirst(marker.count))))
+                open = true
+                continue
             }
+            if open, let last = current!.blocks.last {
+                switch last {
+                case .paragraph(let t): current!.blocks[current!.blocks.count - 1] = .paragraph(t + " " + line)
+                case .bullet(let t): current!.blocks[current!.blocks.count - 1] = .bullet(t + " " + line)
+                case .heading: current!.blocks.append(.paragraph(line))
+                }
+            } else {
+                current!.blocks.append(.paragraph(line))
+            }
+            open = true
         }
         finish()
         return Changelog(releases: releases.filter { !$0.isEmpty || !$0.version.isEmpty })

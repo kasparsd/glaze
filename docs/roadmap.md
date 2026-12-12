@@ -76,7 +76,7 @@ outside work (captures, accounts, Apple enrolment).
 | M5 | `os.Logger` logging; keep decode errors | P1 | S | Done `5c31f77` | |
 | M6 | Open Logs… opens the folder, not `logs/daemon.log` | P2 | S | Done `5c31f77` | |
 | M7 | Strict-concurrency warnings (17), then Swift 6 tools | P2 | S + S | Warnings done `5c31f77`; Swift 6 tools open | |
-| M8 | Sparkle 2 updates, one appcast for app and `bzclient` | P1 | M | Prototype | Menu item, Settings › Updates, daemon restart after an update, `release-update.sh`; tried on a local feed. Shipping needs M1 (Full Disk Access is lost on ad-hoc updates), a production key and a feed host ([app-updates.md](approach/app-updates.md)) |
+| M8 | Sparkle 2 updates, one appcast for app and `bzclient` | P1 | M | Prototype | Settings › Updates runs the flow with release notes from `CHANGELOG.md`; signed feed on GitHub Releases; daemon restarted when its version differs; `release-update.sh`. Tried on a local feed. Shipping needs M1 (Full Disk Access is lost on ad-hoc updates), a production key and a release CI job ([app-updates.md](approach/app-updates.md)) |
 | M9 | Settings window: Open at Login, Folders & Exclusions with a "what is excluded" view, pause durations | P1 | M | Partly done | A Settings window with a sidebar of backups, folders, recovery key and Remove Backup is built; Open at Login, the exclusions view and pause durations are open. Top community ask |
 | M10 | Notifications: no backup in N days, Full Disk Access lost | P1 | S | Open | |
 | M11 | Restore from another computer (read-only recovered backup) | P1 | M | Open | |

@@ -43,8 +43,11 @@ public struct MenuView: View {
             Divider()
             StatusItem(Strings.fullDiskAccessHint)
         }
-        if store.pendingRecoveryKey != nil || store.updateNeeded || store.message != nil {
+        if store.pendingRecoveryKey != nil || store.updateNeeded || store.message != nil || updates.menuNote != nil {
             Divider()
+            if let note = updates.menuNote {
+                StatusItem(note, symbol: updates.phase.offer == nil ? "sparkles" : "arrow.down.circle")
+            }
             if store.pendingRecoveryKey != nil { StatusItem(Strings.recoveryKeyNotSavedTitle, symbol: "key.fill") }
             if store.updateNeeded { StatusItem(Strings.updateGlazeNote, symbol: "arrow.down.circle") }
             // A bzclient error can be several lines; show what it says rather than a generic failure.
@@ -80,13 +83,17 @@ public struct MenuView: View {
         Divider()
         // Always here: an app with no Dock icon has no other obvious way in (HIG: Settings).
         Button("Settings…") { showSettings(nil) }.keyboardShortcut(",", modifiers: .command)
-        // Sparkle's alert takes it from here. Builds without an update feed have no item.
+        // Both open Settings › Updates, where updates are decided (and a check shows its result).
+        // Builds without an update feed have no update item.
         if updates.isAvailable {
             Button(updates.menuItemTitle) {
-                NSApp.activate(ignoringOtherApps: true)
-                updates.checkForUpdates()
+                if updates.phase.offer == nil { updates.checkForUpdates() }
+                updates.requestFocus()
             }
-            .disabled(!updates.canCheckForUpdates)
+            .disabled(updates.phase.offer == nil && !updates.canCheckForUpdates)
+        }
+        if updates.updatedFrom != nil, !updates.whatsNew.isEmpty {
+            Button("What’s New in Glaze \(updates.currentVersion)…") { updates.requestFocus() }
         }
         Button("Quit Glaze", action: actions.quit).keyboardShortcut("q", modifiers: .command)
     }

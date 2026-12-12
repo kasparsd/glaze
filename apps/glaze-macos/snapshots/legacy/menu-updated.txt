@@ -1,0 +1,20 @@
+  Your files are backed up  (dimmed)
+  Backed up 5 minutes ago  (dimmed)
+----
+  Mum's MacBook  (dimmed)
+  Backed up 5 minutes ago  (dimmed)
+----
+  Glaze was updated to 0.2.0  (dimmed)
+----
+  Back Up Now
+  Pause Backups
+  Restore Files…
+  Open Logs…
+----
+  Choose Folders…
+  New Recovery Key…
+----
+  Settings…  ⌘,
+  Check for Updates…
+  What’s New in Glaze 0.2.0…
+  Quit Glaze  ⌘Q

@@ -60,6 +60,9 @@ public struct SettingsView: View {
         .frame(width: 720, height: 500)
         // The menu opens a particular backup by selecting it.
         .onChange(of: store.selectedBackup) { _ in showsUpdates = false }
+        // The menu's update items and a critical update open this pane.
+        .onAppear { if updates.consumeFocus() { showsUpdates = true } }
+        .onChange(of: updates.focusRequests) { _ in if updates.consumeFocus() { showsUpdates = true } }
         // The buttons here ask for setup; its window takes it from there.
         .onChange(of: store.setupRequest) { request in
             if request != nil { openWindow(id: SetupWindow.id) }
@@ -147,21 +150,15 @@ struct BackupPage: View {
             if store.pendingRecoveryKey != nil {
                 // Findable here too, not only in the menu.
                 Section {
-                    LabeledContent {
+                    NoticeRow(.attention, Strings.recoveryKeyNotSavedTitle) {
                         Button("Show Recovery Key…") { store.requestSetup(.showRecoveryKey) }
-                    } label: {
-                        Label { Text(Strings.recoveryKeyNotSavedTitle) } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        }
                     }
                 }
             }
             if !backup.problems.isEmpty {
                 Section {
                     ForEach(backup.problemTexts(daemonWorking: store.report?.daemon?.isWorking == true), id: \.self) { text in
-                        Label { Text(text) } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        }
+                        NoticeLabel(.attention, text)
                     }
                 }
             }
@@ -223,48 +220,5 @@ struct BackupPage: View {
             }
             .disabled(backup.isMoved)
         }
-    }
-}
-
-/// Glaze's own updates (docs/approach/app-updates.md): Sparkle's settings as a grouped form. The
-/// update window itself is Sparkle's.
-struct UpdatesPage: View {
-    @ObservedObject var updates: UpdateController
-    let version: String
-    let now: Date
-
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("Version", value: version)
-                if case .unavailable(let reason) = updates.availability {
-                    Text(reason).foregroundStyle(.secondary)
-                } else {
-                    Toggle("Check for updates automatically", isOn: Binding(
-                        get: { updates.automaticallyChecksForUpdates }, set: { updates.setAutomaticallyChecks($0) }))
-                    if updates.allowsAutomaticUpdates {
-                        Toggle("Download and install updates automatically", isOn: Binding(
-                            get: { updates.automaticallyDownloadsUpdates }, set: { updates.setAutomaticallyDownloads($0) }))
-                            .disabled(!updates.automaticallyChecksForUpdates)
-                    }
-                    if let available = updates.availableUpdate {
-                        LabeledContent("Available", value: "Glaze \(available.version)")
-                    }
-                    LabeledContent("Last checked") {
-                        HStack {
-                            Text(updates.lastCheckedText(now: now))
-                            Button(updates.availableUpdate == nil ? "Check Now" : "Show Update…") { updates.checkForUpdates() }
-                                .disabled(!updates.canCheckForUpdates)
-                        }
-                    }
-                }
-            } footer: {
-                if updates.isAvailable {
-                    Text(Strings.updatesFooter).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("Updates")
     }
 }

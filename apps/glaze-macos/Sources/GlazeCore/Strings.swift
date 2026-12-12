@@ -161,7 +161,9 @@ public enum Strings {
 
     public static let daemonRestartedAfterUpdate = "Backups now run the updated Glaze"
     public static let updatesUnavailableInBuild = "This build of Glaze doesn't check for updates."
-    public static let updatesFooter = "Update checks go only to Glaze's own update server and send the app's version, nothing about your backups. After an update, backups carry on with the new version."
+    public static let updateReassurance = "Backups keep running during the update. Your folders, settings and recovery keys stay as they are."
+    public static let updatesPermissionDetail = "Glaze looks for a new version about once a day and asks before installing anything. The check goes only to Glaze's own releases and sends the app's version, nothing about your backups. You can change this in Settings › Updates."
+    public static let updatesFooter = "Glaze checks about once a day and asks before installing, unless you turn on automatic installs. Every update must carry the developer's signature, or it isn't installed. Checks go only to Glaze's own releases and send the app's version, nothing about your backups."
     public static let backupFinishedAction = "Backup finished"
     public static let uploadFinishedAction = "Upload finished"
 

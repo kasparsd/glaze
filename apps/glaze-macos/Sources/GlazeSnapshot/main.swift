@@ -273,10 +273,52 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
     w.orderOut(nil)
 }
 
-/// A release build's updater (docs/approach/app-updates.md), optionally with an update a scheduled check found.
-@MainActor func updater(available: String? = nil) -> UpdateController {
-    UpdateController(backend: FixtureUpdaterBackend(lastCheck: now.addingTimeInterval(-3 * 3600),
-                                                    availableUpdate: available.map(AvailableUpdate.init(version:))))
+/// The changelog the fixtures ship (the real one is CHANGELOG.md at the repository root).
+let fixtureChangelog = Changelog.parse("""
+## 0.2.0 — 2026-12-20
+Glaze now updates itself, and shows you what changed before you install.
+
+- Backups switch to the new version on their own, after finishing what they're doing.
+- **Fixed:** the menu no longer shows an old upload time after waking from sleep.
+
+## 0.1.0 — 2026-12-12
+The first test release of Glaze for Mac.
+
+- Take over from the Backblaze app: Glaze carries on uploading the same folders to the same account.
+- Restore Files… browses everything Glaze uploaded, including earlier versions.
+- The menu bar shows at a glance whether your files are safe.
+""")
+let offerNotes = """
+Glaze now updates itself, and shows you what changed before you install.
+
+- Backups switch to the new version on their own, after finishing what they're doing.
+- **Fixed:** the menu no longer shows an old upload time after waking from sleep.
+"""
+let offer = UpdateOffer(version: "0.2.0", build: "420", notes: offerNotes,
+                        date: Date(timeIntervalSince1970: 1_797_724_800)) // 2026-12-20
+/// An update marked critical in the feed.
+let importantOffer = UpdateOffer(version: "0.2.1", build: "425", notes: """
+Fixes a problem that could stop uploads to Backblaze after the computer woke from sleep.
+
+- **Important:** install this soon if Glaze uploads to Backblaze.
+""", isCritical: true, date: Date(timeIntervalSince1970: 1_797_811_200))
+/// A long release: the pane shows its first blocks and More….
+let longOffer = UpdateOffer(version: "0.3.0", build: "460", notes: """
+Restores are faster, and your own server can now keep more versions.
+
+- Restore Files… opens large backups in a moment instead of a minute.
+- Choose how long your own server keeps deleted files.
+- **Fixed:** a drive that was unplugged mid-upload no longer shows as missing.
+
+### For your own server
+- Recovery keys can be printed from Settings.
+- The server checks its storage once a week and tells you if something is wrong.
+""", date: Date(timeIntervalSince1970: 1_800_000_000))
+
+/// A release build's updater (docs/approach/app-updates.md) at a given phase.
+@MainActor func updater(_ phase: UpdatePhase = .idle, version: String = "0.1.0", updatedFrom: String? = nil) -> UpdateController {
+    UpdateController(backend: FixtureUpdaterBackend(phase: phase, lastCheck: now.addingTimeInterval(-3 * 3600)),
+                     currentVersion: version, changelog: fixtureChangelog, updatedFrom: updatedFrom)
 }
 
 @MainActor func renderAll() {
@@ -287,8 +329,11 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
         writeMenu(MenuView(store: store, actions: .none, updates: updater()), name: "menu-" + name)
     }
     if let backedUp = fixtures.first(where: { $0.0 == "backed-up" }) {
-        writeMenu(MenuView(store: StatusStore(report: backedUp.1, now: { now }), actions: .none,
-                           updates: updater(available: "0.2.0")), name: "menu-update-available")
+        for (name, u) in [("menu-update-available", updater(.available(offer))),
+                          ("menu-update-ready", updater(.readyToInstall(offer))),
+                          ("menu-updated", updater(version: "0.2.0", updatedFrom: "0.1.0"))] {
+            writeMenu(MenuView(store: StatusStore(report: backedUp.1, now: { now }), actions: .none, updates: u), name: name)
+        }
     }
     for (name, selected, backups, pending) in [("settings-backups", "Home-NAS", several, false),
                                                ("settings-photos", "Photos-offsite", several, false),
@@ -304,11 +349,28 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
-    for (name, updates, dark) in [("settings-updates", updater(), false), ("settings-updates-dark", updater(), true),
-                                  ("settings-updates-available", updater(available: "0.2.0"), false),
-                                  ("settings-updates-unavailable", UpdateController.unavailable(), false)] {
+    let updateStates: [(String, UpdateController, String, Bool)] = [
+        ("settings-updates", updater(), "0.1.0 (412)", false),
+        ("settings-updates-dark", updater(.available(offer)), "0.1.0 (412)", true),
+        ("settings-updates-available", updater(.available(offer)), "0.1.0 (412)", false),
+        ("settings-updates-downloading", updater(.downloading(offer, progress: 0.4)), "0.1.0 (412)", false),
+        ("settings-updates-ready", updater(.readyToInstall(offer)), "0.1.0 (412)", false),
+        ("settings-updates-up-to-date", updater(.upToDate(checkedAt: now)), "0.1.0 (412)", false),
+        ("settings-updates-after-update", updater(version: "0.2.0", updatedFrom: "0.1.0"), "0.2.0 (420)", false),
+        ("settings-updates-after-update-dark", updater(version: "0.2.0", updatedFrom: "0.1.0"), "0.2.0 (420)", true),
+        ("settings-updates-unavailable", UpdateController.unavailable(), "0.1.0 (412)", false),
+        ("settings-updates-long-notes", updater(.available(longOffer)), "0.2.0 (420)", false),
+        ("settings-updates-important", updater(.available(importantOffer)), "0.1.0 (412)", false),
+        ("settings-updates-failed", updater(.failed("The update server couldn’t be reached.")), "0.1.0 (412)", false),
+    ]
+    for dark in [false, true] {
+        captureWindow(AllReleaseNotes(changelog: fixtureChangelog), title: "", size: nil,
+                      name: dark ? "settings-updates-release-notes-dark" : "settings-updates-release-notes",
+                      dark: dark, resizable: false)
+    }
+    for (name, updates, version, dark) in updateStates {
         let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
-        captureWindow(SettingsView(store: store, updates: updates, version: "0.1.0 (412)", showsUpdates: true),
+        captureWindow(SettingsView(store: store, updates: updates, version: version, showsUpdates: true),
                       title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
     }
     for (name, model) in restoreFixtures() {

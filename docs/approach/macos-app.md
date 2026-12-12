@@ -24,8 +24,9 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 ```json
 {
   "v": 1,
+  "engine_version": "0.2.0+420",
   "daemon": {"running": true, "pid": 4242, "state": "idle", "paused": false,
-              "started_at": 1765200000, "last_error": null},
+              "started_at": 1765200000, "last_error": null, "version": "0.2.0+420"},
   "backups": [
     {"name": "default", "registered": true, "server": "https://backup.example.com",
      "label": "Home NAS", "account": "you@example.com",
@@ -42,6 +43,7 @@ All under the data directory `D` (default `~/.bzclient`, override `BZCLIENT_DATA
 ```
 
 - `daemon.state`: `stopped` | `idle` | `scanning` | `uploading` | `paused`.
+- `engine_version` (added): the version of the `bzclient` answering, `<version>+<build>`. `daemon.version` (added): the version the running daemon started as, from `daemon.json`; absent when no daemon runs or it predates the field. When both are known and differ, the app restarts the daemon ([app-updates.md](app-updates.md#daemon-handover)).
 - `name` is the id `--profile` takes. `label` (added) is what the user calls the backup, or `null`; the app shows it in place of `name`. `account` (added) is the email signed in with, or `null` for a backup registered before it was recorded.
 - `destination`: `glaze` | `backblaze`. `recovery`: `ready` | `not_set_up` | `unsupported` |
   `unregistered`.

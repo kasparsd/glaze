@@ -14,8 +14,8 @@
     absentDriveTexts, destinationName, backupDetailLine, backupProblems, fullDiskAccessHint, recoveryKeyNotSavedTitle, updateGlazeNote,
   } from '../model/contract';
 
-  let { onsetup, onprivacy, onrestore, onbackups, onadd }: {
-    onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void; onbackups?: (name?: string) => void; onadd?: () => void;
+  let { onsetup, onprivacy, onrestore, onbackups, onadd, onupdates }: {
+    onsetup?: (mode?: Purpose) => void; onprivacy?: () => void; onrestore?: () => void; onbackups?: (name?: string) => void; onadd?: () => void; onupdates?: () => void;
   } = $props();
 
   const p = usePlatform();
@@ -105,7 +105,8 @@
 
   <hr />
   {@render item('Settings…', () => onbackups?.(), false, '⌘,')}
-  {@render item('Check for Updates…')}
+  <!-- Opens Settings › Updates; reads Update Available… once a check finds one (UpdatesPane). -->
+  {@render item('Check for Updates…', () => onupdates?.())}
   {@render item(L.quit, undefined, false, '⌘Q')}
 </div>
 {:else}

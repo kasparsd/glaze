@@ -14,15 +14,16 @@ struct GlazeApp: App {
     init() {
         NSApplication.shared.setActivationPolicy(.accessory) // LSUIElement behaviour: no Dock icon
         let s = StatusStore.live()
-        let u = SparkleUpdaterBackend.makeController()
+        // The first launch of a new build: Settings › Updates and the menu say what changed.
+        let build = LaunchHistory.currentBuild()
+        let updatedFrom = build.flatMap { LaunchHistory().recordLaunch(build: $0, version: AppVersion.short() ?? $0) }
+        let u = SparkleUpdaterBackend.makeController(updatedFrom: updatedFrom.map { $0.version ?? $0.build })
         _store = StateObject(wrappedValue: s)
         _updates = StateObject(wrappedValue: u)
         actions = MenuActions.live(store: s)
-        // In a bundle, a daemon still running an older engine (it started before an update) is
-        // restarted on the bundled bzclient.
-        let build = LaunchHistory.currentBuild()
-        let updatedFrom = build.flatMap { LaunchHistory().recordLaunch(build: $0) }
         Task { @MainActor in
+            // In a bundle, a daemon still running an older engine (it started before an update)
+            // is restarted on the bundled bzclient.
             s.start()
             u.start()
             if build != nil { await s.restartDaemonIfOutdated(appWasUpdated: updatedFrom != nil) }
@@ -33,7 +34,7 @@ struct GlazeApp: App {
         MenuBarExtra {
             MenuHost(store: store, updates: updates, actions: actions)
         } label: {
-            MenuBarLabelHost(store: store)
+            MenuBarLabelHost(store: store, updates: updates)
         }
         .menuBarExtraStyle(.menu)
 
@@ -147,6 +148,7 @@ struct RestoreWindow: View {
 
 struct MenuBarLabelHost: View {
     @ObservedObject var store: StatusStore
+    @ObservedObject var updates: UpdateController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -155,6 +157,9 @@ struct MenuBarLabelHost: View {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: SetupWindow.id)
             }
+            // Settings › Updates is where updates are shown: the menu's update items and a
+            // critical update ask for it, and the pane selects itself.
+            .onChange(of: updates.focusRequests) { _ in openSettings() }
         }
     }
 }
