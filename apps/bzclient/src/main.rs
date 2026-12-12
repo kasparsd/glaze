@@ -1193,7 +1193,9 @@ fn inherit_dry_run(
         ),
         other => other.to_string(),
     })?;
-    eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
+    if !json {
+        eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -1236,7 +1238,10 @@ fn inherit_apply(data: &Path, profile: &str, a: &InheritArgs<'_>) -> AnyResult<E
         skip_running_check: a.skip_running_check,
         processes: &processes,
     };
-    eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
+    if !a.json {
+        // `--json` callers read stdout and stderr together: a machine contract has no prose.
+        eprintln!("warning: {}", bzengine::profile::ONE_WRITER_WARNING);
+    }
     match inherit::inherit_apply(&req) {
         Ok(report) => {
             if a.json {
