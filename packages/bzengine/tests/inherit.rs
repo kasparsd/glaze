@@ -6,7 +6,6 @@
 //! (the 2019 line in docs/plan/brianwski/archive/2023.md shows these on a `+` and a `!` line, but
 //! one line is not the whole picture), and the fguid's date and time.
 
-use bzengine::bzdone as writer;
 use bzengine::index::Index;
 use bzengine::inherit::{inherit_dry_run, inherit_from_text, locate, InheritError, Options};
 use bzkit::bzdone::{Action, ChunkInfo, Line};

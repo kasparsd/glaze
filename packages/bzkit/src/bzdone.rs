@@ -31,16 +31,13 @@ pub const FLAGS_DEDUP: &str = "d--";
 /// CONFIRMED: `=` for a file whose bytes did not change but whose modification time did: the
 /// same fileId and the path's own earlier fguid; `p` is the second flag.
 pub const FLAGS_DEDUP_SAME_PATH: &str = "dp-";
-/// The thread column of a whole-file `+` line: `u<NN>`, two decimal digits, the same on every
-/// line of one upload request and different between requests (CONFIRMED: `u00` to `u19` seen,
-/// `u02` on 1,748 lines and `u08` on 251 in one run; not the worker index 0 to 3, and no source
-/// says what NN counts). OPEN: Glaze numbers its requests `batch % 20`.
-#[must_use]
-pub fn request_thread(batch: usize) -> String {
-    format!("u{:02}", batch % 20)
-}
+/// The thread column of a whole-file `+` line. The official client writes `u<NN>` (two decimal
+/// digits, `u00` to `u19` seen, the same on every line of one upload request; no source says what
+/// NN counts). Glaze always writes `u00`: the production account accepted it and the official
+/// client read it back after a switch back (P13). An accepted difference.
+pub const THREAD_WHOLE: &str = "u00";
 /// CONFIRMED (capture) and REPORTED (the author's quoted lines): `u--` on every `+ k5` part,
-/// every `!`, `-` and `=` line. A whole-file `+` line carries [`request_thread`] instead.
+/// every `!`, `-` and `=` line. A whole-file `+` line carries [`THREAD_WHOLE`] instead.
 pub const THREAD_UPLOAD: &str = "u--";
 /// CONFIRMED: a line no upload request wrote (the `-` line).
 pub const THREAD_NONE: &str = "u--";

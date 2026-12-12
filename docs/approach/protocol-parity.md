@@ -121,7 +121,7 @@ Nothing here was sent to production by the change that follows from it.
 | hguid | timestamp and node id layout | same |
 | `get_b1_upload_urls` | no `Authorization`; JSON body with the official layout, labelled form-urlencoded | same body and label (it already sent no `Authorization`; the old body was compact JSON labelled `application/json`) |
 | large-file parts | `upload_to_vault`, multipart `bz_auth_token`, `fguid`, `bz_sha1`, `bzdata`; one bare chunk; fguid has the part's id and the header's time | same (`LiveClient::upload_to_vault`); the part's fguid time is its header timestamp |
-| `bz_done` `+` whole file | `m--` in a batch, `---` alone by vault; thread `u<NN>` per request | same; the NN is `batch % 20` (ASSUMED, the meaning is unexplained) |
+| `bz_done` `+` whole file | `m--` in a batch, `---` alone by vault; thread `u<NN>` per request | `u00` always: an accepted difference (D-8). The official NN is unexplained; production accepted `u00` and the official client read it back after the round trip (P13) |
 | `bz_done` `+` part | flags `---`, `u--`, size = part size | same; the size was the whole file's |
 | `-` lines | one daily check (stamp, 24 h); then `-` for every gone file, `r_h` fguid, size 0, dashes for times | same: the stamp is in the index, the lines are written at the check (index tombstone and restore unchanged) |
 | inner record | `<len>_<own bz_done + line>`, NUL, file bytes | same, built after the fguid and time are chosen; legacy raw chunks still restore |

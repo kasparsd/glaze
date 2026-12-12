@@ -232,7 +232,7 @@ plaintext bytes; files go in ascending size order.
   99 MiB (whole) and 120 MiB (parts) is not known: Glaze keeps 100 MiB (REPORTED by the author in
   2019, 2022, 2025).
 - The `thread` column of a whole-file `+` line is a number per upload request (`u00` to `u19`
-  seen), not the worker index and not per file. Glaze numbers its requests `batch % 20` (ASSUMED).
+  seen), not the worker index and not per file. Glaze always writes `u00` (an accepted difference: production accepted it, P13).
 - A request that fails (HTTP 500 on `upload_batch_of_files`, 503 `tome unavailable` on
   `upload_to_vault`) is retried once with the same body on the fallback pod; the line's fguid
   carries the cvt of the pod that accepted it.
@@ -398,7 +398,7 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
 nowhere else):
 - flags and thread: CONFIRMED by the capture: `+ k0` in a batch is `m--` and alone by vault is
   `---`, both with thread `u<NN>` (`u00` to `u19`, equal on every line of one request, different
-  between requests; what NN counts is unknown, Glaze writes `batch % 20`); `+ k5` and `!` are
+  between requests; what NN counts is unknown, Glaze always writes `u00`); `+ k5` and `!` are
   `---` / `u--`; `=` is `d--` or `dp-` with `u--`; `-` is `---` / `u--`. A `#` line (`b--`, an `r_h` fguid, a `g<40 hex>` SHA-1
   column, `0123456789abcdef` in the fileId column) also exists; Glaze neither writes nor parses it.
 - timestamp: the official line's time is the fguid's `m` time, which is the batch's own time

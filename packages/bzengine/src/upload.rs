@@ -150,8 +150,6 @@ pub struct SealedBatch {
     /// whole medium file, or a part of a large file. A whole file's `+` line then has flags
     /// `---` instead of `m--`.
     pub vault: bool,
-    /// The upload request's thread number, written on every whole-file `+` line of the batch.
-    pub thread: String,
     /// The job's chunk-header timestamp, which `=` lines carry as their time.
     pub stamp: String,
     /// Files in this batch that need no upload: see [`Dedup`].
@@ -703,7 +701,6 @@ impl UploadJob {
             sha1s.retain(|_| *flags.next().unwrap_or(&true));
         }
         let vault = self.plan[batch].vault;
-        let thread = bzkit::bzdone::request_thread(batch);
         let mut items = Vec::with_capacity(kept.len());
         let mut completed = Vec::new();
         for ((spec, buf), plain_sha1) in kept.into_iter().zip(sha1s) {
@@ -745,7 +742,6 @@ impl UploadJob {
         Ok(PreparedBatch {
             batch,
             vault,
-            thread,
             stamp: self.stamps.issue(),
             hguid: self.hguid.clone(),
             public_key: self.public_key.clone(),
@@ -783,7 +779,6 @@ struct PreparedChunk {
 pub struct PreparedBatch {
     pub batch: usize,
     vault: bool,
-    thread: String,
     stamp: String,
     hguid: String,
     public_key: RsaPublicKey,
@@ -860,7 +855,7 @@ impl PreparedBatch {
                     &fguid,
                 )
             } else {
-                bzdone::added_whole(&facts, c.plain_sha1, &fguid, &self.thread, self.vault)
+                bzdone::added_whole(&facts, c.plain_sha1, &fguid, self.vault)
             };
             texts.push(line.encode()?);
         }
@@ -915,7 +910,6 @@ impl PreparedBatch {
             target,
             cvt: cvt.to_string(),
             vault: self.vault,
-            thread: self.thread.clone(),
             stamp: self.stamp.clone(),
             dedups: self.dedups.clone(),
             catalog: self.catalog,
@@ -1073,13 +1067,7 @@ pub fn commit_batch(
         } else {
             index.log_done(
                 &day,
-                &[bzdone::added_whole(
-                    &facts,
-                    c.sha1,
-                    &file_fguid,
-                    &b.thread,
-                    b.vault,
-                )],
+                &[bzdone::added_whole(&facts, c.sha1, &file_fguid, b.vault)],
             )?;
         }
         if b.catalog {

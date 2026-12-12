@@ -86,18 +86,12 @@ fn base(f: &FileFacts<'_>, action: Action, fguid: &str) -> Line {
     }
 }
 
-/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1. `thread` is the upload
-/// request's number ([`bzdone::request_thread`]), the same on every line of one request. A file
+/// `+` for a file uploaded whole: `k0_n00000`, the plaintext SHA-1. The thread is
+/// [`bzdone::THREAD_WHOLE`]. A file
 /// inside an `upload_batch_of_files` has flags `m--`; one sent alone by `upload_to_vault` has
 /// `---` (CONFIRMED, capture).
 #[must_use]
-pub fn added_whole(
-    f: &FileFacts<'_>,
-    sha1: [u8; 20],
-    fguid: &str,
-    thread: &str,
-    vault: bool,
-) -> Line {
+pub fn added_whole(f: &FileFacts<'_>, sha1: [u8; 20], fguid: &str, vault: bool) -> Line {
     Line {
         flags: if vault {
             bzdone::FLAGS_DEFAULT
@@ -105,7 +99,7 @@ pub fn added_whole(
             bzdone::FLAGS_WHOLE
         }
         .into(),
-        thread: thread.into(),
+        thread: bzdone::THREAD_WHOLE.into(),
         chunk: ChunkInfo::Whole,
         sha1: Some(sha1),
         ..base(f, Action::Added, fguid)
