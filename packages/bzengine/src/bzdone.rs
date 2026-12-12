@@ -39,10 +39,9 @@ pub fn log_dir(profile_root: &Path) -> PathBuf {
         .join("bzdatacenter")
 }
 
-/// The official client looks for deleted files at most once in 24 hours (CONFIRMED, capture:
-/// its log says "already ran within the last 24 hours, so skip"). See
-/// [`Index::log_due_deletions`].
-pub const DELETION_CHECK_SECS: i64 = 24 * 3600;
+/// How long a tombstone must be old before its `-` line is written (a file that returns sooner
+/// never gets one). See [`Index::log_due_deletions`].
+pub const DELETION_GRACE_SECS: i64 = 24 * 3600;
 
 /// The sidecar that remembers what was published, outside the index.
 const PUBLISHED_FILE: &str = "bz_published.json";
@@ -783,39 +782,30 @@ impl Index {
         Ok(None)
     }
 
-    /// The official client's "check for deleted files": at most once per 24 hours
-    /// ([`DELETION_CHECK_SECS`]), write a `-` line for every file that is gone, all at the time of
-    /// the check. Returns how many lines were written (0 when the check is not due).
+    /// Write the `-` line of every tombstoned file whose tombstone is at least
+    /// [`DELETION_GRACE_SECS`] old at `now`. Returns how many lines were written.
     ///
-    /// CONFIRMED (10.0.4.1081 capture): every pass asks, and skips while the stamp
-    /// (`bzlastcheckfordeletedfiles.dat`, Unix ms) is under a day old; the stamp's first value is
-    /// the first pass. Deletions seen in between (8 hours, no line); forcing the stamp 25 hours
-    /// back made the next pass write seven `-` lines at once, into the current day's file, in no
-    /// particular order, and rewrite the stamp. A deleted file whose bytes are still under
-    /// another path still gets its line. Other skip conditions the client has (one young log
-    /// file, no volume list) are not copied.
-    ///
-    /// The index keeps the tombstone from the scan that saw the file gone, so it stays listed and
-    /// restorable before and after its line; a file that comes back before the check never
-    /// gets one.
+    /// Glaze's own rule, not the official client's: the client checks for deleted files once in
+    /// 24 hours (CONFIRMED, capture) and writes all the lines together. Nothing reads the time of
+    /// a `-` line (the server drops the file from the computer's count on the line alone, P21), so
+    /// each file waits for its own grace instead. A file that comes back within the grace never
+    /// gets a line; the tombstone is made at the scan, so the file stays listed and restorable
+    /// before and after its line. Each line is written once ([`Index::log_deleted`]).
     ///
     /// # Errors
     /// On a database error.
     pub fn log_due_deletions(&self, now: i64) -> Result<usize> {
-        let last: Option<i64> = self
-            .done_meta("deletion_check_ms")?
-            .and_then(|v| v.parse().ok());
-        let now_ms = now.saturating_mul(1000);
-        if last.is_some_and(|l| now_ms.saturating_sub(l) < DELETION_CHECK_SECS * 1000) {
-            return Ok(0);
-        }
         let due: Vec<String> = self
             .conn
             .prepare_cached(
-                "SELECT path FROM files WHERE deleted_at IS NOT NULL ORDER BY deleted_at, path",
+                "SELECT path FROM files WHERE deleted_at IS NOT NULL AND deleted_at <= ?1
+                 ORDER BY deleted_at, path",
             )?
-            .query_map([], |r| r.get(0))?
+            .query_map([now.saturating_sub(DELETION_GRACE_SECS)], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        if due.is_empty() {
+            return Ok(0);
+        }
         let stamp = chrono::DateTime::from_timestamp(now, 0)
             .unwrap_or_default()
             .format("%Y%m%d%H%M%S")
@@ -825,18 +815,8 @@ impl Index {
         for path in &due {
             written += usize::from(self.log_deleted(path, &stamp)?);
         }
-        self.set_done_meta("deletion_check_ms", Some(&now_ms.to_string()))?;
         tx.commit()?;
         Ok(written)
-    }
-
-    /// Make the next [`Index::log_due_deletions`] run its check: forget when the last one ran.
-    /// What the capture did by rewriting the stamp file 25 hours back.
-    ///
-    /// # Errors
-    /// On a database error.
-    pub fn force_deletion_check(&self) -> Result<()> {
-        self.set_done_meta("deletion_check_ms", None)
     }
 
     /// The hguid and cluster (`c<NNN>`) the log's own lines carry, for the fguid of a `-` line:

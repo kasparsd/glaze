@@ -468,9 +468,10 @@ Rows whose code or state was removed on 2026-12-12 (each is also an accepted dif
 | I-1b | n/a (research tooling) | the format census in `inherit --dry-run` is gone, `REPORT_VERSION` is 2; the rest of the dry-run stays | no wire effect, no state | a real official log needs comparing with Glaze's assumed values (use a capture) |
 | E-3 | n/a (Glaze emulator endpoint) | `GET /glaze/v1/hosts/<hguid>/max-file-id` removed | nothing in the client called it | none |
 | R25b | n/a (Glaze's own earlier state) | the `bloat:<day>` migration and the other index migrations are removed | no Glaze build ran outside test hosts (user decision, 2026-12-12) | a build ships with such state |
+| D-5a (X1) | one global check per 24 h (`deletion_check_ms`), all `-` lines written together | the stamp, `force_deletion_check` and the batching are removed; a file's `-` line is written once its tombstone is 24 h old, so a file that returns sooner gets none | production applied Glaze's `-` lines and dropped the 20 files from the computer's count (P21); nothing reads the time of a `-` line. An old `deletion_check_ms` row in an index is ignored | production or the website reacts to the time of a `-` line |
 
 Kept on purpose, although the review listed them as RELAX: the retry slot and fallback rules (R26b,
-X2) and the 24 h deletion-check stamp (D-5a, X1) and the compression type-digit rules (G-2a, X3)
+X2) and the compression type-digit rules (G-2a, X3)
 in code, R20 lower-casing, the daily log files and `bz_published.json`, the drive list and the
 extras push. They stay as built until the user asks otherwise.
 

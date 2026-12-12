@@ -1816,8 +1816,7 @@ impl Index {
                 )?;
                 // An unfinished newer version of a deleted file is never finished.
                 self.abandon_partial(path, now)?;
-                // No `-` line yet: the official client writes none in the pass after a
-                // deletion (see `log_due_deletions`).
+                // No `-` line yet: it waits for the grace (see `log_due_deletions`).
                 Ok(true)
             }
         }

@@ -359,11 +359,11 @@ were written (UTC, from the upload's fguid). Plain UTF-8, one line per record, `
   file whose bytes are still under another path still gets its line. The line is
   `5 - --- <time> r_h<hguid>_f----------------_d--------_m------_c003_v-------_t---- u-- <fileId>
   k-_n----- <40 dashes> <16 dashes> <16 dashes> - 0 <path>`: the `!` form of fguid, size **0** and
-  both times dashes. Glaze keeps the stamp in the index (`done_meta deletion_check_ms`), checks on
-  every pass's first log sync, and when 24 hours have passed writes one `-` per tombstoned,
-  uploaded path that has none since its last upload, all with the check's time. The tombstone
-  itself is made at the scan, so restore and `ls` are unaffected. A file that comes back before
-  the check never gets a line. Not copied: the client also skips the check when there is a single
+  both times dashes. Glaze differs on
+  timing (accepted, P21): it keeps no stamp and writes one `-` per tombstoned, uploaded path
+  that has none since its last upload, once the tombstone (made at the scan, so restore and `ls`
+  are unaffected) is 24 hours old, timestamped at the write. A file that comes back before then
+  never gets a line. Not copied: the client also skips the check when there is a single
   `bz_done` file younger than a day or the per-volume file list is missing. `x` lines
   (expiry, 30 days, a separate 24-hour stamp `bzlastcheckforexpiredfiles.dat`) were not seen.
   A scan may say a file is gone only as described in
