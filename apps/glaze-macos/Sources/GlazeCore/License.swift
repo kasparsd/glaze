@@ -12,7 +12,7 @@ public enum LicenseProduct {
 }
 
 /// What a token says, as signed by the server. Only `v`, `kid`, `lid`, `products` and `pt` are
-/// required; `plan`, `seats`, `to` and `iat` are optional display fields, checked only when present.
+/// required; `plan`, `seats`, `to`, `email` and `iat` are optional display fields, checked only when present.
 /// Fields this version doesn't know are ignored (the signature covers the raw bytes).
 public struct LicensePayload: Equatable, Codable {
     public var v: Int
@@ -28,15 +28,18 @@ public struct LicensePayload: Equatable, Codable {
     public var plan: String?
     /// Shown, never enforced.
     public var seats: Int?
-    /// The display name the buyer gave. No email address.
+    /// The display name the buyer gave.
     public var to: String?
+    /// The buyer's email address: what Find My License and Manage Subscription ask for. Shown so
+    /// people remember which address they bought with.
+    public var email: String?
     /// Issued at, Unix seconds.
     public var iat: Int?
 
     public init(v: Int = 1, kid: String, lid: String, plan: String? = nil, products: [String], seats: Int? = nil,
-                to: String? = nil, iat: Int? = nil, pt: String) {
+                to: String? = nil, email: String? = nil, iat: Int? = nil, pt: String) {
         self.v = v; self.kid = kid; self.lid = lid; self.plan = plan; self.products = products
-        self.seats = seats; self.to = to; self.iat = iat; self.pt = pt
+        self.seats = seats; self.to = to; self.email = email; self.iat = iat; self.pt = pt
     }
 
     /// The end of the paid year: UTC midnight of `pt`.
@@ -145,12 +148,17 @@ public struct LicenseVerifier {
               let ids = products as? [String], ids.allSatisfy({ $0 == "*" || isID($0) }),
               let pt = o["pt"] as? String, isDay(pt) else { return nil }
         // Optional fields: absent is fine; present (even null) must pass the same rules as before.
-        var plan: String?, seats: Int?, to: String?, iat: Int?
+        var plan: String?, seats: Int?, to: String?, email: String?, iat: Int?
         if let raw = o["plan"] { guard let text = raw as? String, isID(text) else { return nil }; plan = text }
         if let raw = o["seats"] { guard let n = integer(raw) else { return nil }; seats = n }
         if let raw = o["to"] { guard let text = raw as? String else { return nil }; to = text }
+        // 3 to 254 UTF-16 units (JavaScript's length) and an "@".
+        if let raw = o["email"] {
+            guard let text = raw as? String, (3...254).contains(text.utf16.count), text.contains("@") else { return nil }
+            email = text
+        }
         if let raw = o["iat"] { guard let n = integer(raw) else { return nil }; iat = n }
-        return LicensePayload(v: 1, kid: kid, lid: lid, plan: plan, products: ids, seats: seats, to: to, iat: iat, pt: pt)
+        return LicensePayload(v: 1, kid: kid, lid: lid, plan: plan, products: ids, seats: seats, to: to, email: email, iat: iat, pt: pt)
     }
 }
 

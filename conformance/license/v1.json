@@ -7,7 +7,7 @@
     "unknown_key",
     "bad_signature"
   ],
-  "check_order_note": "malformed: over 4096 characters, no PSS prefix, 4th character not 1 (a digit 2-9 is unsupported_version), body empty or not canonical base58, 64 bytes or fewer decoded, payload not strict UTF-8 JSON or failing validation (required: v, kid, lid, products, pt; plan, seats, to and iat are optional and checked only when present; unknown fields are ignored); unsupported_version: payload v is not 1; unknown_key: kid not in public_keys; bad_signature: signature does not verify",
+  "check_order_note": "malformed: over 4096 characters, no PSS prefix, 4th character not 1 (a digit 2-9 is unsupported_version), body empty or not canonical base58, 64 bytes or fewer decoded, payload not strict UTF-8 JSON or failing validation (required: v, kid, lid, products, pt; plan, seats, to, email and iat are optional and checked only when present; unknown fields are ignored); unsupported_version: payload v is not 1; unknown_key: kid not in public_keys; bad_signature: signature does not verify",
   "state_order": "unregistered (no token) · not_valid · other_app (valid, but products has neither the app id nor \"*\") · supporter (today <= pt + grace_days) · ended",
   "grace_days": 30,
   "public_keys": {
@@ -155,6 +155,48 @@
       }
     },
     {
+      "name": "valid with the buyer email",
+      "token": "PSS18i7ajGoa9WQeocJ56n7uGCKZFx8bKoVwC8KTL595Ym1xTbWHp3uWyF2YFQhBcVDFAuez3jK8BRMsCHSoDjGQ2X97dSPXMHA8qL7pGrg7yq6hjvH9pN9BNjVMZNEMXV2oPbFgaHW4XkcbZCsoQsJHKtoPsSvC14FhpSccXLiS2WRujzZzDfrFSxKVoiGR7JPkX7xTuYgqXrrEK5JQjnm9ZrmQyXu3M2rcZ7sFU4t2ctGWMhVQ5wGxvmNA9hMUVHUJdrk1rrNqBEgfkoyQzyQy8A3RyZ7M9cxvtGTWnjGwmHDyTox3rVCKiEE956D4xTY4H8cFdXjfwtYe4u6zZ3a",
+      "expect": {
+        "ok": true,
+        "payload": {
+          "v": 1,
+          "kid": "test",
+          "lid": "01JFZK6T7Q2V8M3N4P5R6S7T8V",
+          "products": [
+            "backups"
+          ],
+          "pt": "2027-12-12",
+          "plan": "personal",
+          "seats": 1,
+          "to": "Jane Doe",
+          "email": "jane@example.com",
+          "iat": 1765497600
+        }
+      }
+    },
+    {
+      "name": "valid with a non-ASCII email",
+      "token": "PSS1KYcARVXXLoa7jgGYwpFjDwxMwponDsGLQSPrQiwpGBuZsc3FyUi3Seaa48oK787k9KoFmXoRSrYpJ8nsNrMnLzqaPEcQSzy2ZmqnN5FYXtHEaePuCqrGf6eUdprR9NeG4NJywv627YmUPF3BvV7nepwFrGkspdibbkcJFmdB89aMeR28NXKxzNCn4tfTL6b8yuR7Npnazf7ZokVxdVm7zP7k39M2A6merMHcgK6ARsEXEsjBdaf1VG5ZSD1R5oKWVHBDH9f25tDFvAvNGD4qjE4qbQRcLbhQ8aHZCuGoWpyVggCoeFNJLUjeLrKeCUMSiiTMyYf5L14rZgyQXy1Mfp5fe4Fv5HxS9QvaNptRgC",
+      "expect": {
+        "ok": true,
+        "payload": {
+          "v": 1,
+          "kid": "test",
+          "lid": "01JFZK9A1B2C3D4E5F6G7H8J9K",
+          "products": [
+            "*"
+          ],
+          "pt": "2027-12-20",
+          "plan": "family",
+          "seats": 6,
+          "to": "The Bērziņš family",
+          "email": "jānis.bērziņš@example.lv",
+          "iat": 1765497600
+        }
+      }
+    },
+    {
       "name": "unknown extra field is ignored",
       "token": "PSS14qefkpzDoK2vc1Lq2WMiC6dPhDNBynnvdm8gxQWF8HiqLWAqF3Xg5MBuAv4n86iAXryrPNd5knf7brZTkjGwgcbTx6dPTAdq4NqKymdje5ckLApm5QhJnw9o3TQGWPYhuZZbCn5qMkTJbncjWRcYSz4W7KvfDdz87HZXUw1uUVr39iPN4bgRDzxjaS5XGN42wGxV7xiqQoj4LzUygcqSMGpvGrhGjwgrSt1CPvd1fp3KhUDbHXc7J6rWhYxka2FBUdCsA1PwpzxpJz3wNkdggomYZRXWLjyDdf2rtPuwBatXAjQqA3XZv91PkDj5YTuZt4mu91nXM3Hc4USvXDyQ8HgqTi",
       "expect": {
@@ -201,6 +243,38 @@
     {
       "name": "optional to present but not a string",
       "token": "PSS14y1hikj2yWcLQ4zZYEV1qhc4hn9fdfpdmG6NzaN3qDdVeDmVe7ptheKoKfoPYBCdPXRcG4R8fqUFkJdiLFH8E9rwPyFpx8rh8Jt9MESkvv3RGdC9JFVPCBwB3QF218wXGE7qxNJqqAVAHSjhGV97fgg4c8kffju2zSxvnpdrz23yqi94iD5J7eiTeeMf5TYkWkWtFvtZaQkzztfe7p38xWKvufzzMJPb7wo3wuNGS4wBMtLYVibxQfrebZaQXDiYsbpwLFM9M8nVhgJncNhiw937fXHraEGiPy",
+      "expect": {
+        "ok": false,
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "optional email present but not a string",
+      "token": "PSS14CrnfdzEDrhAACKfLB8Vs8MD1GAtCfxVPPDXjBvAy6UjL7TEvoBLGwx1UDaxDBj2dfYgxKPcRCwrUFAhYNeuYKBUsxTHhiRZBpum3pnKGpw8ZGZzM1mYciidZsgT5NNN7KQGV3tdaqKYtypDQ7oQQ9GiiVBzCHgu7hxWDBdjoAmqhPJ8rSMDdamJiQkGU7CRaoYNgLW4JwFhCJmjkNHyt8DpHkn3cYjk8irq75f6oYjRbCNLgoZzN5rjKsw2Eb5n6CSmWrGtvNqsUJQJYpRH7JcmtTNzzSX1tiKB7roq48u87SeDBFD1PzTG4EKz",
+      "expect": {
+        "ok": false,
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "optional email without an @",
+      "token": "PSS18i7ajGoa9WQeocJ56n7uGCKZFx8bKoVwC8KTL595Ym1xTbWHp3uWyF2YFQhBcVDFAuez3jK8BRMsCHSoDjGQ2X97dSPXMHA8qL7pGrg7yq6hjvH9pN9BNjVMZNEMXV2oPbFgaHW4XkcbZCsoQsJHKtoPsSvC14FhpSccXLiS2nFsYDDZH6ZfsqBvvcdDQCdnt9jkgzpzh8BF1qsQXmaWeNkSjBh9YFrxBQi1PhMrzA61ok1X4xX27sx8yHzCo7b2DtBLQTJYKVudNsDHCYerkYVNnw2DiFtTvCnNwbD8u1xNjBgfYePP8GCgoBgaz7MzcaPaCWhv493cQKXcLix",
+      "expect": {
+        "ok": false,
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "optional email too short",
+      "token": "PSS15kYXEKwd9Nqo2h1AophT5PacmHmc2P6UuSXAC9FtRSEw99UfZzSAh65fQUHo8pdXrdTzyNGFGrs23o6iFP6U3SyyyEehBTPgmZCVMW9LU8U6xBH9t9zLDyKmKz2JJPQWLGNCp66apmxcyJYNAgPLk4Kcqz1dhW7i5okQxzkixXAp3nFxRaotRLtZRxfH23ueJz9X6f35MH4wVqK1R33WsrNbX45xxBhYESMyascz79Le3Kw46219ht9q5pbka4zmYQP6sxTsj21i74HHBiK91TvDdsUpQ2dk4t19hYjn4UWrgqu1ejKU5bTjW6M5fmsQ",
+      "expect": {
+        "ok": false,
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "optional email over 254 characters",
+      "token": "PSS1ev6PM5SkRLrq2Ph1bxbp92hBoUHgpun4ymzTy3pu3YGtkrvjCAE2ermLdu9WGbMtnkyURF6chmSfXtBNrwedRyx7H6bCSse6K8MoF9x5QRutoVyMgijW8xyEmxT5LSvvkAhn3nScDb9k8SQ8g4FCRhshW7VnKPYLdiaZyUPVXjb8EitZy5GrBb6FibuGDqa5HqhLBijrDaiCVZq4DEoGUCBmmUviQ8KAHGhnqR95vxdP4ZfqDAmSwUPAWZKdjR7nsdAHfkKdq1H4ncgmh6yVCN1Q6ixmzrc2ZVLeGbmioiVB7adEpnUh9FVTmZ4kWxjEEeWLE63RyDaN9W5d7Zud5NrpeqvSdRwmTGGa7MKepcNCuGmL5C7USUbzcgRQyx8UpzkngkHa2uQATrwsmefK4LVdCdt2bcYcTxyBzmjePmoyxHb9c8VfKVV7NyCpdYMENroCX4vQWhpF6fniVjJWJf3svBLYJFVeLhGLLQsPDiabv6ERpZVM8SF8bKjTuTgxdmoa2EbA5bR1kDBgoefwmHxjWQtif4VdGAoSsvQKSRfn92GW3RkkfeUBm5Snnp529PVFtfdgP6EWDqoBaswV5MWikqFWYkDvcNF6M3HjQsgBe2ef3M5QGnND94deXYRXxesH4U9zU7rKGzbhJXxF2uZ4p",
       "expect": {
         "ok": false,
         "reason": "malformed"

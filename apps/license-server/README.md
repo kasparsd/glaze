@@ -23,7 +23,7 @@ cd apps/license-server && npm ci && npm test
 | `GET /thanks?session_id=…` | After paying: looks the session up, issues the license if the webhook hasn't, shows it with **Add to <app>** per covered app (`<scheme>://license?token=…`) and **Copy License** |
 | `GET /license?apps=<ids>#<token>` | Page for the link in emails; the token stays in the fragment, so it never reaches the server or its logs. `apps` lists the app ids the license covers (comma separated, `*` for all; unknown ids are ignored, none means every app in the catalog) and decides which **Add to <app>** buttons show, so the page never decodes the token. Emails link here, not to `glaze://`, which mail clients strip |
 | `POST /webhooks/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` (first payment and renewals), `customer.subscription.deleted` |
-| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited |
+| `POST /v1/refresh` | `{"token": "PSS1…"}` → `200 {"token": …}` when newer (renewed, plan changed, re-signed with a new key, renamed, new email), `204` when current, `400 {"error": reason}`, `404` for an unknown license, `429` when limited |
 | `GET`/`POST /recover` | Emails every license bought with an address. Same answer whether or not it exists |
 | `GET`/`POST /manage` | Emails a one-time link (30 minutes) to the Stripe customer portal |
 | `GET`/`POST /manage/open` | GET only shows a button, so mail scanners that fetch links don't use them up; POST opens the portal. Only this page's CSP allows `form-action https://billing.stripe.com`: browsers apply `form-action` to the redirect a POST ends in, so without it Chrome blocks the hop to Stripe |
@@ -66,7 +66,7 @@ signature over `PSS1` and the payload: letters and digits only, so a double-clic
 it. Readers ignore all whitespace and refuse anything over 4096 characters. Public keys in the
 key tables stay base64url.
 
-Required fields: `v`, `kid`, `lid`, `products`, `pt`. `plan`, `seats`, `to` and `iat` are optional
+Required fields: `v`, `kid`, `lid`, `products`, `pt`. `plan`, `seats`, `to`, `email` (the buyer's address, 3–254 characters with an `@`) and `iat` are optional
 display fields: a reader checks them only when present (same rules), and shows what it has. The
 server still writes all of them. **Unknown fields are ignored** (so a later server can add more),
 and the signature covers the raw payload bytes as signed, never a re-serialization. The shared

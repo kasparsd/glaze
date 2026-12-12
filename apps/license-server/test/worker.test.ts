@@ -4,7 +4,7 @@ import { createExecutionContext, env as testEnv, waitOnExecutionContext } from '
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEnv } from '../src/env.ts';
 import worker from '../src/index.ts';
-import { verifyToken } from '../src/token.ts';
+import { importSigningKey, signToken, verifyToken } from '../src/token.ts';
 
 interface FakeSub { id: string; price: string; periodEnd: number; customer: { id: string; email: string; name: string | null } }
 
@@ -293,6 +293,26 @@ describe('/v1/refresh', () => {
     const { token } = (await response.json()) as { token: string };
     const result = await verifyToken(token, keys());
     expect(result.ok && result.payload.pt).toBe('2028-12-11');
+  });
+
+  it('puts the buyer email in every token, and reissues an older token that lacks it', async () => {
+    addSub('sub_e');
+    await webhook(invoicePaid('evt_em1', 'sub_e'));
+    const current = tokenFrom(mails[0]!.text);
+    const issued = await verifyToken(current, keys());
+    const row = (await env.DB.prepare('SELECT email, lid FROM licenses WHERE subscription_ref = ?').bind('sub_e').first()) as { email: string; lid: string };
+    expect(issued.ok && issued.payload.email).toBe(row.email);
+    expect(row.email).toContain('@');
+    const refresh = (token: string) => call('/v1/refresh', { method: 'POST', body: JSON.stringify({ token }), headers: { 'content-type': 'application/json' } });
+    expect((await refresh(current)).status).toBe(204);
+    // A token signed before email existed: same license, no email field.
+    const signer = await importSigningKey(env.LICENSE_SIGNING_KEY);
+    const license = (await env.DB.prepare('SELECT * FROM licenses WHERE lid = ?').bind(row.lid).first()) as { plan: string; seats: number; display_name: string; paid_through: string; products: string };
+    const older = await signToken({ lid: row.lid, plan: license.plan, products: JSON.parse(license.products) as string[], seats: license.seats, to: license.display_name, iat: 1, pt: license.paid_through }, signer);
+    const response = await refresh(older);
+    expect(response.status).toBe(200);
+    const result = await verifyToken(((await response.json()) as { token: string }).token, keys());
+    expect(result.ok && result.payload.email).toBe(row.email);
   });
 
   it('explains what is wrong with a token', async () => {

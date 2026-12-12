@@ -158,6 +158,7 @@ async function handleRefresh(request: Request, env: AppEnv): Promise<Response> {
     license.paid_through > payload.pt ||
     payload.kid !== kid ||
     license.display_name !== payload.to ||
+    license.email !== payload.email ||
     license.plan !== payload.plan ||
     license.seats !== payload.seats ||
     JSON.stringify(productsOf(license)) !== JSON.stringify(payload.products);

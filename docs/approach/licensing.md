@@ -109,7 +109,7 @@ PSS1<base58(payload ‖ signature)>
 - Readers drop all whitespace first (a license broken across lines in an email still works),
   refuse anything over 4096 characters, and decode strictly. `PSS2`–`PSS9` read as a newer
   format ("Update Glaze"), not as damage.
-- Readers require only `v`, `kid`, `lid`, `products` and `pt`. `plan`, `seats`, `to` and `iat` are
+- Readers require only `v`, `kid`, `lid`, `products` and `pt`. `plan`, `seats`, `to`, `email` and `iat` are
   optional display fields, checked only when present (same rules as when required), and a
   reader shows what it has. **Unknown fields are ignored**, and the signature covers the raw
   payload bytes as signed. Format v1 had shipped nowhere when this was decided, so it was
@@ -129,7 +129,8 @@ Payload, compact JSON:
 | `plan` | Optional. Plan id from the catalog (`[a-z0-9-]`), shown in the app |
 | `products` | The apps it covers: stable product ids such as `backups`, never display names, or `["*"]` for every Psss app, including later ones |
 | `seats` | Optional. Shown in the app; not enforced |
-| `to` | Optional. Display name: the Stripe customer name (cleaned, "Supporter" when there is none). **No email address**: tokens get pasted into bug reports |
+| `to` | Optional. Display name: the Stripe customer name (cleaned, "Supporter" when there is none) |
+| `email` | Optional. The buyer's full email address (3–254 characters, contains `@`), from the license's stored email. It is the login for Find My License and Manage Subscription, so the apps show it to remind people which address they bought with. It travels wherever the license text does (pasted into bug reports, forwarded emails); accepted, because it is the buyer's own address and the buyer chooses where the license goes. It also discourages posting a license publicly: doing so publishes the buyer's address, which fits an honor system better than any check would (decided 2026-12-12). A reader refuses a present `email` that breaks these rules, like any other bad optional field |
 | `iat` | Optional. Issued at |
 | `pt` | Paid through (end of the paid year). The app adds the grace period, not the server |
 
@@ -141,7 +142,7 @@ Payload, compact JSON:
 - One signing key for every Psss app; each app has the same public key table.
 - Each app has a fixed product id (Glaze: `backups`). Renaming an app changes its display name
   in `PRODUCTS`, never its id.
-- Test vectors (valid, a payload with only the required fields, an unknown extra field, bad
+- Test vectors (valid, with and without `email`, a payload with only the required fields, an unknown extra field, bad
   signature, unknown `kid`, future `v`, missing or bad `products` and `pt`, bad optional fields, and
   the states below for one-app and all-apps licenses) live in `conformance/license/v1.json`, and
   every verifier runs them.
@@ -193,7 +194,7 @@ that now covers more apps. Add a new plan id rather than changing what an existi
 | `GET /license?apps=<ids>#<token>` | The page emails link to. The token stays in the URL fragment, so it never reaches the server; `apps` lists the covered app ids (`*` for all, unknown ids ignored, none means every app in the catalog) and picks the **Add to <app>** buttons, so the page doesn't decode the token |
 | `POST /webhooks/stripe` | Verifies, records the event, normalizes it, applies it |
 | `POST /webhooks/polar` | Same for Polar; only if the fallback is ever used |
-| `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a new key, a new name or a changed plan or apps) |
+| `POST /v1/refresh` | Body: a token. Verifies it, returns the newest token for that `lid` (204 if nothing newer; newer means a later `pt`, a new key, a new name or email, or a changed plan or apps) |
 | `POST /recover` | Body: email. Emails every license for that address. Same answer whether or not it exists; 3 per address per hour, and no `mail_log` row for an address without a license |
 | `POST /manage` | Body: email. Emails a one-time link (30 min) that opens the provider's customer portal |
 | `GET`/`POST /manage/open` | GET only shows a button (mail scanners fetch links); POST uses the link up and redirects to the portal |
@@ -351,6 +352,9 @@ self-hosted server show no marking.
   ([AGENTS.md](../../AGENTS.md)).
 
 ## Before launch
+
+- The buyer-facing page on how licenses work, what they contain and what we keep:
+  [docs/website/supporter-license.md](../website/supporter-license.md) (draft; open items marked).
 
 - A `LICENSE` file for the code (also needed for W5).
 - Terms (seats, honor system, refunds), privacy notice (what `/v1/refresh` and `/recover`

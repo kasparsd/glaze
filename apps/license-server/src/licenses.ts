@@ -134,7 +134,7 @@ export function publicKeys(env: AppEnv): PublicKeys {
 
 export async function issueToken(env: AppEnv, license: LicenseRow): Promise<string> {
   return signToken(
-    { lid: license.lid, plan: license.plan, products: productsOf(license), seats: license.seats, to: license.display_name, iat: Math.floor(Date.now() / 1000), pt: license.paid_through },
+    { lid: license.lid, plan: license.plan, products: productsOf(license), seats: license.seats, to: license.display_name, email: license.email, iat: Math.floor(Date.now() / 1000), pt: license.paid_through },
     await currentSigner(env),
   );
 }

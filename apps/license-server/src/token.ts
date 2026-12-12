@@ -4,7 +4,7 @@
 //
 //   PSS1 + base58(payload JSON ‖ Ed25519 signature over "PSS1" ‖ payload JSON)
 //
-// Readers require only v, kid, lid, products and pt. plan, seats, to and iat are optional display
+// Readers require only v, kid, lid, products and pt. plan, seats, to, email and iat are optional display
 // fields, checked only when present. Unknown fields are ignored; the signature covers the raw bytes.
 //
 // Letters and digits only, so a double-click selects the whole token. The signature is the
@@ -38,6 +38,8 @@ export interface LicensePayload {
   plan?: Plan;
   seats?: number;
   to?: string;
+  /** The buyer's email address (3-254 characters, contains "@"): their login for Find My License and Manage Subscription. */
+  email?: string;
   iat?: number;
 }
 
@@ -59,7 +61,7 @@ export function cleanDisplayName(name: string): string {
 /** Serializes in a fixed key order so the same license always gives the same token. */
 function payloadJson(p: LicensePayload): string {
   // Absent optional fields are left out (JSON.stringify skips undefined).
-  return JSON.stringify({ v: p.v, kid: p.kid, lid: p.lid, plan: p.plan, products: p.products, seats: p.seats, to: p.to, iat: p.iat, pt: p.pt });
+  return JSON.stringify({ v: p.v, kid: p.kid, lid: p.lid, plan: p.plan, products: p.products, seats: p.seats, to: p.to, email: p.email, iat: p.iat, pt: p.pt });
 }
 
 export interface Signer {
@@ -119,12 +121,14 @@ function readPayload(value: unknown): LicensePayload | null {
     (p.plan === undefined || (typeof p.plan === 'string' && ID.test(p.plan))) &&
     (p.seats === undefined || Number.isInteger(p.seats)) &&
     (p.to === undefined || typeof p.to === 'string') &&
+    (p.email === undefined || (typeof p.email === 'string' && p.email.length >= 3 && p.email.length <= 254 && p.email.includes('@'))) &&
     (p.iat === undefined || Number.isInteger(p.iat));
   if (!required || !optional) return null;
   const out: LicensePayload = { v: p.v as number, kid: p.kid as string, lid: p.lid as string, products: p.products as string[], pt: p.pt as string };
   if (p.plan !== undefined) out.plan = p.plan as string;
   if (p.seats !== undefined) out.seats = p.seats as number;
   if (p.to !== undefined) out.to = p.to as string;
+  if (p.email !== undefined) out.email = p.email as string;
   if (p.iat !== undefined) out.iat = p.iat as number;
   return out;
 }

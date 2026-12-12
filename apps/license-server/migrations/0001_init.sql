@@ -6,7 +6,7 @@ CREATE TABLE licenses (
                                                -- plan at each payment
   seats            INTEGER NOT NULL,
   display_name     TEXT NOT NULL,              -- the token's "to"
-  email            TEXT NOT NULL,              -- lower-case; never put in a token
+  email            TEXT NOT NULL,              -- lower-case; the token's "email"
   provider         TEXT NOT NULL,              -- stripe | polar
   customer_ref     TEXT NOT NULL,
   subscription_ref TEXT NOT NULL,

@@ -258,9 +258,13 @@ func spin(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTim
     if #available(macOS 14, *) { controller.sceneBridgingOptions = .all }
     var mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
     if resizable { mask.insert(.resizable) }
+    // Settings has a sidebar that reaches the top of its window, as the app's `Window` scene draws it.
+    let hasSidebar = view is SettingsView
+    if hasSidebar { mask.insert(.fullSizeContentView) }
     let fitted = size ?? controller.view.fittingSize
     let w = OffscreenWindow(contentRect: NSRect(origin: .zero, size: fitted), styleMask: mask, backing: .buffered, defer: false)
     w.contentViewController = controller
+    if hasSidebar { w.toolbarStyle = .unified }
     w.setContentSize(fitted)
     w.title = title
     w.appearance = appearance(dark: dark)
@@ -320,9 +324,9 @@ Restores are faster, and your own server can now keep more versions.
 }
 
 let familyPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000000", plan: "family", products: ["backups"],
-                                   seats: 6, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
+                                   seats: 6, to: "The Bērziņš family", email: "jane@example.com", iat: 1_765_500_000, pt: "2027-12-20")
 let otherAppPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000001", plan: "passwords", products: ["passwords"],
-                                     seats: 1, to: "The Bērziņš family", iat: 1_765_500_000, pt: "2027-12-20")
+                                     seats: 1, to: "The Bērziņš family", email: "jane@example.com", iat: 1_765_500_000, pt: "2027-12-20")
 /// A token with only the required fields: no plan, name, seats or issue time.
 let minimalPayload = LicensePayload(kid: "2026a", lid: "01JF0000000000000000000002", products: ["*"], pt: "2027-12-20")
 let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
@@ -381,7 +385,7 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
                                     pendingRecoveryKey: pending ? unsavedKey : nil, now: { now })
             store.selectedBackup = selected
             captureWindow(SettingsView(store: store),
-                          title: "Glaze Settings", size: NSSize(width: 720, height: 500),
+                          title: "Glaze Settings", size: NSSize(width: 760, height: 520),
                           name: name + (dark ? "-dark" : ""), dark: dark, resizable: false)
         }
     }
@@ -390,14 +394,14 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
         let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
         store.selectedBackup = selected
         captureWindow(SettingsView(store: store, height: 900), title: "Glaze Settings",
-                      size: NSSize(width: 720, height: 900), name: name, dark: false, resizable: false)
+                      size: NSSize(width: 760, height: 900), name: name, dark: false, resizable: false)
     }
     // Full Disk Access as its own notice with the button that fixes it, light and dark.
     if let access = fixtures.first(where: { $0.0 == "full-disk-access" }) {
         for dark in [false, true] {
             let store = StatusStore(report: access.1, fetchError: access.2, now: { now })
             captureWindow(SettingsView(store: store, height: 620), title: "Glaze Settings",
-                          size: NSSize(width: 720, height: 620), name: "settings-backups-access" + (dark ? "-dark" : ""),
+                          size: NSSize(width: 760, height: 620), name: "settings-backups-access" + (dark ? "-dark" : ""),
                           dark: dark, resizable: false)
         }
     }
@@ -423,7 +427,7 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
     for (name, updates, version, dark) in updateStates {
         let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
         captureWindow(SettingsView(store: store, updates: updates, version: version, showsUpdates: true),
-                      title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
+                      title: "Glaze Settings", size: NSSize(width: 760, height: 520), name: name, dark: dark, resizable: false)
     }
     let licenseStates: [(String, LicenseController, Bool, LicenseDraft?)] = [
         ("settings-license-unregistered", .fixture(.unregistered), false, nil),
@@ -456,7 +460,7 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
     for (name, license, dark, draft) in licenseStates {
         let store = StatusStore(report: report(DaemonInfo(), several), now: { now })
         captureWindow(SettingsView(store: store, license: license, showsLicense: true, licenseDraft: draft),
-                      title: "Glaze Settings", size: NSSize(width: 720, height: 500), name: name, dark: dark, resizable: false)
+                      title: "Glaze Settings", size: NSSize(width: 760, height: 520), name: name, dark: dark, resizable: false)
     }
     if let backedUp = fixtures.first(where: { $0.0 == "backed-up" }) {
         writeMenu(MenuView(store: StatusStore(report: backedUp.1, now: { now }), actions: .none, updates: updater(),

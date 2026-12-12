@@ -39,6 +39,9 @@ export const licenseStatus: Record<LicenseState, { title: string; detail: string
   invalid: { title: 'This license can’t be read', detail: 'The signature doesn’t match. Copy the license again from your email.' },
 };
 
+/** The buyer's address, shown under the status for a readable license (supporter, ended, other app). */
+export const licenseEmail = 'jane@example.com';
+
 /** What the field says after a glaze://license link put its text there while another license is stored. */
 export const linkNote = 'From the license link you opened. Add it to replace the current license?';
 /** The line under the status after a link was added at once, and after Check License. */
@@ -72,6 +75,10 @@ class LicenseView {
   /** The field shows while marked, for a link waiting for a yes, and after Use a Different License…. */
   get entering() {
     return this.marked || this.note !== null || this.replacing;
+  }
+  /** The Email row: a license that was read carries the address it was bought with. */
+  get email(): string | null {
+    return this.state === 'supporter' || this.state === 'ended' || this.state === 'other-app' ? licenseEmail : null;
   }
   /** Check License is offered for a current or ended license only. */
   get canCheck() {

@@ -6,10 +6,11 @@
    * glaze://license link filled it (only when another valid license is stored; with none the link
    * is added at once and a line under the status says so), and after Use a Different License…; the
    * stored license’s Manage, Use a Different License… and Remove buttons in one row (Check License
-   * sits in the status row, its result under it); Find My License… always.
+   * sits in the status row, its result under it); the Email row under the status when the license
+   * carries the buyer’s address (supporter, ended, other app); Find My License… always.
    * Nothing is locked in any state: a license only removes the Unregistered note.
    */
-  import { Button, Group, Icon, TextField } from '../../ui';
+  import { Button, Group, Icon, Row, TextField } from '../../ui';
   import { license, licenseStatus } from '../../model/license.svelte';
   import LicenseDialogs from './LicenseDialogs.svelte';
 
@@ -19,7 +20,7 @@
 </script>
 
 <Group>
-  <div class="status">
+  <div class="lstatus">
     {#if supporter}<span class="heart"><Icon name="heart" size={14} /></span>{/if}
     <div class="texts">
       <strong>{status.title}</strong>
@@ -32,6 +33,12 @@
       </span>
     {/if}
   </div>
+  {#if license.email}
+    <!-- LabeledContent("Email") { Text(email).textSelection(.enabled) } -->
+    <Row title="Email">
+      {#snippet trailing()}<span class="email">{license.email}</span>{/snippet}
+    </Row>
+  {/if}
   {#if license.result}<p class="result" role="status"><span class="ok"><Icon name="check-circle" size={13} /></span> {license.result}</p>{/if}
 </Group>
 
@@ -78,10 +85,11 @@
 <LicenseDialogs />
 
 <style>
-  .status { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
+  .lstatus { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
   .texts { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .texts strong { font-size: var(--fs-head); }
   .texts span { color: var(--text-2); font-size: var(--fs-small); white-space: normal; overflow-wrap: anywhere; }
+  .email { color: var(--text-2); user-select: text; }
   .result { margin: 0; padding: 0 12px 10px; }
   .result .ok { color: var(--ok); }
   .heart { color: var(--text-2); padding-top: 2px; }

@@ -173,6 +173,8 @@ public enum Strings {
 
     /// The menu's one line while Glaze is unregistered.
     public static let licenseMenuItem = "Unregistered · Support Glaze…"
+    /// The row label for the buyer's address in Settings › License.
+    public static let licenseEmailLabel = "Email"
     public static let licenseUnregisteredTitle = "Unregistered"
     public static let licenseUnregisteredDetail = "Glaze works fully without a license. A supporter license pays for its development and removes this note."
     public static let licensePlanPersonal = "Personal, $9 a year"
