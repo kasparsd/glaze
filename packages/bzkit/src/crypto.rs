@@ -115,7 +115,14 @@ pub fn export_public_key_spki_pem(pub_key: &RsaPublicKey) -> Result<String> {
 /// ACL (owner-only under `%USERPROFILE%`). Written to a temp file and renamed into place.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("tmp");
+    // A name of its own: two processes (the daemon and a `backup`, two passes at once) write
+    // `profile.json` at the same time, and a shared temp name made one rename fail with ENOENT.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "tmp.{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -124,10 +131,12 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -213,6 +222,33 @@ pub fn private_key_from_der(der: &[u8]) -> Result<RsaPrivateKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Resilience: two writers of one file (the daemon and a `backup`) must both succeed, and leave
+    /// one of the two contents whole, with no temp file behind.
+    #[test]
+    fn concurrent_writers_of_one_private_file_never_fail_each_other() {
+        let dir = std::env::temp_dir().join(format!("glaze-wpf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profile.json");
+        let handles: Vec<_> = (0..8u8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        write_private_file(&path, &[b'a' + t; 4096]).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let got = std::fs::read(&path).unwrap();
+        assert_eq!(got.len(), 4096);
+        assert!(got.iter().all(|b| *b == got[0]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn aead_round_trip_and_tamper() {

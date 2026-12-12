@@ -57,6 +57,22 @@ export function runKilledAfter(args: string[], data: string, ms: number, env: Re
   });
 }
 
+/** Start the client, wait `afterMs`, run `during` (change a file, expire tokens, pause...), then wait for it to end. */
+export async function runDuring(args: string[], data: string, env: Record<string, string>, afterMs: number, during: () => Promise<void> | void, killAfterMs?: number): Promise<Run> {
+  const t = Date.now();
+  const p = spawn(BIN, ['--data', data, ...args], { env: baseEnv(env), stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  p.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  p.stderr.on('data', (d: Buffer) => { out += d.toString(); });
+  const ended = new Promise<{ status: number | null; signal: string | null }>((resolve) => p.on('exit', (status, signal) => resolve({ status, signal })));
+  await new Promise((r) => setTimeout(r, afterMs));
+  await during();
+  let killed = false;
+  if (killAfterMs !== undefined) setTimeout(() => { killed = true; p.kill('SIGKILL'); }, killAfterMs);
+  const { status, signal } = await ended;
+  return { status, signal, out, killed: killed && signal === 'SIGKILL', ms: Date.now() - t };
+}
+
 /** Run with a failpoint (see packages/bzengine/src/failpoint.rs) and report whether it fired. */
 export function runWithFailpoint(args: string[], data: string, spec: string, env: Record<string, string> = {}): Run & { reached: string[] } {
   const log = path.join(path.dirname(data), `failpoints-${crypto.randomBytes(3).toString('hex')}.log`);
@@ -91,6 +107,21 @@ function serverDup(hguid: string): string[] {
   } finally { db.close(); }
 }
 
+/** Nothing the index calls uploaded may be missing on the server: the cost of a wrong "uploaded" is a lost file. */
+export function claims(data: string, hguid: string): string[] {
+  const bad: string[] = [];
+  const server = new Set(chunkRows(hguid).map((r) => `${r.file_id}/${r.stamp}`));
+  clientDb(data, (db) => {
+    for (const f of all(db, 'SELECT path FROM files WHERE state = 1 AND deleted_at IS NULL')) {
+      const c = all(db, 'SELECT file_id, stamp FROM chunks WHERE path=? ORDER BY uploaded_at DESC, rowid DESC LIMIT 1', String(f.path))[0];
+      if (!c) continue;
+      const id = BigInt(c.file_id as number | bigint).toString(16).padStart(16, '0');
+      if (!server.has(`${id}/${String(c.stamp)}`)) bad.push(`recorded as uploaded but not on the server: ${String(f.path)}`);
+    }
+  });
+  return bad;
+}
+
 export interface Watch { combSizes: Map<string, number> }
 export const newWatch = (): Watch => ({ combSizes: new Map() });
 
@@ -108,6 +139,7 @@ export function safety(data: string, hguid: string, w: Watch): string[] {
       if (dup.length) bad.push(`client index: ${dup.length} fguid(s) shared by batches with different stamps`);
     });
   } catch (e) { bad.push(`index unreadable: ${(e as Error).message}`); }
+  try { bad.push(...claims(data, hguid)); } catch { /* an unreadable index is reported above */ }
   const dup = serverDup(hguid);
   if (dup.length) bad.push(`server: ${dup.length} fguid(s) shared by batches with different stamps`);
   for (const [name, size] of serverCombs(hguid)) {
@@ -158,7 +190,7 @@ export function converged(data: string, hguid: string, files: string[], comb: bo
 export async function restoreMatches(hguid: string, from: string, files: string[], to: string): Promise<string[]> {
   const r = await restoreViaAccount(hguid, from, to);
   const bad: string[] = [];
-  if (!r.ok) { bad.push(`restore-account failed: ${r.out.split('\n').slice(-5).join(' | ')}`); return bad; }
+  if (!r.ok) { bad.push(`restore-account failed: ${r.out.split('\n').filter((l) => !l.startsWith('restored ')).slice(0, 12).join(' | ').slice(0, 1500)}`); return bad; }
   for (const f of files) {
     const got = path.join(to, ...f.split(path.sep).filter(Boolean));
     if (!fs.existsSync(got)) bad.push(`restore lacks ${f}`);
@@ -171,3 +203,32 @@ export function expectNone(problems: string[], what: string): void {
   check(problems.length === 0, what, problems.join('\n'));
 }
 export { OWNER_PASSWORD, type TestIdentity };
+
+/** The newest stamp (as unix seconds) among the chunks the server holds for a host. */
+export function newestServerStamp(hguid: string): number {
+  const rows = chunkRows(hguid);
+  const top = rows.map((r) => r.stamp).sort().at(-1);
+  if (!top) return 0;
+  return Date.UTC(+top.slice(0, 4), +top.slice(4, 6) - 1, +top.slice(6, 8), +top.slice(8, 10), +top.slice(10, 12), +top.slice(12, 14)) / 1000;
+}
+/** The client's `last_upload_stamp` mark, in unix seconds (null before the first upload). */
+export function lastUploadStamp(data: string): number | null {
+  return clientDb(data, (db) => {
+    const r = db.prepare("SELECT v FROM meta WHERE k='last_upload_stamp'").get() as { v: number } | undefined;
+    return r ? Number(r.v) : null;
+  });
+}
+/** Set the mark, as a client whose clock ran ahead would have left it. */
+export function setLastUploadStamp(data: string, secs: number): void {
+  const db = new DatabaseSync(indexPath(data));
+  try { db.prepare("INSERT INTO meta(k, v) VALUES ('last_upload_stamp', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(secs); } finally { db.close(); }
+}
+/** The health conditions `status --all --json` reports for the default backup. */
+export function health(data: string): Array<{ condition: string; detail: string; kind: string }> {
+  const r = run(['status', '--all', '--json'], data);
+  return (JSON.parse(r.out) as { backups: Array<{ health: Array<{ condition: string; detail: string; kind: string }> }> }).backups[0]!.health;
+}
+export function counts(data: string): { uploaded: number; pending: number; rejected: number; files: number } {
+  const r = run(['status', '--all', '--json'], data);
+  return (JSON.parse(r.out) as { backups: Array<{ uploaded: number; pending: number; rejected: number; files: number }> }).backups[0]!;
+}

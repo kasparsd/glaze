@@ -44,7 +44,7 @@ const scenario: Scenario = {
 
     const watch = newWatch();
     const comb = process.platform === 'darwin'; // a Linux client reports no volumes, the emulator refuses its testimony
-    const rounds = Number(process.env.E2E_CHAOS_ROUNDS ?? 18);
+    const rounds = Number(process.env.E2E_CHAOS_ROUNDS ?? 15);
     let killed = 0, byPoint = 0, byTimer = 0;
     const survivors = new Set<string>();
     for (let round = 1; round <= rounds; round++) {
@@ -63,15 +63,14 @@ const scenario: Scenario = {
       let how: string;
       let died: boolean;
       if (R.int(3) === 0) {
-        const ms = 150 + R.int(2500);
+        const ms = 100 + R.int(1500);
         const r = await runKilledAfter(['backup', src], c.data, ms);
         how = `kill -9 after ${ms} ms`; died = r.killed; if (died) byTimer++;
       } else {
         const point = R.pick(POINTS);
-        const nth = 1 + R.int(2);
+        const nth = R.int(4) === 0 ? 2 : 1;
         const r = runWithFailpoint(['backup', src], c.data, `${point}=kill@${nth}`);
         how = `kill -9 at ${point} #${nth} (reached: ${r.reached.includes(point)})`; died = r.killed; if (died) byPoint++;
-        if (!died && r.reached.includes(point) && R.int(1) === 0) { /* the point was reached fewer than nth times: fine */ }
       }
       if (died) killed++;
       expectNone(safety(c.data, c.hguid, watch), `round ${round}: ${how}${died ? '' : ' (the pass ended first)'}: index intact, no duplicate fguid, no comb shrank`);

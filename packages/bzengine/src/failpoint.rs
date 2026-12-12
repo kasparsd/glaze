@@ -174,6 +174,8 @@ mod imp {
                 libc::kill(libc::getpid(), libc::SIGKILL);
             }
         }
+        // The signal is delivered asynchronously (to any thread): wait for it rather than abort.
+        std::thread::sleep(std::time::Duration::from_secs(5));
         std::process::abort()
     }
 }
