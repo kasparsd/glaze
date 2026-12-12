@@ -10,21 +10,15 @@ export const panes = [
 ] as const;
 
 /**
- * macOS: a sidebar with the app-wide panes, then one row per backup, where everything that belongs
- * to that backup lives. If removing a backup should take a setting with it, it goes there.
+ * macOS mirrors the app (SettingsView.swift): Updates and License, then one row per backup, where
+ * everything that belongs to that backup lives. Only what is built appears here.
  */
 export const macPanes = [
-  { id: 'general', label: 'General', icon: 'settings', tone: 'none' },
-  { id: 'performance', label: 'Performance', icon: 'gauge', tone: 'ok' },
-  { id: 'activity', label: 'Activity', icon: 'list', tone: 'error' },
-  // Built (Sparkle, docs/approach/app-updates.md); the three above are Future.
-  { id: 'updates', label: 'Updates', icon: 'download', tone: 'none' },
-  // Not built yet (docs/approach/licensing.md): the supporter license.
-  { id: 'license', label: 'License', icon: 'heart', tone: 'none' },
+  { id: 'updates', label: 'Updates', icon: 'download' },
+  { id: 'license', label: 'License', icon: 'heart' },
 ] as const;
 
 export type PaneId = (typeof panes)[number]['id'] | 'backups' | 'updates' | 'license';
 
-/** Where a pane id lands on macOS: the other platforms' account, folder and exclusion panes belong to a backup. */
-export const macPane = (id: PaneId): (typeof macPanes)[number]['id'] | 'backups' =>
-  id === 'general' || id === 'performance' || id === 'activity' || id === 'updates' || id === 'license' ? id : 'backups';
+/** Where a pane id lands on macOS: the other platforms' panes that it doesn't have show the backup. */
+export const macPane = (id: PaneId): 'updates' | 'license' | 'backups' => (id === 'updates' || id === 'license' ? id : 'backups');

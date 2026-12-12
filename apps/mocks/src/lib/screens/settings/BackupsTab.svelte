@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * Design (Future): the pane for the backup selected in the Settings sidebar. Standard components when
-   * built: one grouped `Form` with a `Section` each for Destination, Folders and Exclusions, and an
-   * alert that confirms removal.
+   * The page for the backup selected in the Settings sidebar. On macOS it mirrors BackupPage in
+   * SettingsView.swift: a grouped `Form` with Destination and Folders, then Remove Backup…. Schedule,
+   * pause and Exclusions are design only and appear on the other platforms' mocks.
    */
   import { untrack } from 'svelte';
   import { Expander, Icon, Row, Select, Toggle } from '../../ui';
@@ -17,6 +17,9 @@
   let { onadd, onsetup }: { onadd?: (copyFrom?: string) => void; onsetup?: (mode: Purpose | null) => void } = $props();
 
   const platform = usePlatform();
+  const mac = platform === 'macos';
+  /** The app abbreviates the home folder to ~. */
+  const folder = (s: string) => (mac ? s.replace(/^\/Users\/me/, '~') : shortPath(s));
   const label = (text: string) => buttonLabel(platform, text);
   const backups = $derived(store.report.backups.filter((b) => b.registered));
   const b = $derived(backups.find((x) => x.name === backupsView.selected) ?? backups[0]);
@@ -58,8 +61,10 @@
         <Icon name="hard-drive" size={36} />
         <strong>No backups</strong>
         {@render pendingKey()}
-        <button class="btn primary" onclick={() => onsetup?.(null)}>{label('Set Up Glaze…')}</button>
-        <button class="btn" onclick={() => store.openLogs()}>{label('Open Logs…')}</button>
+        <div class="choices">
+          <button class="btn" class:primary={!mac} onclick={() => onsetup?.(null)}>{label('Set Up Glaze…')}</button>
+          <button class="btn" onclick={() => store.openLogs()}>{label('Open Logs…')}</button>
+        </div>
       </div>
     {:else}
       <div class="scroll">
@@ -91,6 +96,7 @@
           </dl>
 
           {#if platform === 'windows'}<h3>Schedule</h3>{/if}
+          {#if !mac}
           <dl class="gap sched">
             <div>
               <dt>{platform === 'windows' ? 'Back up' : 'Schedule'} <em>Future</em></dt>
@@ -103,6 +109,7 @@
               <dd><Toggle checked={paused} label="Pause this backup" onchange={(v) => (backupsView.paused[b.name] = v)} /></dd>
             </div>
           </dl>
+          {/if}
 
           <h3>Folders</h3>
           <!-- An editable list like System Settings': + chooses folders, − removes the selected one; each change is saved at once (`sources set`). -->
@@ -127,7 +134,7 @@
                 <li class="folder" class:sel={selectedFolder === s} role="option" aria-selected={selectedFolder === s}>
                   <button class="pick" onclick={() => (selectedFolder = s)}>
                     <Icon name={s.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} size={16} />
-                    <span>{shortPath(s)}{#if also}<small>{also}</small>{/if}</span>
+                    <span>{folder(s)}{#if also}<small>{also}</small>{/if}</span>
                   </button>
                 </li>
               {/each}
@@ -136,18 +143,22 @@
               <button class="sq" aria-label="Add Folder" title="Add Folder…" onclick={addFolder}><Icon name="plus" size={13} /></button>
               <button class="sq" aria-label="Remove Folder" title={b.sources.length <= 1 ? 'A backup needs at least one folder.' : 'Remove Folder…'} disabled={!selectedFolder || b.sources.length <= 1} onclick={() => (removingFolder = selectedFolder)}><Icon name="minus" size={13} /></button>
             </div>
-            <p class="foot">{bb ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.'}{#if b.sources.length <= 1} A backup needs at least one folder.{/if}</p>
+            <p class="foot">{bb ? 'Glaze uploads these folders. Changes apply to the next upload.' : 'Glaze backs up these folders. Changes apply to your next backup.'}{#if b.sources.length <= 1}{' '}A backup needs at least one folder.{/if}</p>
           {:else}
             <dl>
               <div><dt>No folders chosen</dt></div>
               <div><button class="btn" onclick={() => onsetup?.('finish')}>{label('Choose Folders…')}</button></div>
             </dl>
           {/if}
-          <h3>Exclusions</h3>
-          <p class="foot top">These apply to “{b.name}” only.</p>
-          <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
+          {#if !mac}
+            <h3>Exclusions</h3>
+            <p class="foot top">These apply to “{b.name}” only.</p>
+            <div class="exclusions">{#key b.name}<ExclusionsPane embedded upload={bb} />{/key}</div>
+          {/if}
           {#if platform === 'windows'}
             <dl class="gap"><div><dt>Remove this backup<small>Files already uploaded stay where they are.</small></dt><dd><button class="btn" onclick={() => (backupsView.removing = true)}>Remove backup</button></dd></div></dl>
+          {:else if mac}
+            <dl class="gap"><div><button class="btn destructive" onclick={() => (backupsView.removing = true)}>Remove Backup…</button></div></dl>
           {:else}
             <div class="actions"><button class="btn destructive" onclick={() => (backupsView.removing = true)}>Remove Backup…</button></div>
           {/if}
@@ -159,7 +170,7 @@
     <div class="scrim" use:modal>
       <div class="alert" role="alertdialog" aria-modal="true" aria-label="Stop backing up this folder?">
         <strong>Stop {bb ? 'uploading' : 'backing up'} this folder?</strong>
-        <p>Glaze stops {bb ? 'uploading' : 'backing up'} “{shortPath(removingFolder)}” to {destinationName(b)}. Files already uploaded stay there.</p>
+        <p>Glaze stops {bb ? 'uploading' : 'backing up'} “{folder(removingFolder)}” to {destinationName(b)}. Files already uploaded stay there.</p>
         <button class="danger" onclick={() => { store.foldersSaved(b.sources.filter((x) => x !== removingFolder), b.name); selectedFolder = null; removingFolder = null; }}>Remove</button>
         <button class="cancel" data-focus onclick={() => (removingFolder = null)}>Cancel</button>
       </div>
@@ -218,6 +229,15 @@
   .btn.primary { background: var(--accent); color: var(--accent-text); box-shadow: none; }
   .btn.destructive { color: var(--error); }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-2); }
+  .choices { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  /* macOS grouped form: filled groups without borders, rounded-rectangle buttons, grey row icons. */
+  :global(.p-macos) .tab { padding: 0 20px 20px; }
+  :global(.p-macos) .choices { flex-direction: row; gap: 8px; }
+  :global(.p-macos) dl, :global(.p-macos) .folders, :global(.p-macos) .bar { box-shadow: none; }
+  :global(.p-macos) .bar { border-top: 1px solid var(--separator); }
+  :global(.p-macos) .btn { border-radius: var(--r-sm); background: var(--bg-selected); box-shadow: none; }
+  :global(.p-macos) .btn.primary { background: var(--accent); }
+  :global(.p-macos) .folder:not(.sel) .pick :global(.g-icon) { color: var(--text-2); }
   /* Windows: each row is its own card, and buttons have square-ish corners. */
   :global(.p-windows) .tab { padding: 0 36px 28px; }
   :global(.p-windows) dl { background: none; box-shadow: none; padding: 0; display: flex; flex-direction: column; gap: 3px; }

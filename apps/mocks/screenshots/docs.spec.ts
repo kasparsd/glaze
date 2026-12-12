@@ -146,10 +146,9 @@ windowShot(`macos/restore${q('drive-absent')}`, 'macos/restore/folder-list.png')
 
 // macOS Settings, shown with several backups.
 const macSettings = `macos/settings${q('multiple')}`;
-for (const label of ['General', 'Performance', 'Activity']) windowShot(macSettings, `macos/settings/${label.toLowerCase()}.png`, openPane(label));
+for (const label of ['Updates', 'License']) windowShot(macSettings, `macos/settings/${label.toLowerCase()}.png`, openPane(label));
 windowShot(macSettings, 'macos/settings/backups.png', openBackup());
 windowShot(macSettings, 'macos/settings/backups-folders.png', openBackup('Folders'));
-windowShot(macSettings, 'macos/settings/backups-exclusions.png', openBackup('Exclusions'));
 windowShot(`macos/settings${q('multiple', true)}`, 'macos/settings/backups-dark.png', openBackup());
 
 // Windows and Linux

@@ -17,7 +17,7 @@
 </script>
 
 <div class="host">
-<MacSettingsWindow {pane} {onpane} {onclose} {onadd} {onsetup}>
+<MacSettingsWindow {pane} {onpane} {onclose} {onadd}>
   {#if current === 'backups'}
     <BackupsTab {onadd} {onsetup} />
   {:else}

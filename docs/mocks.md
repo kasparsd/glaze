@@ -106,11 +106,11 @@ With more than one backed-up folder (here an external drive), the window opens o
 
 ![Restore Files window, folder list](mocks/macos/restore/folder-list.png)
 
-### Settings window · Implemented (partly)
+### Settings window · Implemented
 
-The sidebar of backups, each with its Destination and Folders, Add Backup and Remove Backup… are built (`SettingsView.swift`). The General, Performance and Activity panes and per-backup exclusions are **Future**: designed here, not built.
-
-The sidebar lists the app-wide panes, then one page per backup with its destination, folders and exclusions.
+A window with a full-height sidebar (`SettingsView.swift`): Updates and License, then one page per backup
+with its Destination, Folders and Remove Backup…. Add Backup sits beside the window controls. The mock
+shows only what the app has; schedule, pause and exclusions appear in the Windows and Linux designs.
 
 | Light | Dark |
 |---|---|
@@ -118,8 +118,7 @@ The sidebar lists the app-wide panes, then one page per backup with its destinat
 
 |  |  |  |
 |---|---|---|
-| ![General](mocks/macos/settings/general.png)<br>General (Future) | ![Performance](mocks/macos/settings/performance.png)<br>Performance (Future) | ![Activity](mocks/macos/settings/activity.png)<br>Activity (Future) |
-| ![Backup, folders](mocks/macos/settings/backups-folders.png)<br>Backup, folders | ![Backup, exclusions](mocks/macos/settings/backups-exclusions.png)<br>Backup, exclusions (Future) |  |
+| ![Updates](mocks/macos/settings/updates.png)<br>Updates | ![License](mocks/macos/settings/license.png)<br>License | ![Backup, folders](mocks/macos/settings/backups-folders.png)<br>Backup, folders |
 
 ## Windows
 

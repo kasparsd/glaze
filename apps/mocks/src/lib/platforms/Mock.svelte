@@ -64,9 +64,9 @@
     open('backups');
   }
 
-  /** From the menu, macOS opens just the setup window. From Settings it opens over that window. */
+  /** macOS opens setup in a window of its own; the others open it as a dialog over Settings. */
   function showSheet() {
-    if (platform === 'macos' && surface === 'menubar') { onsurface?.('setup'); return; }
+    if (platform === 'macos') { onsurface?.('setup'); return; }
     setup.sheetOn = platform;
     onpane('backups');
     onsurface?.('settings');

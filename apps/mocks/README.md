@@ -12,7 +12,7 @@ implementation disagree, the implementation wins and the mock is changed.**
 Sources of truth, in order:
 
 1. `apps/glaze-macos/Sources/**` (`GlazeCore/Strings.swift`, `OverallState.swift`, `GlazeUI/MenuView.swift`,
-   `SetupView.swift`) and its rendered `apps/glaze-macos/snapshots/*.png`.
+   `SettingsView.swift`, `SetupView.swift`) and its rendered `apps/glaze-macos/snapshots/*.png`.
 2. [`docs/approach/macos-app.md`](../../docs/approach/macos-app.md): the `status --all --json` and
    `signin --json` contract and the Backblaze safety rule.
 3. [`docs/approach/recovery.md`](../../docs/approach/recovery.md),
@@ -78,14 +78,14 @@ and that they can trust. In order of importance:
 
 | | Glance surface | Setup | Configuration surface |
 |---|---|---|---|
-| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup window. **Implemented** | Settings window. **Partly built** (backups; the rest **Future**) |
+| macOS | Menu bar extra (agent app, no Dock icon). **Implemented** | Setup window. **Implemented** | Settings window. **Implemented** |
 | Windows | Tray flyout. Not implemented yet | Embedded in Settings › Account | Settings window. Not implemented yet |
 | Linux | AppIndicator / StatusNotifierItem. Not implemented yet | Embedded in Preferences › Account | libadwaita Preferences. Not implemented yet |
 | iOS | Home screen widget. Not implemented yet | Sign-in in the companion app | Companion app. Not implemented yet |
 
-Today the macOS app is a **menu bar menu, a Settings window listing the backups (with setup as a sheet
-over it) and a restore window**; logs open from **Open Logs…**. Exclusions, performance and activity
-panes are Future. The phone does not back itself up: it is the safety net that watches every computer on
+Today the macOS app is a **menu bar menu, a Settings window (updates, license, backups), a setup window
+and a restore window**; logs open from **Open Logs…**. Exclusions, performance and activity panes are
+not built, so the macOS mock doesn't show them. The phone does not back itself up: it is the safety net that watches every computer on
 the account and gets files back from anywhere (not implemented yet).
 
 ### Scenarios
@@ -140,7 +140,7 @@ consistent in behaviour and native in feel.
 
 - What is tagged **Implemented** matches the app. Everything else says what it is. A mock never shows a
   feature as shipped when the app doesn't have it.
-- The Settings window (macOS) and everything on Windows, Linux and iOS are guidance. Their data
+- Everything on Windows, Linux and iOS is guidance. Their data
   (exclusions, versions, CPU samples, activity) is simulated and not part of the JSON contract.
 - The engine reports hosts, canonical source paths, recovery state and health conditions
   (`unregistered`, `recovery`, `catalog`, `unverified`, `stale`, `pending`, `rejected`, `unreadable`, `drives`).
