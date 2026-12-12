@@ -63,10 +63,11 @@ struct GlazeApp: App {
                 .showsInDock()
         }
         .windowResizability(.contentSize)
+        .handlesExternalEvents(matching: [])
         .commands { SettingsCommands() }
 
-        // Neither window takes a glaze:// link: without this SwiftUI opens the first window scene
-        // (setup) to receive one. The AppDelegate hands links to the license controller instead.
+        // No window takes a glaze:// link: without this SwiftUI opens the first window scene to
+        // receive one. The AppDelegate hands links to the license controller instead.
         Window("Set Up Glaze", id: SetupWindow.id) {
             SetupWindow(store: store) { SetupCoordinator.live(store: store) }
                 .showsInDock()

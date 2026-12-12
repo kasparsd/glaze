@@ -2,9 +2,12 @@ import SwiftUI
 import GlazeCore
 
 /// Settings: a sidebar with Glaze's own Updates, then each backup, and the selected one beside it.
-/// Add Backup is in the toolbar; Remove Backup is in the backup's form and its row's context menu,
-/// not at the bottom of the sidebar (HIG: Settings, Sidebars). Setup opens in its own window.
+/// Add Backup is in the sidebar's toolbar; Remove Backup is in the backup's form and its row's
+/// context menu, not at the bottom of the sidebar (HIG: Settings, Sidebars). Setup opens in its own
+/// window. The window's title is the selected pane's.
 public struct SettingsView: View {
+    public static let windowID = "settings"
+
     @ObservedObject var store: StatusStore
     @ObservedObject var updates: UpdateController
     @ObservedObject var license: LicenseController
@@ -15,6 +18,7 @@ public struct SettingsView: View {
     @State private var removing: BackupStatus?
     @State private var showsUpdates = false
     @State private var showsLicense = false
+    @FocusState private var sidebarFocused: Bool
     @Environment(\.openWindow) private var openWindow
 
     /// A sidebar row: one backup, or Updates.
@@ -22,7 +26,7 @@ public struct SettingsView: View {
 
     public init(store: StatusStore, updates: UpdateController? = nil, license: LicenseController? = nil,
                 version: String = AppVersion.display(), showsUpdates: Bool = false, showsLicense: Bool = false,
-                licenseDraft: LicenseDraft? = nil, height: CGFloat = 500) {
+                licenseDraft: LicenseDraft? = nil, height: CGFloat = 520) {
         self.licenseDraft = licenseDraft
         self.height = height
         self.store = store
@@ -58,19 +62,11 @@ public struct SettingsView: View {
                 UpdatesPage(updates: updates, version: version, now: store.now())
             } else if let backup = selected {
                 BackupPage(store: store, backup: backup) { removing = backup }
-                    .toolbar {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: {
-                                Label("Add Backup", systemImage: "plus")
-                            }
-                            .help("Add Backup…")
-                        }
-                    }
             } else {
                 empty
             }
         }
-        .frame(width: 720, height: height)
+        .frame(width: 760, height: height)
         // The menu opens a particular backup by selecting it.
         .onChange(of: store.selectedBackup) { _ in showsUpdates = false; showsLicense = false }
         // The menu's update items and a critical update open this pane.
@@ -129,8 +125,21 @@ public struct SettingsView: View {
                 }
             }
         }
-        .navigationSplitViewColumnWidth(200)
+        // Keyboard focus starts on the list, as in System Settings, not on the page's first button.
+        .focused($sidebarFocused)
+        .onAppear { sidebarFocused = true }
         .glazeNoSidebarToggle()
+        // Over the list it adds to, on every pane (HIG: Sidebars, Toolbars).
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { store.requestSetup(.addBackup(copyingFoldersFrom: nil)) } label: {
+                    Label("Add Backup", systemImage: "plus")
+                }
+                .help("Add Backup…")
+                .disabled(backups.isEmpty)
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 220)
     }
 
     private var removalTitle: String {
