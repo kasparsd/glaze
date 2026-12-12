@@ -278,7 +278,7 @@ export async function officialStyleClient(dir = path.join(tmp, 'official-style')
 
 export interface SeededHost { hguid: string; privateKeyPem: string; publicKeyPem: string; chunks: number }
 /** `POST /debug/seed` with the signed-in `default` profile's session: hosts with files, license, ibs code. */
-export async function seedHosts(hosts: Array<{ hguid?: string; name?: string; license?: string; lastSyncMs?: number; ibsCode?: string; files?: Array<{ path: string; content: string | Buffer; mtimeMs?: number }> }>): Promise<SeededHost[]> {
+export async function seedHosts(hosts: Array<{ hguid?: string; name?: string; license?: string; lastSyncMs?: number; ibsCode?: string; files?: Array<{ path: string; content: string | Buffer; mtimeMs?: number; partSize?: number }> }>): Promise<SeededHost[]> {
   const body = { hosts: hosts.map((h) => ({ ...h, files: h.files?.map((f) => ({ ...f, content: Buffer.from(f.content).toString('base64') })) })) };
   const r = await fetch(`${URL_}/debug/seed`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: identity('default').auth_token }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`seed refused: ${r.status} ${await r.text()}`);

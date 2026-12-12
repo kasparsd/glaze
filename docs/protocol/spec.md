@@ -748,7 +748,7 @@ decrypted by the server and needs no key on the client.)
     - To settle: experiment E4 in [capture-log.md section 9](capture-log.md#9-catalog-volume-and-restore-unknowns-2026-12-11).
   - **Still not known (UNKNOWN or ASSUMED).** How many files the app puts in one
     `listOfFileIdsToRestore` (one seen; Glaze sends one per request, ASSUMED to be accepted),
-    large files (parts), a macOS host's tree root and path spelling, the `os` value for macOS,
+    large files (parts: production listed one candidate per part under one path, 20 for a 200 MiB file, plus probably one extra entry the vault refused, 2026-12-12; the chunk column, the order, any completion record or total and the vault's grouping are UNKNOWN, so `restore-account` refuses them: capture the Restore App restoring a file over 100 MiB), a macOS host's tree root and path spelling, the `os` value for macOS,
     the Mac Restore App's `clientType`, and whether the candidate list ever has several hunks.
     The `has_private_encryption` field and the stats `systemInfo` keys beyond `exe.*` and
     `os.type` are filled only as far as `restore-account` knows them.

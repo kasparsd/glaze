@@ -11,7 +11,12 @@
 // MODELLED: the file tree and the files come from what Glaze (or any client) uploaded. The server
 // opens each stored chunk with the host's registered private key, as production decrypts for a
 // host without a private encryption key. Chunks sealed to another key (a glaze-protocol backup on
-// a self-hosted server) cannot be opened and are not listed. Large files (parts) are not listed.
+// a self-hosted server) cannot be opened and are not listed. A large file is modelled as production
+// listed one (2026-12-12): one candidate per part under the same path, each part with its own fileId
+// and fguid, chunk column `k5_n<part>`; the tree shows it once, under the path's fileId. Whether the
+// real list also holds a reassembly record, and in what order, is UNKNOWN (no capture).
+// MODELLED, from a production symptom and not a capture: `load_tree` with `reload: true` drops the
+// session's selection (a run naming two paths restored only the last one).
 // The selection lives in a JSESSIONID server session, as on the real tree host (CONFIRMED).
 
 import { Router } from 'express';
@@ -27,7 +32,8 @@ const r: Router = Router();
 const sha1hex = (b: Buffer): string => createHash('sha1').update(b).digest('hex');
 const hex16 = (n: number): string => Math.max(0, Math.trunc(n)).toString(16).padStart(16, '0');
 
-interface Entry { fileId: string; stamp: string; fguid: string; sha1: string; size: number; path: string; createMs: number; modMs: number; data: Buffer }
+/** `treeId`: the path's fileId (the tree row and the tick); `fileId` is the chunk's own (a part has its own). `chunk`: `k0_n00000` or `k5_n<part>`. */
+interface Entry { treeId: string; chunk: string; fileId: string; stamp: string; fguid: string; sha1: string; size: number; path: string; createMs: number; modMs: number; data: Buffer }
 
 /** Open one stored whole-file chunk with the host key; null when it is not an openable, official-form chunk. */
 function openEntry(h: live.LiveHost, rec: live.ChunkRecord): Entry | null {
@@ -44,26 +50,40 @@ function openEntry(h: live.LiveHost, rec: live.ChunkRecord): Entry | null {
     const n = parseInt(inner.subarray(0, 8).toString('latin1'), 16);
     const cols = inner.subarray(9, 8 + n).toString('utf8').split('\t');
     const line = ['5', ...cols.slice(1)];
-    if (line.length !== 14 || line[1] !== '+' || !(line[7] ?? '').startsWith('k0_')) return null;
+    if (line.length !== 14 || line[1] !== '+' || !/^k[05]_/.test(line[7] ?? '')) return null;
     return {
-      fileId: rec.fileId, stamp: rec.stamp, fguid: line[4]!, sha1: line[8]!, size: Number(line[12]), path: line[13]!,
+      treeId: line[6]!, chunk: line[7]!, fileId: rec.fileId, stamp: rec.stamp, fguid: line[4]!, sha1: line[8]!, size: Number(line[12]), path: line[13]!,
       createMs: parseInt(line[9]!, 16), modMs: parseInt(line[10]!, 16), data: inner.subarray(8 + n + 1),
     };
   } catch { return null; }
 }
 
-/** The newest openable version of every path of a host. */
+/** The newest openable version of every path of a host; every part of a large file (one version only is modelled). */
 function restorable(hguid: string): Entry[] {
   const h = live.host(hguid);
   if (!h) return [];
   const byPath = new Map<string, Entry>();
+  const parts: Entry[] = [];
   for (const rec of live.chunksForHost(hguid)) {
     const e = openEntry(h, rec);
     if (!e) continue;
+    if (e.chunk.startsWith('k5_')) { parts.push(e); continue; }
     const old = byPath.get(e.path);
     if (!old || e.stamp > old.stamp) byPath.set(e.path, e);
   }
-  return [...byPath.values()];
+  parts.sort((a, b) => a.chunk.localeCompare(b.chunk));
+  return [...byPath.values(), ...parts];
+}
+
+/** One row per path: a large file's parts are one tree row with the summed size. */
+function rows(entries: Entry[]): Entry[] {
+  const seen = new Map<string, Entry>();
+  for (const e of entries) {
+    const r = seen.get(e.treeId);
+    if (!r) seen.set(e.treeId, { ...e });
+    else r.size += e.size;
+  }
+  return [...seen.values()];
 }
 
 const segs = (p: string): string[] => p.split(/[\\/]/).filter((s) => s.length > 0);
@@ -121,8 +141,8 @@ r.post('/api2/list_b1_computers', (req: Request, res: Response) => {
     return {
       display_name: `${h.nqhost || 'host'}_${day}`, mime_type: 'application/x-bz-computer', volume_id: '', fully_qualified_file_name: '',
       volatile_file_id: '', dot: false, dot_dot: false, size_in_bytes: 0, last_backup_date_milllis: h.lastSync ?? 0, hguid: h.hguid,
-      num_files_backed_up: es.length, num_bytes_backed_up: es.reduce((a, e) => a + e.size, 0),
-      num_files_selected_for_backup: es.length, num_bytes_selected_for_backup: es.reduce((a, e) => a + e.size, 0),
+      num_files_backed_up: rows(es).length, num_bytes_backed_up: es.reduce((a, e) => a + e.size, 0),
+      num_files_selected_for_backup: rows(es).length, num_bytes_selected_for_backup: es.reduce((a, e) => a + e.size, 0),
       num_files_remaining: 0, num_bytes_remaining: 0, host_os: 'mac', license_state: h.license, has_private_encryption: 0,
       oldest_deleted_file_date: 0,
     };
@@ -158,14 +178,17 @@ r.post('/api2/user_b1_build_file_tree', (req: Request, res: Response) => {
   const action = String(b.action ?? '');
   const fid = String(b.folderId ?? '0');
 
-  if (action === 'load_tree') return void res.json(folderResponse(hguid, entries, folderParts(hguid, fid) ?? []));
+  if (action === 'load_tree') {
+    if (b.reload === true) sel.files.clear(); // MODELLED, see the header
+    return void res.json(folderResponse(hguid, entries, folderParts(hguid, fid) ?? []));
+  }
   if (action === 'folders_and_files') {
     const parts = folderParts(hguid, fid) ?? [];
-    const files = filesUnder(entries, parts, false);
+    const files = rows(filesUnder(entries, parts, false));
     const list = files.map((e) => ({
-      canDownload: true, canPreview: false, canShare: false, contentType: '', displayPath: e.path, fid: e.fileId, filename: segs(e.path).at(-1)!,
+      canDownload: true, canPreview: false, canShare: false, contentType: '', displayPath: e.path, fid: e.treeId, filename: segs(e.path).at(-1)!,
       isHidden: false, modTimeMs: e.modMs, msg: '', parentId: fid, path: e.path, rawFilename: segs(e.path).at(-1)!, readyToStream: false,
-      sizeLong: e.size, sizeMBStr: `${(e.size / 1048576).toFixed(2)}&nbsp;MB`, status: sel.files.has(e.fileId) ? 2 : 0, userModTimeStr: '', userTimeZoneOffsetMs: 0,
+      sizeLong: e.size, sizeMBStr: `${(e.size / 1048576).toFixed(2)}&nbsp;MB`, status: sel.files.has(e.treeId) ? 2 : 0, userModTimeStr: '', userTimeZoneOffsetMs: 0,
     }));
     return void res.json({
       b1FileInfoForDisplayTable: { displayLimit: list.length, displayLimitMsg: '', fileList: list.length > 0 ? list : null, lastFileInfo: null, msg: '', overLimit: false },
@@ -180,10 +203,10 @@ r.post('/api2/user_b1_build_file_tree', (req: Request, res: Response) => {
       if (!parts) return b2Error(res, 400, 'bad_request', 'unknown folderId');
       targets = filesUnder(entries, parts, true);
     } else {
-      targets = entries.filter((e) => e.fileId === String(b.fileId ?? ''));
+      targets = entries.filter((e) => e.treeId === String(b.fileId ?? ''));
     }
-    for (const e of targets) { if (checked) sel.files.add(e.fileId); else sel.files.delete(e.fileId); }
-    const chosen = entries.filter((e) => sel.files.has(e.fileId));
+    for (const e of targets) { if (checked) sel.files.add(e.treeId); else sel.files.delete(e.treeId); }
+    const chosen = rows(entries.filter((e) => sel.files.has(e.treeId)));
     const bytes = chosen.reduce((a, e) => a + e.size, 0);
     return void res.json({
       checkBoxInfoList: [{ id: action === 'update_folder' ? fid : String(b.fileId), status: checked ? (action === 'update_folder' ? 1 : 2) : 0 }],
@@ -194,7 +217,7 @@ r.post('/api2/user_b1_build_file_tree', (req: Request, res: Response) => {
     const now = new Date();
     const d = now.toISOString().replaceAll('-', '').replaceAll(':', '');
     const restoreId = `v1_c003_h${hguid}_scr_d${d.slice(0, 8)}_m${d.slice(9, 15)}_t${randomBytes(8).toString('hex')}`;
-    lists.set(restoreId, { hguid, entries: entries.filter((e) => sel.files.has(e.fileId)), polls: 0, token: randomBytes(24).toString('hex'), accountId: acct });
+    lists.set(restoreId, { hguid, entries: entries.filter((e) => sel.files.has(e.treeId)), polls: 0, token: randomBytes(24).toString('hex'), accountId: acct });
     return void res.json({ clusterNum: '003', hguid, hunkInfo: { hunks: {}, size: 0 }, lastModifiedDateTime: now.toISOString(), reason: 'initializingCandidateList', restoreId, status: false });
   }
   if (action === 'user_b1_candidate_list_status') {
@@ -239,7 +262,7 @@ function zip(entries: Array<[string, Buffer]>): Buffer {
 /** `bzhnk001t_aaaaaa`, `bzhnkZZA`+total, `bzhnk001`+zip length, `bzhnkZZB`, zip, `bzhnksha`+SHA-1 of the zip, `bzhnkend` (CONFIRMED). */
 function hunk(p: Pending): Buffer {
   const text = p.entries.map((e) =>
-    ['1', '5', 's--', e.fileId, `k0_n${e.fileId.slice(11)}`, e.fguid, e.sha1, hex16(e.createMs), hex16(e.modMs), String(e.size), e.path].join('\t') + '\n').join('');
+    ['1', '5', 's--', e.fileId, e.chunk, e.fguid, e.sha1, hex16(e.createMs), hex16(e.modMs), String(e.size), e.path].join('\t') + '\n').join('');
   const z = zip([['candidate_list.txt', Buffer.from(text)]]);
   const total = 16 + 8 + 16 + 8 + 16 + 8 + z.length + 8 + 40 + 8;
   const num = (n: number): string => String(n).padStart(16, '0');
