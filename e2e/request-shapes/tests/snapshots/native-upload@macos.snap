@@ -5,7 +5,7 @@ expression: v
 POST /api/bz_comb_inventory:
   - body:
       json:
-        accountId: digits
+        accountId: hex
         hguid: hex24
     content_type: application/x-www-form-urlencoded
     headers:
@@ -229,7 +229,7 @@ POST /api/upload_bzcomb:
         - name: cluster_num
           value: cluster
         - name: bzsanity
-          value: digits
+          value: text
         - name: bz_auth_token
           value: b64
         - name: ibs_code
@@ -245,7 +245,7 @@ POST /api/upload_bzcomb:
 POST /api2/at_install_time_add_host:
   - body:
       json:
-        accountId: digits
+        accountId: hex
         hguid: hex24
         privateKey: pem
         version: "enum:10.0.4.1081"
@@ -258,7 +258,7 @@ POST /api2/at_install_time_add_host:
     query: []
   - body:
       json:
-        accountId: digits
+        accountId: hex
         hguid: hex24
         nqhostHex: hex
         privateKey: pem

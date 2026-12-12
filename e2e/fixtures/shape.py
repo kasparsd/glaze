@@ -24,6 +24,7 @@ ENUM_KEYS = {
 }
 # Random hex ids are told by field name: a value of only digits would class as 'digits'.
 HEX_ID_KEYS = {'accountId', 'hexAccountId', 'hex_account_id', 'nqhostHex', 'nqhost_hex'}
+TEXT_KEYS = {'bzsanity'}  # 4 random hex characters: all digits about 15% of the time
 SAFE_ENUM = re.compile(r'^[A-Za-z0-9_./:+-]{1,40}$')
 
 def leaf(key, v):
@@ -37,6 +38,7 @@ def leaf(key, v):
     if key in ('cluster_num', 'clusterNum') and re.fullmatch(r'[0-9]{3}', s): return 'cluster'
     if key in ENUM_KEYS and SAFE_ENUM.match(s) and not re.fullmatch(r'[0-9a-f]{16,}', s):
         return 'enum:' + s
+    if key in TEXT_KEYS: return 'text'
     if key in HEX_ID_KEYS and re.fullmatch(r'[0-9a-f]{8,}', s): return ('hex%d' % len(s)) if len(s) in (16, 24, 32, 40, 64) else 'hex'
     if re.fullmatch(r'[0-9]+', s): return 'digits14' if len(s) == 14 else 'digits'
     if re.fullmatch(r'[0-9a-f]{8,}', s): return ('hex%d' % len(s)) if len(s) in (16, 24, 32, 40, 64) else 'hex'
