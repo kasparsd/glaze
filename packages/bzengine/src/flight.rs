@@ -143,9 +143,14 @@ impl Trace {
         Self(std::env::var_os("BZCLIENT_UPLOAD_TRACE").is_some_and(|v| !v.is_empty() && v != "0"))
     }
 
+    /// Whatever the caller formatted, nothing secret leaves in a trace.
+    fn clean(text: &str) -> String {
+        bzkit::redact::line(text)
+    }
+
     pub(crate) fn line(&self, text: &str) {
         if self.0 {
-            eprintln!("upload-trace: {text}");
+            eprintln!("upload-trace: {}", Self::clean(text));
         }
     }
 }
@@ -434,7 +439,7 @@ pub(crate) async fn run_flights<W: Wire>(
                                 resolved.insert(batch, Resolved::Accepted(sealed, a));
                             }
                             Err(reason) => {
-                                let reason: String = reason.chars().take(300).collect();
+                                let reason: String = bzkit::redact::text(&reason).chars().take(300).collect();
                                 if let Ok(mut f) = failed.lock() {
                                     f.extend(sealed.sources.iter().copied());
                                 }
@@ -574,6 +579,16 @@ pub(crate) async fn run_flights<W: Wire>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trace_lines_never_carry_secrets() {
+        const M: &str = "SYNTH-SECRET-MARKER";
+        let t = Trace::clean(&format!(
+            "batch=1 host=pod.example refused: POST https://u:{M}@pod.example/x?sig={M} failed, bz_auth_token={M}"
+        ));
+        assert!(!t.contains("SYNTH"), "{t}");
+        assert!(t.contains("batch=1 host=pod.example"), "{t}");
+    }
+
     use super::*;
     use crate::app::seal_pipeline;
     use crate::excludes::Excludes;

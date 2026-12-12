@@ -136,6 +136,17 @@ pub fn default_host_name() -> String {
 // store and profile
 // ============================================================================
 
+/// What to tell a person who takes a backup over: one computer, one writer. The host identity
+/// (host id and key) is the credential for writing, and nothing stops a second program that holds
+/// it from writing too (docs/approach/backblaze-security-review.md, "Host installation data can
+/// confer write access"). Whether conflicting writes would displace recoverable history is not
+/// known.
+pub const ONE_WRITER_WARNING: &str = "Run only one backup client on this computer. The official \
+Backblaze client and Glaze must not both be active: they use the same computer identity, so two \
+writers can assign the same file ids and overwrite each other's catalog, and what that does to \
+your recoverable history is not known. Quit and disable the official client (and any other \
+copy of this profile, such as on the Mac it was copied from) before backing up with Glaze.";
+
 /// The state directory: `profiles/<name>/`, one per backup.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -148,10 +159,32 @@ impl Store {
     /// # Errors
     /// If it can't be created.
     pub fn open(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root)?;
-        Ok(Store {
+        let existed = root.join("profiles").is_dir();
+        crate::perm::create_dir_all(root)?;
+        let store = Store {
             root: root.to_path_buf(),
-        })
+        };
+        if existed {
+            // The state directory holds the daemon's lock, state and logs next to the profiles.
+            store.tighten(root, false);
+        }
+        Ok(store)
+    }
+
+    /// Make `path` (and, with `deep`, everything below it) owner-only, saying so on stderr when
+    /// something was looser. Never fails: a startup check must not stop a backup.
+    fn tighten(&self, path: &Path, deep: bool) {
+        let found = if deep {
+            crate::perm::tighten_tree(path, true)
+        } else {
+            crate::perm::tighten_one(path, true)
+        };
+        if let Some(w) = found
+            .ok()
+            .and_then(|loose| crate::perm::warning(path, &loose, true))
+        {
+            eprintln!("warning: {w}");
+        }
     }
 
     /// A store over `root` without touching the disk: for read-only commands (`verify`,
@@ -226,7 +259,8 @@ impl Store {
             return Err(err(format!("invalid profile name {name:?}")));
         }
         let root = self.profile_dir(name);
-        std::fs::create_dir_all(root.join("keys"))?;
+        crate::perm::create_dir_all(&root.join("keys"))?;
+        self.tighten(&root, true);
         let p = Profile {
             name: name.to_string(),
             root,
@@ -264,6 +298,7 @@ impl Store {
                 }
             )));
         }
+        self.tighten(&root, true);
         Ok(Profile {
             name: name.to_string(),
             root,
@@ -291,7 +326,7 @@ impl Store {
     pub fn remove_within(&self, name: &str, wait: Duration) -> Result<PathBuf> {
         let p = self.existing_profile(name)?;
         let removed = self.root.join("removed");
-        std::fs::create_dir_all(&removed)?;
+        crate::perm::create_dir_all(&removed)?;
         // Held while removing: tells passes and watch loops to let go (see
         // `Profile::removal_pending`). A lock rather than the file's presence, so a `remove`
         // that is killed leaves nothing behind that matters.
@@ -732,7 +767,7 @@ impl Profile {
             std::fs::remove_dir_all(&old_dir)?;
         }
         if !old.is_empty() {
-            std::fs::create_dir_all(&old_dir)?;
+            crate::perm::create_dir_all(&old_dir)?;
         }
         // Newest retired key gets the highest number (see `data_keys`).
         for (i, k) in old.iter().rev().enumerate() {
@@ -750,7 +785,7 @@ impl Profile {
             std::fs::remove_dir_all(&old_dir)?;
         }
         if !keys.old_catalog_keys.is_empty() {
-            std::fs::create_dir_all(&old_dir)?;
+            crate::perm::create_dir_all(&old_dir)?;
         }
         for (i, k) in keys.old_catalog_keys.iter().rev().enumerate() {
             crypto::write_private_file(&old_dir.join(format!("{i:04}.key")), k)?;
@@ -1548,6 +1583,49 @@ mod tests {
             .unwrap();
         pass.join().unwrap();
         assert!(!p.removal_pending());
+    }
+
+    /// The profile is a credential: whatever Glaze creates in it, whatever the umask, is
+    /// owner-only, and one that is looser (an older version, a copy, a hand edit) is fixed the
+    /// next time the backup is opened.
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_is_owner_only_and_looser_state_is_fixed_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("state");
+        let store = Store::open(&data).unwrap();
+        let p = store.profile("photos").unwrap();
+        let ix = p.index().unwrap();
+        drop(ix);
+        std::fs::write(p.key_path(), b"key").unwrap(); // a careless writer: default mode
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&p.root), 0o700);
+        assert_eq!(mode(&p.root.join("keys")), 0o700);
+
+        let loose = crate::perm::tighten_tree(&data, false).unwrap();
+        assert!(
+            loose.iter().all(|l| l.path == p.key_path()),
+            "only the careless file is loose: {loose:?}"
+        );
+
+        // looser state, as an earlier version or a copy would leave it
+        let set =
+            |q: &Path, m| std::fs::set_permissions(q, std::fs::Permissions::from_mode(m)).unwrap();
+        set(&data, 0o755);
+        set(&p.root, 0o755);
+        set(&p.index_path(), 0o644);
+        set(&p.key_path(), 0o644);
+        let again = Store::open(&data)
+            .unwrap()
+            .existing_profile("photos")
+            .unwrap();
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&again.root), 0o700);
+        assert_eq!(mode(&again.index_path()), 0o600);
+        assert_eq!(mode(&again.key_path()), 0o600);
+        assert!(crate::perm::tighten_tree(&data, false).unwrap().is_empty());
     }
 
     #[cfg(unix)]

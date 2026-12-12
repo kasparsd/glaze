@@ -266,7 +266,7 @@ pub fn day_of(fguid: &str) -> String {
 /// On an I/O or index error, or when a file disagrees with the index (not a prefix of it), which
 /// is also raised as the `bzdone` health condition.
 pub fn sync_files(ix: &Index, dir: &Path, full: bool) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
+    crate::perm::create_dir_all(dir)?;
     let head = ix.done_max_seq()?;
     let days = if full {
         // Days on disk too: an index restored from an older snapshot may not know a whole day
@@ -346,7 +346,7 @@ fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(e) = crate::failpoint::io_error("bzdone.write") {
         return Err(e.into());
     }
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::perm::options()
         .create(true)
         .append(true)
         .open(path)?;
@@ -496,7 +496,11 @@ fn write_sidecar(dir: &Path, days: &BTreeMap<String, Published>) -> Result<()> {
     });
     let tmp = dir.join(format!("{PUBLISHED_FILE}.tmp"));
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = crate::perm::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(&value)?)?;
         f.sync_all()?;
     }
@@ -589,7 +593,7 @@ pub fn record_published(ix: &Index, dir: &Path, day: &str, content: &[u8]) -> Re
     };
     let mut all = read_sidecar(dir);
     all.insert(day.to_string(), p.clone());
-    std::fs::create_dir_all(dir)?;
+    crate::perm::create_dir_all(dir)?;
     write_sidecar(dir, &all)?;
     ix.set_done_published(day, p.bytes, &p.sha1)
 }
@@ -1068,6 +1072,22 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The logs list every path that was backed up: owner-only, like the rest of the profile.
+    #[cfg(unix)]
+    #[test]
+    fn log_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let d = tempfile::tempdir().unwrap();
+        let logs = d.path().join("profile/bzdone");
+        crate::perm::create_dir_all(&logs).unwrap();
+        append(&logs.join("20261207.log"), b"line\n").unwrap();
+        write_sidecar(&logs, &BTreeMap::new()).unwrap();
+        assert_eq!(mode(&logs), 0o700);
+        assert!(crate::perm::tighten_tree(&logs, false).unwrap().is_empty());
+        assert_eq!(mode(&logs.join("20261207.log")), 0o600);
+    }
 
     #[test]
     fn the_stamp_and_day_come_from_the_fguid() {

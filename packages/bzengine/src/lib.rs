@@ -39,6 +39,7 @@ pub mod index;
 pub mod inherit;
 pub mod logfile;
 pub mod machine;
+pub mod perm;
 pub mod privacy;
 pub mod profile;
 pub mod publish;

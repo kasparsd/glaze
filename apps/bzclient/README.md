@@ -87,7 +87,9 @@ A pass that ends with files still waiting (refused, or not tried) prints
 `NOT FINISHED: N file(s) still waiting to upload` and exits 1. The daemon treats that as a failed
 pass and tries again after 120 seconds instead of waiting for a file change.
 `BZCLIENT_UPLOAD_TRACE=1` writes one line to stderr for each upload attempt: the call, the
-target's host (no path or query), the request size and the pod's answer.
+target's host (no userinfo, path or query), the request size and the pod's answer. Every error,
+trace line and `Debug` print passes through `bzkit::redact`: URLs lose userinfo, query and
+fragment, and token, cookie and password fields and long token-like runs are replaced.
 
 ## Profiles (multiple backups, one destination)
 
@@ -250,6 +252,36 @@ output, never "backed up".
 - Known differences from the official client are listed in
   [protocol-parity.md](../../docs/approach/protocol-parity.md); coverage is in
   [coverage.md](../../docs/protocol/coverage.md).
+
+## Security
+
+- **The profile is a credential.** `<data>/profiles/<name>/` holds the host keys, the identity,
+  the index and `bzdata`. With the host id and public key another program can resume writes
+  under this computer's identity, and a copied public key proves nothing about the device
+  ([review](../../docs/approach/backblaze-security-review.md), "Host installation data can confer
+  write access"). Treat a copy of the profile, a backup of it, or a disk image that contains it
+  as a secret: do not put it in a shared folder, a ticket or a support bundle, and do not
+  restore it onto a second computer while the first is active.
+- **Owner-only on disk.** Glaze creates directories `0700` and files `0600` (Unix) and checks
+  this each time a backup is opened: anything looser is fixed and reported on stderr as
+  `warning: ... owner-only`. On Windows no mode bits exist; state under `%USERPROFILE%` inherits
+  that folder's ACL, a `--data` folder elsewhere inherits its parent's, and Glaze does not check
+  or change those ACLs. Keep `--data` inside your user profile.
+- **One writer per computer.** Never run the official Backblaze client and Glaze (or two
+  copies of one profile) at the same time. `inherit` and `takeover` print a warning; Glaze only
+  checks that the official client is not running when `inherit` starts.
+- **Keep catalogs and traces out of shared diagnostics.** The index and catalog segments keep
+  sizes, identifiers and SHA-1 values that identify known files; logs and `BZCLIENT_UPLOAD_TRACE`
+  output carry host names and paths. `status --json` reports only the backup name, account
+  email, server, source folders, counts and health text (no keys, host ids, tokens or catalogs),
+  and shows only the first 8 characters of the host id in its text form. `signin`, `inherit` and
+  `restore-account` print full host ids: do not paste them next to a profile file. Send the output
+  of `status`, never the profile folder.
+- **Command-line secrets.** `--password`, `--code` and `--recovery-key` are visible to other
+  users in `ps` and are kept in shell history. They still work for scripts, are marked
+  discouraged in `--help`, trigger a warning when typed (the value is never echoed), and are
+  not needed: use the prompt, `--password-stdin` (first line of stdin; the second-factor code,
+  if asked, is the next), or `BZ_PASSWORD`, `BZ_CODE` and `BZ_RECOVERY_KEY` in the environment.
 
 ## Notes
 

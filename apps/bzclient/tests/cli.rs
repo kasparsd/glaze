@@ -1771,3 +1771,139 @@ fn a_refused_signin_does_not_rename_the_backup() {
     let meta = std::fs::read_to_string(state.path().join("profiles/photos/profile.json")).unwrap();
     assert!(!meta.contains("Wrong"), "{meta}");
 }
+
+const MARKER: &str = "SYNTH-SECRET-MARKER";
+
+#[test]
+fn a_secret_given_as_a_flag_is_warned_about_and_never_echoed() {
+    let state = tempdir().unwrap();
+    for (flag, name) in [("--password", "--password"), ("--code", "--code")] {
+        let mut c = bz(state.path());
+        c.args(["--profile", "w", "signin", "--server", "http://127.0.0.1:1"])
+            .args(["--email", "a@example.com", flag, MARKER]);
+        let o = c.output().unwrap();
+        let text =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success());
+        assert!(
+            text.contains(&format!("warning: {name} on the command line")),
+            "{text}"
+        );
+        assert!(!text.contains(MARKER), "the value was echoed: {text}");
+    }
+    // `--recovery-key` is the strongest secret of the three
+    let o = bz(state.path())
+        .args([
+            "recover",
+            "--server",
+            "http://127.0.0.1:1",
+            "--email",
+            "a@example.com",
+        ])
+        .args(["--recovery-key", MARKER, "--password", MARKER])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains("--password, --recovery-key"), "{text}");
+    assert!(!text.contains(MARKER), "{text}");
+}
+
+#[test]
+fn the_environment_and_stdin_carry_a_secret_without_a_warning() {
+    let state = tempdir().unwrap();
+    let o = bz(state.path())
+        .args(["--profile", "e", "signin", "--server", "http://127.0.0.1:1"])
+        .args(["--email", "a@example.com"])
+        .env("BZ_PASSWORD", MARKER)
+        .env("BZ_CODE", MARKER)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success());
+    assert!(
+        !text.contains("on the command line") && !text.contains(MARKER),
+        "{text}"
+    );
+
+    let o = bz(state.path())
+        .args(["--profile", "s", "signin", "--server", "http://127.0.0.1:1"])
+        .args(["--email", "a@example.com", "--password-stdin"])
+        .write_stdin(format!("{MARKER}\n"))
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success());
+    assert!(
+        !text.contains("on the command line") && !text.contains(MARKER),
+        "{text}"
+    );
+    // the flags are marked as discouraged in the help
+    let h = out(Command::cargo_bin("bzclient")
+        .unwrap()
+        .args(["signin", "--help"]));
+    assert!(
+        h.contains("DISCOURAGED") && h.contains("--password-stdin"),
+        "{h}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_profile_is_owner_only_and_a_looser_one_is_fixed_with_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let (state, tree) = with_backups(&["photos"]);
+    let _ = tree;
+    let profile = state.path().join("profiles/photos");
+    let walk = |root: &std::path::Path| {
+        let mut loose = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_symlink() {
+                continue;
+            }
+            if m.permissions().mode() & 0o077 != 0 {
+                loose.push(p.clone());
+            }
+            if m.is_dir() {
+                stack.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+            }
+        }
+        loose
+    };
+    let profiles = state.path().join("profiles");
+    assert!(walk(&profiles).is_empty(), "{:?}", walk(&profiles));
+    // Looser state, as an earlier version or a copy would leave it.
+    std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(profile.join("keys"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        profile.join("profile.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let s = out(bz(state.path()).arg("status"));
+    assert!(s.contains("owner-only"), "the fix is reported: {s}");
+    assert_eq!(mode(&profile), 0o700);
+    assert_eq!(mode(&profile.join("profile.json")), 0o600);
+    assert!(walk(&profiles).is_empty());
+    let again = out(bz(state.path()).arg("status"));
+    assert!(
+        !again.contains("owner-only"),
+        "nothing left to fix: {again}"
+    );
+}
+
+#[test]
+fn takeover_warns_against_two_writers_on_one_computer() {
+    let (state, _tree) = with_backups(&["photos"]);
+    let s = out(bz(state.path()).args(["--profile", "photos", "takeover"]));
+    assert!(
+        s.contains("Run only one backup client on this computer")
+            && s.contains("official Backblaze client and Glaze must not both be active"),
+        "{s}"
+    );
+}

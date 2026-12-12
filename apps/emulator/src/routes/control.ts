@@ -1,6 +1,7 @@
 // control.ts — the "CA" designated-authority cluster (caNNN.backblaze.com).
 // Account, licensing, host identity, key registration, version gate.
 
+import { createPublicKey } from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import * as store from '../lib/store.ts';
@@ -11,6 +12,15 @@ function auth(req: Request): store.Account | null {
   const body = req.body as Record<string, unknown> | undefined;
   const token = (req.get('x-bz-auth') || req.get('authorization') || body?.bz_v5_auth_token || body?.auth_token) as string | undefined;
   return token ? store.accountByToken(token) : null;
+}
+
+/** True when `pem` is the SPKI public key registered for the account (set_pek). */
+function keyIsRegistered(acct: store.Account, pem: string | undefined): boolean {
+  if (!acct.pek || !pem || pem.length > 4096) return false;
+  try {
+    const der = (k: string): Buffer => createPublicKey(k).export({ type: 'spki', format: 'der' }) as Buffer;
+    return der(pem).equals(der(acct.pek));
+  } catch { return false; }
 }
 
 const xmlEsc = (v: unknown): string => String(v ?? '').replace(/[&<>"']/g, c =>
@@ -89,15 +99,25 @@ r.post('/api/host_testimony', (req: Request, res: Response) => {
 // POST /api/sync_host_info — mints the session token + upload target; also the clock gate.
 // Real envelope is <content><response result="true" .../></content>. The attribute set is the one
 // 10.0.2+ clients read by XPath (/content/response/@…, docs/protocol/client-revisions.md §4.4) plus the
-// upload fields from the live capture (docs/protocol/capture-log.md §3). Production authenticates this call by
-// the registered hguid alone (bzchk="1234", no user secret), so a known hguid is accepted without a
-// token. Values for renewal_fail_* and bzgeoloc are placeholders: only the names are known.
+// upload fields from the live capture (docs/protocol/capture-log.md §3). Values for
+// renewal_fail_* and bzgeoloc are placeholders: only the names are known.
+//
+// TRUST MODEL (legacy stand-in surface; the multipart route in live.ts is the one that models
+// production). A caller is accepted with a signed-in account token, OR with the host id AND the
+// public key registered for that host's account (JSON field `bzpostp` or `public_key`, SPKI PEM).
+// The host id alone is NOT enough: production P2 and P12 (docs/approach/protocol-parity.md) show
+// the host id and the public key travel together. Do not read the key as proof that the original
+// device is present: a public key can be copied, so a leaked installation (id + public key) can
+// resume writes (docs/approach/backblaze-security-review.md, "Host installation data can confer
+// write access"). Production's own check is not observable; this one is MODELLED. Keep this
+// fixture distinct from live.ts, which also checks seeded inheritance state.
 r.post('/api/sync_host_info', (req: Request, res: Response) => {
   const b = (req.body ?? {}) as Record<string, string>;
   const hguid = b.hguid || b.hostGuid;
   const host = hguid ? store.getHost(hguid) : null;
-  const acct = auth(req) ?? (host ? store.accountById(host.accountId) : null);
-  if (!acct) return res.status(401).json({ result: 'fail' });
+  const owner = host ? store.accountById(host.accountId) : null;
+  const acct = auth(req) ?? (owner && keyIsRegistered(owner, b.bzpostp || b.public_key) ? owner : null);
+  if (!acct) return res.status(401).json({ result: 'fail', reason: 'not_authorized' });
   if (host) store.syncHost(host.hostGuid, { name: b.name || host.name, os: b.os || host.os });
   const nqhost = b.nqhost_hex ? Buffer.from(b.nqhost_hex, 'hex').toString('utf8') : (host?.name ?? '');
   const uploadUrl = process.env.BZ_B2_PUBLIC_URL || `${req.protocol}://${req.get('host')}`;

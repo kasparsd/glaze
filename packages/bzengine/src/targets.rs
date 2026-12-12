@@ -84,11 +84,12 @@ pub struct Assignment {
     pub fallback: UploadTarget,
 }
 
-/// The host of a target's URL, without scheme, path or query (it is what a log may show).
+/// The host of a target's URL, without scheme, userinfo, path or query (it is what a log may show).
 #[must_use]
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.rsplit_once('@').map_or(authority, |(_, h)| h)
 }
 
 impl TargetPool {
@@ -344,5 +345,6 @@ mod tests {
             "pod-1.example:8443"
         );
         assert_eq!(host_of("pod-2.example"), "pod-2.example");
+        assert_eq!(host_of("https://u:pw@pod-3.example/x?t=1"), "pod-3.example");
     }
 }

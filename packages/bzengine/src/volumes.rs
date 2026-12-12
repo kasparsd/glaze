@@ -365,9 +365,9 @@ pub fn collect(ix: &Index, bzdata: &Path, now_ms: i64) -> Result<Vec<Reported>> 
 
 fn save(bzdata: &Path, store_path: &Path, store: &Store) -> Result<()> {
     let io = |e: std::io::Error| Error::Other(e.to_string());
-    std::fs::create_dir_all(bzdata).map_err(io)?;
+    crate::perm::create_dir_all(bzdata).map_err(io)?;
     let json = serde_json::to_vec_pretty(store).map_err(|e| Error::Other(e.to_string()))?;
-    std::fs::write(store_path, json).map_err(io)?;
+    crate::perm::write(store_path, &json).map_err(io)?;
     Ok(())
 }
 
