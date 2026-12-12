@@ -161,6 +161,13 @@ public struct SettingsView: View {
 struct BackupPage: View {
     @ObservedObject var store: StatusStore
     let backup: BackupStatus
+
+    /// Problems other than Full Disk Access, which has its own row.
+    private var otherProblemTexts: [String] {
+        backup.activeProblems(daemonWorking: store.report?.daemon?.isWorking == true)
+            .filter { !$0.isFullDiskAccess }
+            .map { $0.text(backblaze: backup.isBackblaze) }
+    }
     let remove: () -> Void
     @State private var selectedFolder: String?
     @State private var removingFolder: String?
@@ -177,7 +184,13 @@ struct BackupPage: View {
             }
             if !backup.problems.isEmpty {
                 Section {
-                    ForEach(backup.problemTexts(daemonWorking: store.report?.daemon?.isWorking == true), id: \.self) { text in
+                    // Full Disk Access gets its own row with the way to fix it.
+                    if backup.hasPermissionProblem {
+                        NoticeRow(.attention, OverallState.needsFullDiskAccess.headline) {
+                            Button(Strings.accessMenuItem) { store.requestSetup(.fullDiskAccess) }
+                        }
+                    }
+                    ForEach(otherProblemTexts, id: \.self) { text in
                         NoticeLabel(.attention, text)
                     }
                 }

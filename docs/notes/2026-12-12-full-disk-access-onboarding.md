@@ -67,7 +67,7 @@ Not researched: Dropbox, Google Drive, iDrive, CleanMyMac, Raycast, Bartender an
   reports `full_disk_access` only on EPERM (docs/approach/macos-app.md). Keep that: the menu bar app's own
   access proves nothing. On 27.3 a folders-only grant is possible, so the probe must report *which* places
   are readable, not just yes or no.
-- **Which entry unlocks the daemon is unsettled (roadmap M3).** Apple DTS: an agent installed with
+- **Which entry unlocks the daemon is unsettled (roadmap M3).** Since M2 the daemon is an `SMAppService` agent of Glaze.app, which may make Glaze the responsible process; check this first on a real Mac. Apple DTS: an agent installed with
   `SMAppService` makes the app "the responsible code". Otherwise `AssociatedBundleIdentifiers` helps
   ([forum 756510](https://developer.apple.com/forums/thread/756510)). In Oct 2026 DTS added that this tracing
   "is rather limited" ([forum 853725](https://developer.apple.com/forums/thread/853725)). Backblaze and CCC

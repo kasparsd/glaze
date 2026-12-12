@@ -157,7 +157,7 @@ final class SMLoginServiceTests: XCTestCase {
         XCTAssertFalse(SMLoginService(bundleURL: app).isAvailable, "no plist inside")
         let dir = app.appendingPathComponent("Contents/Library/LaunchAgents")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try "x".write(to: dir.appendingPathComponent("net.glaze.bzclient.plist"), atomically: true, encoding: .utf8)
+        try "x".write(to: dir.appendingPathComponent(SMLoginService.plistName), atomically: true, encoding: .utf8)
         XCTAssertTrue(SMLoginService(bundleURL: app).isAvailable)
     }
 }

@@ -7,7 +7,12 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The LaunchAgent `service install` writes to `~/Library/LaunchAgents`.
 pub const LAUNCHD_LABEL: &str = "net.glaze.bzclient";
+/// The agent the Glaze app registers from its bundle (`SMAppService`). A label of its own: macOS
+/// keeps a background-item record per label, and a record left by a `service install` (with its
+/// on/off state) would otherwise be applied to the app's agent and block it.
+pub const APP_AGENT_LABEL: &str = "net.glaze.agent";
 pub const SYSTEMD_UNIT: &str = "glaze-bzclient.service";
 
 /// What to run and where.
@@ -214,10 +219,10 @@ pub fn restart(spec: &ServiceSpec) -> Result<bool> {
         return Ok(false);
     }
     match kind()? {
-        Kind::Launchd => run_ok(
-            "launchctl",
-            &["kickstart", "-k", &format!("gui/{}/{LAUNCHD_LABEL}", uid())],
-        )?,
+        Kind::Launchd => {
+            let label = if st.managed_by_app { APP_AGENT_LABEL } else { LAUNCHD_LABEL };
+            run_ok("launchctl", &["kickstart", "-k", &format!("gui/{}/{label}", uid())])?;
+        }
         Kind::Systemd => run_ok("systemctl", &["--user", "restart", SYSTEMD_UNIT])?,
     }
     Ok(true)
@@ -233,10 +238,18 @@ pub fn uninstall(spec: &ServiceSpec, load: bool) -> Result<bool> {
     if load {
         match kind {
             Kind::Launchd => {
-                let _ = run(
-                    "launchctl",
-                    &["bootout", &format!("gui/{}/{LAUNCHD_LABEL}", uid())],
-                );
+                let target = format!("gui/{}/{LAUNCHD_LABEL}", uid());
+                let _ = run("launchctl", &["bootout", &target]);
+                // `bootout` can return while the daemon still finishes its batch (up to
+                // ExitTimeOut). Wait until launchd has let the job go, so whatever registers the
+                // same label next (the app's SMAppService agent, a reinstall) isn't refused.
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs(u64::from(STOP_TIMEOUT_SECS) + 10);
+                while std::time::Instant::now() < deadline
+                    && run("launchctl", &["print", &target]).is_ok_and(|o| o.status.success())
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
             Kind::Systemd => {
                 let _ = run("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT]);
@@ -258,34 +271,52 @@ pub fn uninstall(spec: &ServiceSpec, load: bool) -> Result<bool> {
 #[derive(Clone, Debug)]
 pub struct ServiceStatus {
     pub path: PathBuf,
+    /// The service file exists, or (launchd) the job is loaded without one.
     pub installed: bool,
+    /// No file in `~/Library/LaunchAgents`, and the Glaze app's own agent (`APP_AGENT_LABEL`,
+    /// registered from its bundle with `SMAppService`) is loaded.
+    pub managed_by_app: bool,
     /// Whether the init system knows the service (`None` when not asked or not determinable).
     pub loaded: Option<bool>,
 }
 
-/// Whether the service file exists and, if `query`, whether the init system has it loaded.
+/// What `installed` and `managed_by_app` are, given the file and what the init system said.
+/// launchd also counts a loaded job with no file (registered by the Glaze app); systemd needs
+/// the file.
+fn resolve(kind: Kind, file_exists: bool, loaded: Option<bool>) -> (bool, bool) {
+    let by_app = kind == Kind::Launchd && !file_exists && loaded == Some(true);
+    (file_exists || by_app, by_app)
+}
+
+/// Whether the service is installed (its file, or a launchd job the app registered) and, if
+/// `query`, whether the init system has it loaded.
 ///
 /// # Errors
 /// On an unsupported OS.
 pub fn status(spec: &ServiceSpec, query: bool) -> Result<ServiceStatus> {
     let kind = kind()?;
     let path = spec.path()?;
-    let installed = path.exists();
-    let loaded = if query && installed {
+    let file_exists = path.exists();
+    // launchd is asked even without a file: the app's bundled agent has none.
+    let ask = query && (file_exists || kind == Kind::Launchd);
+    let loaded = if ask {
         let ok = match kind {
-            Kind::Launchd => run(
-                "launchctl",
-                &["print", &format!("gui/{}/{LAUNCHD_LABEL}", uid())],
-            ),
+            Kind::Launchd => {
+                // No file: the only agent there can be is the app's.
+                let label = if file_exists { LAUNCHD_LABEL } else { APP_AGENT_LABEL };
+                run("launchctl", &["print", &format!("gui/{}/{label}", uid())])
+            }
             Kind::Systemd => run("systemctl", &["--user", "is-active", SYSTEMD_UNIT]),
         };
         ok.ok().map(|o| o.status.success())
     } else {
         None
     };
+    let (installed, managed_by_app) = resolve(kind, file_exists, loaded);
     Ok(ServiceStatus {
         path,
         installed,
+        managed_by_app,
         loaded,
     })
 }
@@ -347,6 +378,20 @@ mod tests {
         assert!(u.contains("WantedBy=default.target"));
     }
 
+    #[test]
+    fn launchd_job_without_a_file_is_the_apps() {
+        // Registered by Glaze.app (SMAppService): loaded, no file in ~/Library/LaunchAgents.
+        assert_eq!(resolve(Kind::Launchd, false, Some(true)), (true, true));
+        assert_eq!(resolve(Kind::Launchd, false, Some(false)), (false, false));
+        assert_eq!(resolve(Kind::Launchd, false, None), (false, false));
+        // A file means `service install` made it, loaded or not.
+        assert_eq!(resolve(Kind::Launchd, true, Some(true)), (true, false));
+        assert_eq!(resolve(Kind::Launchd, true, Some(false)), (true, false));
+        // systemd only knows its unit file.
+        assert_eq!(resolve(Kind::Systemd, false, Some(true)), (false, false));
+        assert_eq!(resolve(Kind::Systemd, true, Some(true)), (true, false));
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn install_and_uninstall_without_loading() {
@@ -358,7 +403,8 @@ mod tests {
         };
         let path = install(&s, false).unwrap();
         assert!(path.starts_with(home.path()) && path.exists());
-        assert!(status(&s, false).unwrap().installed);
+        let st = status(&s, false).unwrap();
+        assert!(st.installed && !st.managed_by_app);
         assert!(uninstall(&s, false).unwrap());
         assert!(!path.exists());
         assert!(!uninstall(&s, false).unwrap());

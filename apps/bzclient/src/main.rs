@@ -294,6 +294,10 @@ enum Cmd {
         /// at about 5 MB, keeping one old copy as `<file>.1`. `service install` sets this.
         #[arg(long)]
         log_file: Option<PathBuf>,
+        /// Same as `--log-file <data>/logs/daemon.log`, creating the directory. For a service
+        /// definition that can't hold the user's home path (the plist inside Glaze.app).
+        #[arg(long, conflicts_with = "log_file")]
+        log_in_data: bool,
     },
     /// Stop the daemon from starting new passes (a batch in flight finishes). `resume` undoes it.
     Pause,
@@ -791,8 +795,17 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         debounce_ms,
         rescan_hours,
         log_file,
+        log_in_data,
     } = &cli.cmd
     {
+        let in_data = log_in_data.then(|| {
+            let path = daemon_log_in_data(store.root());
+            if let Some(dir) = path.parent() {
+                // A failure shows up when the daemon opens the log, with the path in the message.
+                let _ = std::fs::create_dir_all(dir);
+            }
+            path
+        });
         return run_daemon(
             &store,
             &rt,
@@ -800,7 +813,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             *upload,
             *debounce_ms,
             *rescan_hours,
-            log_file.as_deref(),
+            log_file.as_deref().or(in_data.as_deref()),
         )
         .map(|()| ExitCode::SUCCESS);
     }
@@ -2544,6 +2557,11 @@ fn access_cmd(json: bool) -> AnyResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The daemon's log under the data directory (`daemon --log-in-data`).
+fn daemon_log_in_data(data: &Path) -> PathBuf {
+    data.join("logs").join("daemon.log")
+}
+
 /// `service install|uninstall|restart|status`.
 fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
     let home = dirs::home_dir().ok_or("cannot determine the home directory")?;
@@ -2578,15 +2596,13 @@ fn service_cmd(cmd: &ServiceCmd, data_root: &Path) -> AnyResult<ExitCode> {
         }
         ServiceCmd::Status => {
             let st = service::status(&spec, true)?;
-            println!(
-                "service: {} ({})",
-                if st.installed {
-                    "installed"
-                } else {
-                    "not installed"
-                },
-                st.path.display()
-            );
+            if st.managed_by_app {
+                // No file: the app registered its agent from the plist inside its bundle.
+                println!("service: registered by the Glaze app ({})", service::APP_AGENT_LABEL);
+            } else {
+                let state = if st.installed { "installed" } else { "not installed" };
+                println!("service: {state} ({})", st.path.display());
+            }
             if let Some(loaded) = st.loaded {
                 println!("loaded: {}", if loaded { "yes" } else { "no" });
             }

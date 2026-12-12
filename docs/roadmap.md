@@ -72,7 +72,7 @@ outside work (captures, accounts, Apple enrolment).
 | # | Item | Priority | Complexity | Status | Notes |
 |---|---|---|---|---|---|
 | M1 | Developer ID signing, hardened runtime, notarization, staple, DMG | P0 | M | Open (owner) | Ad-hoc signing today; Gatekeeper blocks downloads |
-| M2 | `SMAppService` login item from a plist in the bundle; `AssociatedBundleIdentifiers` | P0 | M | Built, live check open | The app registers `Contents/Library/LaunchAgents/net.glaze.bzclient.plist` with `SMAppService.agent` (`GlazeCore/LoginService.swift`); an older `~/Library/LaunchAgents` install is removed first; outside a bundle it falls back to `service install`. Not yet seen in Login Items on a real Mac |
+| M2 | `SMAppService` login item from a plist in the bundle; `AssociatedBundleIdentifiers` | P0 | M | Built, live check open | The app registers `Contents/Library/LaunchAgents/net.glaze.agent.plist` with `SMAppService.agent` (`GlazeCore/LoginService.swift`); an older `~/Library/LaunchAgents` install is removed first; outside a bundle it falls back to `service install`. Not yet seen in Login Items on a real Mac |
 | M3 | Confirm on a clean Mac which binary needs Full Disk Access; fix the hint | P0 | S | Open | Needs real hardware |
 | M4 | Runner: timeout and terminate on cancel | P1 | S | Done `5c31f77` | |
 | M5 | `os.Logger` logging; keep decode errors | P1 | S | Done `5c31f77` | |

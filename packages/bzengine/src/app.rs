@@ -340,7 +340,13 @@ pub fn evaluate_health(index: &Index, inputs: HealthInputs<'_>) -> Result<Health
     if let Some(detail) = index.done_alert()? {
         conditions.push(("bzdone", detail));
     }
-    if inputs.registered && !inputs.sources.is_empty() && inputs.full_disk_access == Some(false) {
+    // Only when a chosen folder reaches protected data (the home folder, ~/Library, the Photos
+    // library): Documents or a drive back up the same with or without it.
+    let reaches_protected = match crate::privacy::dirs_home() {
+        Some(home) => crate::privacy::sources_need_full_disk_access(inputs.sources, &home),
+        None => !inputs.sources.is_empty(),
+    };
+    if inputs.registered && reaches_protected && inputs.full_disk_access == Some(false) {
         conditions.push((
             "full_disk_access",
             "Full Disk Access is off, so protected data (Mail, Messages, Safari) is skipped: \
@@ -675,7 +681,8 @@ mod tests {
     #[test]
     fn moved_and_full_disk_access_are_their_own_conditions() {
         let ix = Index::open_in_memory().unwrap();
-        let sources = vec!["/src".to_string()];
+        // The home folder holds Mail and Messages; a folder of documents doesn't need it.
+        let sources = vec!["/".to_string()];
         let mut i = inputs(1_000_000, 900);
         i.machine_moved = true;
         i.full_disk_access = Some(false);
@@ -692,6 +699,11 @@ mod tests {
         }
         let mut i = inputs(1_000_000, 900);
         i.full_disk_access = Some(false);
+        assert!(!kinds(&evaluate_health(&ix, i).unwrap()).contains(&"full_disk_access"));
+        let documents = vec!["/Volumes/Work/Documents".to_string()];
+        let mut i = inputs(1_000_000, 900);
+        i.full_disk_access = Some(false);
+        i.sources = Box::leak(documents.into_boxed_slice());
         assert!(!kinds(&evaluate_health(&ix, i).unwrap()).contains(&"full_disk_access"));
     }
 

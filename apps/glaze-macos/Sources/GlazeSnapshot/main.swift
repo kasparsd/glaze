@@ -390,6 +390,15 @@ let fixtureToken = "PSS14ZnWQjH7bUqvRkM9e2xTcPd8LsYfNa3GhVyDz5CtXoBw6EiKrAu1SmJ"
         captureWindow(SettingsView(store: store, height: 900), title: "Glaze Settings",
                       size: NSSize(width: 720, height: 900), name: name, dark: false, resizable: false)
     }
+    // Full Disk Access as its own notice with the button that fixes it, light and dark.
+    if let access = fixtures.first(where: { $0.0 == "full-disk-access" }) {
+        for dark in [false, true] {
+            let store = StatusStore(report: access.1, fetchError: access.2, now: { now })
+            captureWindow(SettingsView(store: store, height: 620), title: "Glaze Settings",
+                          size: NSSize(width: 720, height: 620), name: "settings-backups-access" + (dark ? "-dark" : ""),
+                          dark: dark, resizable: false)
+        }
+    }
     let updateStates: [(String, UpdateController, String, Bool)] = [
         ("settings-updates", updater(), "0.1.0 (412)", false),
         ("settings-updates-dark", updater(.available(offer)), "0.1.0 (412)", true),

@@ -25,7 +25,9 @@ public protocol LoginServiceRegistering: Sendable {
 }
 
 public struct SMLoginService: LoginServiceRegistering {
-    public static let plistName = "net.glaze.bzclient.plist"
+    /// Its own label, not `service install`'s `net.glaze.bzclient`: macOS keeps a background-item
+    /// record per label, and an old record's state would be applied to this agent and block it.
+    public static let plistName = "net.glaze.agent.plist"
     private let bundleURL: URL
 
     public init(bundleURL: URL = Bundle.main.bundleURL) { self.bundleURL = bundleURL }

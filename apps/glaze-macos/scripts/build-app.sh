@@ -84,12 +84,12 @@ xcrun actool "$HERE/Resources/AppIcon.icon" --app-icon AppIcon --compile "$APP/C
 # System Settings lists it under Glaze. No log path: a bundled plist can't hold the user's home;
 # `daemon --log-in-data` writes <data>/logs/daemon.log. Must exist before signing.
 mkdir -p "$APP/Contents/Library/LaunchAgents"
-cat > "$APP/Contents/Library/LaunchAgents/net.glaze.bzclient.plist" <<PLIST
+cat > "$APP/Contents/Library/LaunchAgents/net.glaze.agent.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>net.glaze.bzclient</string>
+  <key>Label</key><string>net.glaze.agent</string>
   <key>BundleProgram</key><string>Contents/Resources/bzclient</string>
   <key>ProgramArguments</key>
   <array>
@@ -108,7 +108,7 @@ cat > "$APP/Contents/Library/LaunchAgents/net.glaze.bzclient.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-plutil -lint "$APP/Contents/Library/LaunchAgents/net.glaze.bzclient.plist"
+plutil -lint "$APP/Contents/Library/LaunchAgents/net.glaze.agent.plist"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

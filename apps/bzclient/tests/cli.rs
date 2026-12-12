@@ -1019,6 +1019,33 @@ fn second_daemon_on_the_same_data_dir_is_refused() {
     first.wait().unwrap();
 }
 
+#[test]
+fn daemon_log_in_data_logs_under_the_data_dir() {
+    let state = tempdir().unwrap();
+    let mut d = std::process::Command::new(assert_cmd::cargo::cargo_bin("bzclient"))
+        .arg("--data")
+        .arg(state.path())
+        .args(["daemon", "--log-in-data"])
+        .spawn()
+        .unwrap();
+    let log = state.path().join("logs/daemon.log");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let text = loop {
+        let t = std::fs::read_to_string(&log).unwrap_or_default();
+        if t.contains("daemon: started") || std::time::Instant::now() > end {
+            break t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    d.kill().unwrap();
+    d.wait().unwrap();
+    assert!(text.contains("daemon: started"), "{text:?}");
+
+    // One place for the log: the two flags exclude each other.
+    let s = out(bz(state.path()).args(["daemon", "--log-in-data", "--log-file", "x.log"]));
+    assert!(s.contains("cannot be used with"), "{s}");
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn service_install_writes_the_service_file_and_uninstall_removes_it() {
@@ -1030,8 +1057,10 @@ fn service_install_writes_the_service_file_and_uninstall_removes_it() {
         c
     };
 
+    // On macOS this also asks launchd, which may hold a real job of the same label on a
+    // developer's Mac ("registered by the Glaze app"): only a file means "installed".
     let s = out(&mut svc(&["status"]));
-    assert!(s.contains("not installed"), "{s}");
+    assert!(!s.contains("service: installed"), "{s}");
 
     let s = out(&mut svc(&["install", "--no-load"]));
     assert!(s.contains("installed"), "{s}");

@@ -94,8 +94,7 @@ Every step of the setup flow, plus the same window reused for resuming setup, ch
 | ![Sign in](mocks/macos/setup/signin.png)<br>Sign in | ![Wrong password](mocks/macos/setup/password-error.png)<br>Wrong password | ![Verification code](mocks/macos/setup/code.png)<br>Verification code |
 | ![Texted code](mocks/macos/setup/code-sms.png)<br>Texted code | ![Wrong code](mocks/macos/setup/code-error.png)<br>Wrong code | ![Recovery key](mocks/macos/setup/recovery-key.png)<br>Recovery key |
 | ![Folders](mocks/macos/setup/folders.png)<br>Folders | ![Finishing](mocks/macos/setup/finishing.png)<br>Finishing | ![Finish setup (resume at folders)](mocks/macos/setup/finish-folders.png)<br>Finish setup (resume at folders) |
-| ![Choose Folders…](mocks/macos/setup/edit-folders.png)<br>Choose Folders… | ![New Recovery Key… (warning)](mocks/macos/setup/new-key-intro.png)<br>New Recovery Key… (warning) | ![New Recovery Key (shown)](mocks/macos/setup/new-key.png)<br>New Recovery Key (shown) |
-| ![New Recovery Key (with engine warning)](mocks/macos/setup/new-key-warning.png)<br>New Recovery Key (with engine warning) |  |  |
+| ![New Recovery Key… (warning)](mocks/macos/setup/new-key-intro.png)<br>New Recovery Key… (warning) | ![New Recovery Key (shown)](mocks/macos/setup/new-key.png)<br>New Recovery Key (shown) | ![New Recovery Key (with engine warning)](mocks/macos/setup/new-key-warning.png)<br>New Recovery Key (with engine warning) |
 
 ### Restore Files window · Implemented
 
