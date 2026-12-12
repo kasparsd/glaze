@@ -64,6 +64,8 @@ outside work (captures, accounts, Apple enrolment).
 | E18 | Dependency upgrades: `rsa` 0.10 (Marvin, RUSTSEC-2023-0071), `rusqlite` 0.41 (SQLite CVE, RUSTSEC-2026-0459; needs Rust 1.89), replace `chrono` (unmaintained, RUSTSEC-2026-0543); thiserror 2, notify 8, rand 0.9; dedupe windows-sys | P1 | M | Open | Ignored in `deny.toml` with reasons until done; `rsa` 0.10 touches every seal/unseal path |
 | E19 | Symlink policy: decide, then record links as links; show skipped links | P2 | S + M | Open | Decision first |
 | E20 | MSRV 1.88 (declared 1.80 was false) + CI job; `cargo deny` | P2 | S | Done `97da25d` | |
+| E21 | E2E scenario: a takeover that meets files it can't read publishes no `-` lines for them, and they stay restorable | P0 | S | Open | The rule is in `scan.rs` ("unreadable is not deleted"); pin it before the Windows service work moves code. Runs on macOS, Linux and Windows |
+| E22 | After a takeover, warn when inherited paths sit under another user's home folder that this daemon can't read | P1 | S | Open | Turns the macOS accepted difference ([protocol-parity.md](approach/protocol-parity.md#accepted-differences)) into something visible instead of left to chance |
 
 ### macOS app and distribution
 
@@ -88,6 +90,37 @@ outside work (captures, accounts, Apple enrolment).
 | M17 | Snapshot image diffs in CI; view-model tests for `GlazeUI` | P2 | M | Open | |
 | M18 | Verify on real macOS 13–26, Intel and Apple silicon; live menu bar capture | P0 | M | Open | Never done |
 | M19 | Docs drift: `docs/apps/macos.md`, BackblazeKit README | P2 | S | Done `5c31f77` | Still says "Restore a File…": `docs/apps/client-apps.md`, `apps/mocks/README.md` |
+
+### Windows app
+
+Plan: [windows-app.md](approach/windows-app.md). WinUI 3 in C# on .NET 10, the Rust daemon as a
+LocalSystem service (decided 2026-12-12), signed MSI. These follow the Mac; none blocks it.
+
+| # | Item | Priority | Complexity | Status | Notes |
+|---|---|---|---|---|---|
+| W1 | Groundwork: data dir `C:\ProgramData\Glaze` with ACLs, DPAPI sealing, OneDrive placeholders never hydrated, Windows e2e scenarios (locked file, long path, junction loop, placeholder) | P2 | M | Open | Needs P2 (Windows CI green) first |
+| W2 | Service: `bzclient daemon --service` (`windows-service` crate), `status.json`, control codes for pause/resume/Back up now, `service install`, service tests as a standard user | P2 | M | Open | The smaller service: no full pipe ([windows-app.md](approach/windows-app.md#the-smaller-service)) |
+| W3 | `apps/glaze-windows`: `Glaze.Core` and the tray flyout, menu, tooltip and toast from fixtures | P2 | M | Open | Can start now, alongside W1 and W2 |
+| W4 | Takeover and setup on Windows through UAC (`inherit`, `signin --json`, recovery key, folders) | P2 | M | Open | |
+| W5 | Release: WiX MSI x64 and ARM64, WinSparkle, SignPath signing, winget | P2 | M | Open | Needs a `LICENSE` file and P4 |
+| W6 | VSS for locked files | P2 | L | Open | Capture when the official client takes snapshots first |
+| W7 | App window: Overview, Restore over a restore-only pipe, Activity, Settings | P3 | L | Open | |
+
+### Supporter licenses
+
+Plan: [licensing.md](approach/licensing.md). Voluntary $9/year Personal and $18/year Family
+licenses, nothing enforced. Stripe Managed Payments takes payments (Stripe is the merchant of
+record); a Cloudflare Worker issues Ed25519-signed tokens the app checks offline; Polar.sh is
+the fallback if our account can't use Managed Payments.
+
+| # | Item | Priority | Complexity | Status | Notes |
+|---|---|---|---|---|---|
+| L1 | Token format, signing key, `conformance/license/` vectors, Swift verifier and state machine | P2 | S | Open | |
+| L2 | `apps/license-server`: Worker, D1, Stripe adapter with Managed Payments, `/buy`, `/thanks`, webhook, email | P2 | M | Open | Needs a domain and Managed Payments turned on for our Stripe account |
+| L3 | macOS Settings › License, `glaze://license` URL scheme, refresh, menu line; mocks | P2 | M | Open | Needs L1 |
+| L4 | `/recover` and `/manage` email links | P2 | S | Open | |
+| L5 | Polar adapter, only if Managed Payments isn't available to us | P3 | M | Open | Fallback; nothing else in the plan changes |
+| L6 | `glaze-license` Rust crate and `bzclient license status --json` for Windows | P3 | S | Open | |
 
 ### Proof, process and repo
 

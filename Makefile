@@ -1,4 +1,4 @@
-.PHONY: help mac-build mac-run mac-test mac-snapshots mac-dev rust-test
+.PHONY: help mac-build mac-run mac-test mac-snapshots mac-dev rust-test win-ip win-ssh win-sync
 
 MAC := apps/glaze-macos
 APP := $(MAC)/build/Glaze.app
@@ -24,3 +24,14 @@ mac-snapshots: ## Refresh apps/glaze-macos/snapshots
 
 rust-test: ## Rust workspace tests
 	cargo test --workspace
+
+WINVM := tools/windows-vm/win.sh
+
+win-ip: ## Address of the Windows dev VM (tools/windows-vm)
+	@$(WINVM) ip
+
+win-ssh: ## PowerShell in the Windows dev VM
+	$(WINVM) ssh
+
+win-sync: ## Copy this checkout to C:\glaze in the Windows dev VM
+	$(WINVM) sync

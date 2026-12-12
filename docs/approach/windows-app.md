@@ -16,8 +16,8 @@ macOS app is the source of truth for states, wording and flows
 | UI framework | **WinUI 3** (Windows App SDK 2.x, stable channel) in **C# on .NET 10 LTS** | The platform vendor's own native UI stack; the only one that gives Windows 11 Settings-style controls without drawing them |
 | Engine | The existing Rust `bzclient.exe`, bundled; the app holds no backup logic | [one-engine.md](one-engine.md); same contract as macOS |
 | App ↔ engine | The macOS JSON contract, unchanged (`status --all --json`, `signin --json`, `ls --json`, …) | One contract, two apps, shared test fixtures |
-| Where the daemon runs | **Proposed: a Windows service** (LocalSystem) running `bzclient daemon`; the app runs unelevated in the user session | VSS for locked files, reads every user's files like the official `bzserv`, takeover needs admin anyway. Open decision, see [below](#the-daemon-a-service-or-a-per-user-process) |
-| Packaging | **Signed MSI** built with WiX Toolset (open source), per-machine; portable `bzclient.exe` zip for CLI users | A service needs an elevated install; MSI `ServiceControl` handles service stop/start on upgrade |
+| Where the daemon runs | **A Windows service** (LocalSystem) running `bzclient daemon`, in its smaller form: status file, service control codes, UAC for admin commands. No per-user mode. The app runs unelevated in the user session | Decided 2026-12-12, see [below](#the-daemon-a-windows-service-decided-2026-12-12) |
+| Packaging | **Signed MSI** built with WiX Toolset (open source), per-machine; portable `bzclient.exe` zip for CLI users | The service needs a per-machine install; MSI `ServiceInstall` / `ServiceControl` register it and stop and start it on upgrade |
 | Updates | WinSparkle reading the same appcast as Sparkle on macOS; winget manifest each release | Already recommended in [app-updates.md](app-updates.md#windows); one release feed |
 | Architectures | **x64 and ARM64**, both native | Windows on ARM laptops are common now; a Mac developer's Windows VM is ARM64 |
 | Minimum OS | Windows 10 22H2 (19045) and Windows 11 | Many Backblaze households still run 10; the Windows App SDK supports it and Mica falls back on its own |
@@ -71,43 +71,63 @@ as `AGENTS.md` rule 6 requires. The right-click menu is a WinUI `MenuFlyout`. We
 200 lines against `Shell_NotifyIcon` ourselves rather than depend on H.NotifyIcon. Revisit that
 if the Windows App SDK adds a tray API.
 
-## The daemon: a service or a per-user process
+## The daemon: a Windows service (decided 2026-12-12)
 
-This is the one decision that changes the engine, the installer and the CLI contract. Decide it
-first.
+**Decision.** `bzclient daemon` runs as a Windows service under LocalSystem from the first
+release. There is no per-user mode. The tray app always runs unelevated in the user's session.
 
-| | Windows service (LocalSystem) | Per-user process at sign-in |
+### Why
+
+1. **The install needs admin anyway.** The lead use is taking over from the official client:
+   stopping and disabling `bzserv` and reading `C:\ProgramData\Backblaze\bzdata`. A per-user
+   daemon would not spare the first user a UAC prompt.
+2. **A per-user daemon backs up less than the client it replaces.** The official `bzserv` runs as
+   a service. A per-user process can't read other users' folders or locked files (Outlook `.pst`,
+   databases), and it uploads nothing while nobody is signed in. The engine already keeps
+   unreadable files from being published as deleted (`scan.rs`, "unreadable is not deleted"), so
+   nothing would be lost on the server. But a family PC would read "Needs attention" from the
+   first day after a switch.
+3. **Switching later costs more than starting here.** The data dir, installer scope and every
+   existing install would all have to move from per-user to per-machine.
+4. **One model, not two.** Duplicati offers both a tray-hosted engine and a service. Its forum
+   shows the cost: two engines on two ports, and users unsure which one the tray shows.
+
+What other backup apps do, for reference: Backblaze, CrashPlan, Carbonite, IDrive and Veeam Agent
+run a service with a per-user tray app. Duplicati offers both modes. KopiaUI and the sync apps
+(OneDrive, Dropbox) run per-user. Every whole-machine product is in the first group.
+
+### The smaller service
+
+The service doesn't carry every CLI command over a named pipe. Each need gets the simplest
+Windows mechanism that is safe for it, so the JSON contract and CLI commands the macOS app uses
+stay as they are:
+
+| Need | Mechanism | Size |
 |---|---|---|
-| Matches | The official client (`bzserv.exe` runs as a service) | macOS (LaunchAgent) and Linux (systemd user unit) |
-| Locked files (Outlook `.pst`, databases) | VSS snapshots, like the official client | Unreadable: shown as Needs attention |
-| Other users' files on the PC | Readable | Unreadable. After a takeover, files the official client used to back up would show as unreadable |
-| Runs when nobody is signed in | Yes | No |
-| Takeover of an official install | Same privilege as `bzserv`: stop it, read `C:\ProgramData\Backblaze\bzdata` | Needs a one-off elevated helper anyway |
-| Install | MSI, per-machine, UAC once | No admin needed |
-| Engine work | Large: service host, named-pipe control channel, restore that writes as the user, not SYSTEM | Small: a Task Scheduler logon task in `service.rs` |
-| Data dir | `C:\ProgramData\Glaze`, ACL SYSTEM + Administrators; secrets sealed with DPAPI (machine scope) | `%LOCALAPPDATA%\Glaze`; secrets with DPAPI (user scope) |
+| Status | The service writes `status.json` (the `status --all --json` document) atomically into a folder users can read. Unelevated `bzclient status --all --json` reads it and prints it unchanged. Backblaze's tray works much the same way, from files in `bzdata` | S |
+| Pause, resume, Back up now | Service control codes in the user-defined range (128–255). The service's security descriptor lets interactive users send `SERVICE_USER_DEFINED_CONTROL` and nothing else. `bzclient pause` / `resume` / `backup --all` send them when the service is installed | S |
+| Setup, sign-in, folders, recovery key, remove, takeover, Open at login | The app starts `bzclient` elevated (`ShellExecute` with `runas`; one UAC prompt). The elevated process writes the data dir directly, as the CLI does on macOS, and signals the service to reload. `signin --json` keeps its JSON-lines dialogue over the elevated child's stdin and stdout | S |
+| Browse and restore | First release: elevated `bzclient ls --json` / `restore`, writing only to the path the user picked. Later: a named pipe used only for `ls` and streaming file contents to an unelevated `bzclient`, which writes the file as the user | S, then M |
+| Locked files | VSS snapshots, taken only when a file is locked. Its own phase | M–L |
+| Service host and install | The `windows-service` crate (MIT/Apache) for the service main, stop and pre-shutdown and power events. The WiX MSI declares the service (delayed auto-start, restart on failure); `bzclient service install` does the same for CLI-only users | M |
 
-**Proposed: the service.** Glaze's first job is replacing the official client. On Windows that
-client backs up locked files and every user's files. A per-user daemon would quietly cover less.
-That breaks the data-safety rule unless unreadable files are never treated as deleted, which has
-to be checked either way.
+The total is M, against L for the full pipe design.
 
-Consequences if the service is chosen:
+### Rules that hold regardless
 
-- `bzclient service install` on Windows registers `GlazeService` (delayed auto-start, recovery:
-  restart on failure, low IO and CPU priority) running `bzclient daemon --service`.
-- A named pipe `\\.\pipe\glaze-<version>` carries the commands the app sends today as CLI calls.
-  Its ACL admits Administrators and the user who set Glaze up. The **CLI keeps the same JSON
-  contract**: unelevated, `bzclient status --all --json` asks the service over the pipe instead of
-  reading the data dir. The app and the e2e tests can't tell the difference.
-- **Restore never writes as SYSTEM.** The service streams the file to the unelevated `bzclient`,
-  and that process writes it to the destination. Otherwise a restore could write into another
-  user's folder.
-- Pause, resume and Back up now are open to the pipe's users. Remove backup, takeover and recovery
-  key rotation require an elevated client.
-
-If the per-user process is chosen instead, the app is unchanged. Only `service.rs` gains a Task
-Scheduler kind. The VSS and multi-user rows move to "Not built yet" in the design doc.
+- **The tray app never runs elevated.** Elevated processes can't send toasts, and an elevated UI is
+  attack surface. Only short-lived `bzclient` children are elevated, and only for the commands above.
+- **Restore never writes as SYSTEM anywhere but the path the user chose.** While restore runs
+  elevated it refuses a destination that exists or that resolves through a link elsewhere. The pipe
+  phase removes elevation from restore altogether.
+- **Unreadable is never deleted.** A cross-platform e2e test pins this (roadmap E21).
+- **Secrets stay SYSTEM-only.** The data dir is `C:\ProgramData\Glaze`: SYSTEM and Administrators
+  have full control and nobody else can read it. Keys are sealed with DPAPI (machine scope). Only
+  the `status` folder is readable by Users, and it holds nothing secret: paths, counts and health.
+- **Running as SYSTEM changes some defaults.** `%USERPROFILE%` and mapped network drives are not
+  the user's. OneDrive placeholders read by another account fail with a cloud-provider error
+  instead of downloading; handle that as "not downloaded", never as unreadable or deleted. Toasts
+  come from the tray app, which watches `status.json`.
 
 ## Project layout
 
@@ -149,12 +169,14 @@ These are Rust changes. They belong in `bzengine`, not in the app.
 | Item | Why |
 |---|---|
 | Windows CI green again (roadmap P2: "Windows Rust tests paused") | Nothing below can be trusted until `cargo test` passes on `windows-latest` |
-| `service.rs`: a Windows kind (service or logon task, per the decision above) | `bzclient service install` only knows launchd and systemd today |
-| Data dir default on Windows (`%ProgramData%\Glaze` or `%LOCALAPPDATA%\Glaze`, not `~/.bzclient`) | Windows conventions; ACLs |
-| Secrets at rest sealed with DPAPI | The equivalent of Keychain or Credential Manager for the engine's own files |
+| Unreadable-is-not-deleted e2e scenario, all platforms (roadmap E21) | The rule exists in `scan.rs`; a takeover that meets files it can't read must never publish `-` lines for them. Pin it before the service work moves code around |
+| Service host: `bzclient daemon --service` on the `windows-service` crate; `service.rs` Windows kind registers it with the security descriptor above (roadmap W2) | `bzclient service install` only knows launchd and systemd today |
+| `status.json` written by the daemon on every state change; unelevated `status --all --json` reads it when the service is installed (W2) | The tray app's only source of state; no pipe needed |
+| Service control codes for pause, resume and Back up now; the CLI sends them (W2) | Also closes roadmap E6 on Windows: Back up now becomes a daemon trigger, not a child process |
+| Data dir `C:\ProgramData\Glaze` with its ACL, a Users-readable `status` folder, DPAPI machine-scope sealing for keys (W1) | Secrets readable only by SYSTEM and Administrators |
 | **OneDrive and other cloud placeholders**: never hydrate a file with `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` by accident; back them up only through the planned OneDrive source budget | A scan that reads placeholders downloads the user's whole OneDrive. That is a resource bug and a support disaster |
 | Reparse points and junctions (`C:\Users\x\Application Data` loops), case-insensitive renames, long paths, alternate data streams (skip, as the official client does: verify) | Windows-only filesystem behaviour |
-| VSS snapshot reads (service model only) | Locked files |
+| VSS snapshot reads, only for files that fail to open with a sharing violation (W6) | Locked files. When the official client uses VSS is UNKNOWN: capture it first |
 | Low-priority IO and CPU (`PROCESS_MODE_BACKGROUND_BEGIN`, EcoQoS) and respecting Energy saver | The "far less CPU" promise, Windows-style |
 | Windows `bz_done` / path format captures where not yet verified | Takeover on Windows passed on production (roadmap B4, machine 2). Any further path or volume detail must come from a capture of the official Windows client, not a guess |
 
@@ -184,6 +206,12 @@ Four layers. Each runs in CI on every PR; nothing touches Backblaze production.
      Font rendering and DPI make pixel diffs flaky. `AGENTS.md` rule 8 still applies: a person looks at them.
    - drives setup end to end (fake challenge → code → recovery key → folders) using keyboard
      only, so `Enter`/`Esc` default and cancel buttons are proven.
+
+**Service tests.** GitHub's Windows runners run as an administrator, so the e2e job installs the
+service for real. It creates a standard local user (`net user`) and, as that user, checks that
+`bzclient status --all --json` works, that pause and resume work, and that reading the data dir,
+stopping the service and every admin command are refused. It also asserts that a restore run
+elevated refuses an existing destination and one reached through a junction.
 
 **Install and upgrade tests** (release candidates): install the previous release, upgrade to the
 candidate, check that the service handed over without losing a pass. Then uninstall and check that
@@ -219,19 +247,23 @@ the developer's own backup first), tray icon in the overflow on a clean profile.
 
 | Phase | Delivers | Done when |
 |---|---|---|
-| 0. Groundwork | Windows CI green on x64 and ARM64; daemon decision made; `service.rs` Windows kind; data dir; DPAPI; placeholder safety; `LICENSE`; `conformance/app-status` fixtures used by the macOS tests | `bzclient service install` runs the daemon on a clean Windows 11 VM and `npm run e2e` passes on Windows |
-| 1. Glance | `Glaze.Core`; tray icon, flyout, right-click menu, tooltip; Pause, Back up now, Open logs, Exit Glaze; Needs-attention toast | All eight states render from fixtures; UIA snapshots and Axe pass |
-| 2. Takeover and setup | Detect the official client; elevated takeover (`bzclient inherit`) with the same safety steps as macOS; new-backup setup (`signin --json`, recovery key, folders); "Keep Glaze in view" and Startup steps | A test PC switches from the official client and keeps uploading with 0 refused |
-| 3. Installer and updates | WiX MSI (x64, ARM64), service handover on upgrade, WinSparkle, SignPath signing, winget manifest | A signed release installs and upgrades itself on Windows 10 and 11 |
-| 4. Window | NavigationView: Overview, Restore (`ls --json`, versions), Activity, and the five Settings panes as the macOS app builds them | Parity with the macOS app's built surfaces |
-| 5. Windows-native extras | VSS (if the service is chosen), OneDrive source budget, Controlled folder access guidance, Energy saver, Explorer "Restore previous version…" (`IExplorerCommand`; needs sparse package identity) | Each one ships behind its own roadmap item |
+| 0. Groundwork (W1, E21, P2) | Windows CI green on x64 and ARM64; data dir, ACLs and DPAPI; placeholder safety; the unreadable-is-not-deleted scenario; `LICENSE`; `conformance/app-status` fixtures used by the macOS tests | `npm run e2e` passes on Windows |
+| 1. Service (W2) | Service host, `status.json`, control codes, `service install`; the service tests above | The service runs on a clean Windows 11 VM; a standard user can see status and pause, and nothing more |
+| 2. Glance (W3) | `Glaze.Core`; tray icon, flyout, right-click menu, tooltip; Pause, Back up now, Open logs, Exit Glaze; Needs-attention toast | All eight states render from fixtures; UIA snapshots and Axe pass |
+| 3. Takeover, setup and release (W4, W5) | Detect the official client; elevated takeover (`bzclient inherit`) with the macOS safety steps; new-backup setup (`signin --json`, recovery key, folders); "Keep Glaze in view" and Startup steps; WiX MSI (x64, ARM64), WinSparkle, SignPath signing, winget manifest; elevated restore of one file | A test PC switches from the official client and keeps uploading with 0 refused; a signed release installs and upgrades itself on Windows 10 and 11 |
+| 4. Locked files (W6) | VSS for files that fail with a sharing violation | An open Outlook `.pst` uploads; no snapshot is left behind after a crash |
+| 5. Window and restore pipe (W7) | NavigationView: Overview, Restore over the restore-only pipe (no elevation), Activity, and the five Settings panes as the macOS app builds them | Parity with the macOS app's built surfaces |
+| Later | OneDrive source budget, Controlled folder access guidance, Energy saver, Explorer "Restore previous version…" (`IExplorerCommand`; needs sparse package identity) | Each one ships behind its own roadmap item |
 
-Phases 0 and 1 can overlap: `Glaze.Core` and the flyout need only fixtures, not a working daemon.
+Phase 2 can start alongside phases 0 and 1: `Glaze.Core` and the flyout need only fixtures, not a working service.
 
 ## Still unknown: verify, don't guess
 
 - Whether the official Windows client backs up alternate data streams, and how it records
   junctions. Capture this before Glaze decides; see [protocol-parity.md](protocol-parity.md).
+- When the official Windows client takes VSS snapshots (every pass, or only for locked files), and
+  whether it backs up other users' folders by default. Capture both on a two-account test PC
+  before W6.
 - Whether the Windows App SDK adds a notification-area API. Check each 2.x release note before
   writing the Win32 wrapper.
 - Whether Native AOT with WinUI 3 and the Community Toolkit settings controls stays warning-free

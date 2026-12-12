@@ -1,0 +1,63 @@
+# Windows development VM (UTM, Apple silicon)
+
+A Windows 11 arm64 VM on the Mac for building and testing the Windows app
+([docs/approach/windows-app.md](../../docs/approach/windows-app.md)): WinUI 3 doesn't build or run on
+macOS, and Docker on a Mac can't run Windows. `bzclient.exe` alone also runs under Wine
+([bench/windows](../../bench/windows/README.md)); this VM is for everything Wine can't do.
+
+Windows installs itself, signs in to a local account, installs the UTM guest tools (network,
+display, guest agent) and the OpenSSH server with a key made on this Mac. After that the Mac drives
+it over SSH.
+
+## Create it
+
+Needs UTM 4.2 or later, a Windows 11 **arm64** ISO (any language; Microsoft's download page or
+CrystalFetch) and about 35 GB free.
+
+```sh
+mkdir -p tools/windows-vm/.build
+curl -fL -o tools/windows-vm/.build/utm-guest-tools.iso https://getutm.app/downloads/utm-guest-tools-latest.iso
+tools/windows-vm/make-unattend-iso.sh ~/Downloads/<Win11-arm64>.iso
+tools/windows-vm/create-vm.sh ~/Downloads/<Win11-arm64>.iso
+```
+
+The install takes about 30 minutes. `C:\glaze-setup.log` in the VM shows the first sign-in steps;
+`C:\glaze-setup.done` appears when they have finished.
+
+- The VM is called "Glaze Windows": 4 cores, 6 GB memory, an 80 GB disk that grows on demand,
+  shared network. `GLAZE_VM_NAME`, `GLAZE_VM_CORES`, `GLAZE_VM_MEMORY_MB` and `GLAZE_VM_DISK_MB`
+  change them.
+- The account is `glaze`, signed in automatically, because WinUI tests need a desktop session. Its
+  password is in `tools/windows-vm/.build/password` (git-ignored, this Mac only). SSH accepts only
+  the key `~/.ssh/glaze-win-vm`.
+- The edition is Pro, not activated. Windows runs unactivated with a watermark; enter a licence in
+  Settings if you have one.
+- Windows Update's automatic installs are left on; restart the VM when it asks.
+
+## Use it
+
+```sh
+make win-ip                      # the VM's address
+make win-ssh                     # PowerShell in the VM
+make win-sync                    # copy this checkout to C:\glaze (tracked + untracked, not ignored)
+tools/windows-vm/win.sh run 'cargo test -p bzengine'
+tools/windows-vm/win.sh fetch 'C:/glaze/apps/glaze-windows/snapshots' ./snapshots-from-vm
+```
+
+`sync` copies; it doesn't delete files removed on the Mac. Remove `C:\glaze` for a clean copy.
+
+## Not set up yet
+
+The developer tools (Rust with the MSVC build tools, the .NET 10 SDK, Git) are a separate step,
+added with the first Windows code. UI tests will need to run in the signed-in desktop session, not
+the SSH session; the runner for that comes with `Glaze.App.UITests`.
+
+## Files
+
+| File | What |
+|---|---|
+| `autounattend.xml.in` | Unattended install: wipes disk 0, installs Pro, local account, skips the online-account screens |
+| `glaze-setup.ps1` | First sign-in: guest tools, OpenSSH server (key only, groups by SID so any Windows language works), long paths, no sleep |
+| `make-unattend-iso.sh` | Renders the above into `.build/glaze-unattend.iso` with the SSH public key and the guest tools installer |
+| `create-vm.sh` | Creates the VM through UTM's AppleScript interface and presses the "boot from CD" key |
+| `win.sh` | `ip`, `ssh`, `sync`, `run`, `fetch` |
