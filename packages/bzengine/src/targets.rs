@@ -15,9 +15,11 @@
 //!   `sync_host_info`) and ends. The batch waits for the next pass.
 //!
 //! **Not known.** Which target is a slot's fallback (the simple rule "the next target on a
-//! different pod" fits 3 of 9 passes), and which slot a batch uses (the official client has up to 4
-//! batches in flight; Glaze sends one at a time). ASSUMED here: slot `n % 4` for batch number `n`,
-//! and the fallback of slot `i` is the next target of the set that is on a different pod.
+//! different pod" fits 3 of 9 passes), and which slot a batch uses. ASSUMED here: a slot holds one
+//! batch at a time (a thread), a batch takes the next free slot after the one the previous batch
+//! took (so with one batch in flight the slots go round, `n % 4`, and with four every slot is
+//! busy), and the fallback of slot `i` is the next target of the set that is on a different pod.
+//! Glaze keeps up to 4 batches in flight, one per slot ([`TargetPolicy::slots`]).
 //!
 //! A chunk's `bz_done` line names its target's cvt, so a batch is sealed for the target it goes to
 //! ([`crate::upload::PreparedBatch::encode`]) and again for the fallback. The official client
@@ -30,8 +32,8 @@ use std::time::Instant;
 pub struct TargetPolicy {
     /// `numberOfUrlsNeeded` in `get_b1_upload_urls`. CONFIRMED: the official client asks for 4.
     pub count: u32,
-    /// Upload thread slots. CONFIRMED 4 officially; Glaze sends one batch at a time but keeps
-    /// the slots, so its sequence of targets is the official one.
+    /// Upload thread slots, which is also how many batches are in flight at most. CONFIRMED 4
+    /// officially. A slot never holds two batches, so no target gets two at once from one slot.
     pub slots: usize,
 }
 
@@ -50,11 +52,12 @@ impl TargetPolicy {
     }
 }
 
-/// A slot's two targets.
+/// A slot's two targets, and whether a batch is in flight on it.
 #[derive(Clone, Debug)]
 struct Slot {
     primary: UploadTarget,
     fallback: UploadTarget,
+    busy: bool,
 }
 
 /// The slots of the pass, built from one fetch.
@@ -62,7 +65,11 @@ struct Slot {
 pub struct TargetPool {
     policy: TargetPolicy,
     slots: Vec<Slot>,
+    /// Where the search for the next free slot starts: the one after the last taken.
     next: usize,
+    /// Which set the slots come from. A batch that was sent on an earlier set must not swap or
+    /// free a slot of the current one.
+    epoch: u64,
     fetches: usize,
     fetched_at: Option<Instant>,
 }
@@ -71,6 +78,8 @@ pub struct TargetPool {
 #[derive(Clone, Debug)]
 pub struct Assignment {
     pub slot: usize,
+    /// The set this slot belongs to; give it back to [`TargetPool::release`].
+    pub epoch: u64,
     pub primary: UploadTarget,
     pub fallback: UploadTarget,
 }
@@ -89,6 +98,7 @@ impl TargetPool {
             policy: policy.sane(),
             slots: Vec::new(),
             next: 0,
+            epoch: 0,
             fetches: 0,
             fetched_at: None,
         }
@@ -125,6 +135,7 @@ impl TargetPool {
         self.fetches += 1;
         self.fetched_at = Some(Instant::now());
         self.next = 0;
+        self.epoch += 1;
         self.slots.clear();
         if set.is_empty() {
             return;
@@ -137,35 +148,65 @@ impl TargetPool {
                 .find(|t| t.url != primary.url)
                 .unwrap_or(&primary)
                 .clone();
-            self.slots.push(Slot { primary, fallback });
+            self.slots.push(Slot {
+                primary,
+                fallback,
+                busy: false,
+            });
         }
     }
 
-    /// The slot for the next batch (round robin) and its two targets, or `None` when a fetch is due.
+    /// Whether a batch could be taken now: the pool has a set and one of its slots is free.
+    #[must_use]
+    pub fn has_free_slot(&self) -> bool {
+        self.slots.iter().any(|s| !s.busy)
+    }
+
+    /// Slots with a batch in flight.
+    #[must_use]
+    pub fn busy_slots(&self) -> usize {
+        self.slots.iter().filter(|s| s.busy).count()
+    }
+
+    /// Take a free slot for the next batch and its two targets: the first free one at or after
+    /// the slot following the last one taken. `None` when a fetch is due or every slot is busy.
+    /// Give the slot back with [`TargetPool::release`] when the batch is resolved.
     pub fn assign(&mut self) -> Option<Assignment> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        let slot = self.next % self.slots.len();
-        self.next += 1;
-        let s = &self.slots[slot];
+        let n = self.slots.len();
+        let slot = (0..n)
+            .map(|d| (self.next + d) % n)
+            .find(|&i| !self.slots[i].busy)?;
+        self.next = slot + 1;
+        let s = &mut self.slots[slot];
+        s.busy = true;
         Some(Assignment {
             slot,
+            epoch: self.epoch,
             primary: s.primary.clone(),
             fallback: s.fallback.clone(),
         })
     }
 
-    /// The fallback accepted a batch the primary refused: the slot keeps the working target as its
-    /// primary for the rest of the pass.
-    pub fn swap(&mut self, slot: usize) {
+    /// The batch on `slot` is resolved. `swapped`: the fallback accepted what the primary
+    /// refused, so the slot keeps the working target as its primary for the rest of the pass.
+    /// A slot of an earlier set (dropped by [`TargetPool::invalidate`] or replaced by a fetch)
+    /// is ignored.
+    pub fn release(&mut self, slot: usize, epoch: u64, swapped: bool) {
+        if epoch != self.epoch {
+            return;
+        }
         if let Some(s) = self.slots.get_mut(slot) {
-            std::mem::swap(&mut s.primary, &mut s.fallback);
+            s.busy = false;
+            if swapped {
+                std::mem::swap(&mut s.primary, &mut s.fallback);
+            }
         }
     }
 
-    /// Drop the set (both attempts of a batch failed): the next batch needs a new fetch.
+    /// Drop the set (both attempts of a batch failed): the next batch needs a new fetch. Batches
+    /// still in flight finish on the targets they were given.
     pub fn invalidate(&mut self) {
+        self.epoch += 1;
         self.slots.clear();
     }
 }
@@ -173,6 +214,7 @@ impl TargetPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn set(tag: &str, n: usize) -> Vec<UploadTarget> {
         (0..n)
@@ -190,10 +232,48 @@ mod tests {
         assert!(pool.needs_fetch());
         assert!(pool.assign().is_none());
         pool.install(set("a", 4));
-        let slots: Vec<usize> = (0..10).map(|_| pool.assign().unwrap().slot).collect();
+        // One batch in flight at a time: the slots go round.
+        let slots: Vec<usize> = (0..10)
+            .map(|_| {
+                let a = pool.assign().unwrap();
+                pool.release(a.slot, a.epoch, false);
+                a.slot
+            })
+            .collect();
         assert_eq!(slots, vec![0, 1, 2, 3, 0, 1, 2, 3, 0, 1]);
         assert!(!pool.needs_fetch(), "no refresh by count or time");
         assert_eq!(pool.fetches(), 1);
+    }
+
+    #[test]
+    fn four_batches_in_flight_use_four_slots_and_a_fifth_waits() {
+        let mut pool = TargetPool::new(TargetPolicy::default());
+        pool.install(set("a", 4));
+        let held: Vec<Assignment> = (0..4).map(|_| pool.assign().unwrap()).collect();
+        assert_eq!(held.iter().map(|a| a.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let urls: HashSet<_> = held.iter().map(|a| a.primary.url.clone()).collect();
+        assert_eq!(urls.len(), 4, "no two batches in flight share a target");
+        assert!(!pool.has_free_slot());
+        assert!(pool.assign().is_none());
+        // Slot 2 frees first: the next batch takes it, not slot 0.
+        pool.release(2, held[2].epoch, false);
+        assert_eq!(pool.assign().unwrap().slot, 2);
+    }
+
+    #[test]
+    fn a_slot_of_an_older_set_cannot_swap_or_free_the_new_one() {
+        let mut pool = TargetPool::new(TargetPolicy::default());
+        pool.install(set("old", 4));
+        let stale = pool.assign().unwrap();
+        pool.invalidate();
+        pool.install(set("new", 4));
+        let fresh = pool.assign().unwrap();
+        assert_eq!(fresh.slot, 0);
+        pool.release(stale.slot, stale.epoch, true);
+        assert_eq!(pool.busy_slots(), 1, "the new set's slot 0 is still busy");
+        pool.release(fresh.slot, fresh.epoch, false);
+        let next = pool.assign().unwrap();
+        assert!(next.primary.cvt.contains("vnew"));
     }
 
     #[test]
@@ -219,9 +299,10 @@ mod tests {
         let mut pool = TargetPool::new(TargetPolicy::default());
         pool.install(set("a", 4));
         let first = pool.assign().unwrap();
-        pool.swap(first.slot);
+        pool.release(first.slot, first.epoch, true);
         for _ in 0..3 {
-            pool.assign();
+            let a = pool.assign().unwrap();
+            pool.release(a.slot, a.epoch, false);
         }
         let again = pool.assign().unwrap();
         assert_eq!(again.slot, first.slot);

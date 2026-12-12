@@ -23,6 +23,8 @@ sha1 = "0.10"
 rsa = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
+# FuturesUnordered: the batches in flight of one pass (`flight`).
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 fs2 = "0.4"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }

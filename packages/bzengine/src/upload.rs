@@ -736,7 +736,14 @@ impl UploadJob {
             completed,
             changed,
             torn,
+            permit: None,
         })
+    }
+
+    /// The planned (worst-case wire) size of batch `batch`, which a memory budget counts.
+    #[must_use]
+    pub fn planned_len(&self, batch: usize) -> usize {
+        self.plan[batch].encoded_len
     }
 }
 
@@ -773,9 +780,18 @@ pub struct PreparedBatch {
     completed: Vec<CompletedFile>,
     changed: Vec<String>,
     torn: Vec<String>,
+    /// The share of the pass's memory budget this batch holds until it is dropped
+    /// ([`crate::flight::Budget`]).
+    permit: Option<crate::flight::Permit>,
 }
 
 impl PreparedBatch {
+    /// Keep `permit` until this batch is dropped (resolved), so the reading thread cannot get
+    /// further ahead than the budget allows.
+    pub fn hold(&mut self, permit: crate::flight::Permit) {
+        self.permit = Some(permit);
+    }
+
     /// Whether anything in it is uploaded (as opposed to only recorded, or empty).
     #[must_use]
     pub fn has_upload(&self) -> bool {
@@ -787,6 +803,12 @@ impl PreparedBatch {
     #[must_use]
     pub fn has_work(&self) -> bool {
         !self.items.is_empty() || !self.dedups.is_empty()
+    }
+
+    /// The batch's own timestamp (`YYYYMMDDHHMMSS`), fixed when it was prepared.
+    #[must_use]
+    pub fn stamp(&self) -> &str {
+        &self.stamp
     }
 
     /// Paths dropped because they changed on disk since planning; they remain queued.

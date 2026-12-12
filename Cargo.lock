@@ -263,6 +263,7 @@ dependencies = [
  "chrono",
  "flate2",
  "fs2",
+ "futures-util",
  "globset",
  "hex",
  "libc",

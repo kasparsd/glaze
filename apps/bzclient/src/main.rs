@@ -410,6 +410,10 @@ struct UploadArgs {
     /// its fallback) failed. The official client ends the pass after the first.
     #[arg(long, default_value_t = 1)]
     max_failures: usize,
+    /// Batches on the wire at once, 1 to 4. The official client has up to 4 upload threads, each
+    /// with its own target, and so does Glaze by default.
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=4))]
+    batches_in_flight: u8,
     /// Send the hourly update check (`clientversion.xml`) on a Backblaze destination. Off by
     /// default: the official client attaches a report of the computer (`bzpostinfo`) to it, and
     /// Glaze does not upload that unless asked. Nothing else depends on the check.
@@ -1883,6 +1887,7 @@ fn pass(
             max_failures: args.max_failures,
             post_client_info: args.post_client_info,
             targets: bzengine::targets::TargetPolicy::default(),
+            batches_in_flight: usize::from(args.batches_in_flight),
             public_key: &public_key,
             catalog: catalog_key.as_deref().map(|key| CatalogOptions {
                 key,
@@ -1952,6 +1957,13 @@ fn pass(
                  on the next pass."
             );
         }
+    }
+    if r.peak_in_flight > 1 {
+        say!(
+            ctx,
+            "  up to {} batches were on the wire at once",
+            r.peak_in_flight
+        );
     }
     if r.batch_retries > 0 {
         say!(
