@@ -244,6 +244,8 @@ dependencies = [
  "dirs",
  "fs2",
  "hex",
+ "libc",
+ "rand 0.8.8",
  "rayon",
  "rpassword",
  "serde",
