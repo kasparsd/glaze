@@ -32,6 +32,8 @@ serde_json = "1"
 flate2 = "1"
 base64 = "0.22"
 hex = "0.4"
+# Unguessable temporary names for restored files (`restore_write`).
+rand = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

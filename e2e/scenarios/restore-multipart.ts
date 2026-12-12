@@ -14,8 +14,8 @@ function walk(dir: string, base = dir): string[] {
 
 const scenario: Scenario = {
   name: 'restore-multipart',
-  about: 'restore-account with a large (multipart) file: refused up front, no partial file; mixed selections restore the small files; local write safety (existing files, linked folders, interrupted downloads)',
-  source: 'production restore of a 200 MiB file, 2026-12-12 (20 candidates under one path; only the part model is MODELLED, see apps/emulator/src/routes/restoreapp.ts); spec section 6',
+  about: 'restore-account with a large file: put together from its parts, nothing left when a part fails; mixed selections; local write safety (existing files, linked folders, interrupted downloads)',
+  source: 'production candidate list of a 200 MiB file, 2026-12-12 (header k1_n00014 and 20 k5 lines); spec section 6',
   async run() {
     await seedSignin('default');
     const small = Buffer.from('seeded small file\n');
@@ -34,34 +34,42 @@ const scenario: Scenario = {
     const restore = async (to: string, ...paths: string[]) =>
       bz(['restore-account', '--server', URL_, '--email', 'e2e@example.test', '--computer', a!.hguid, '--to', to, ...paths], await env());
     const stats = async () => (await (await fetch(`${URL_}/debug/restore-stats`)).json()) as Array<Record<string, number | boolean>>;
-    const refusal = /this file is stored in 6 parts; multipart restore is not supported yet/;
+    const big = 'Users/seed/Big/large.bin';
+    const whole = (to: string): boolean => fs.existsSync(path.join(to, big)) && fs.readFileSync(path.join(to, big)).equals(large);
 
-    // 1. A large file alone: refused before anything is written; no file, no directory, no temporary.
+    // 1. A large file alone: put together from its parts, byte-exact.
     await resetDebug();
     let to = path.join(tmp, 'mp-large');
     let r = await restore(to, '/Users/seed/Big/large.bin');
-    check(!r.ok && refusal.test(r.out) && r.out.includes('/Users/seed/Big/large.bin'), 'a multipart file is refused with a clear message naming it', r.out);
-    check(walk(to).length === 0, 'a refused multipart file leaves no file behind, not even a first part or a temporary', walk(to).join(' '));
+    check(r.ok && whole(to) && /SHA-1 of each of 6 parts verified/.test(r.out), 'a large file restores byte-exact from its parts', r.out);
+    check(walk(to).length === 1 && Math.abs(fs.statSync(path.join(to, big)).mtimeMs - 1_700_000_200_000) < 2000, 'nothing else is left, and it carries its modification time', walk(to).join(' '));
     let s = await stats();
-    check(s.length === 1 && s[0]!.restoreSuccess === false && s[0]!.filesFailedToRestore === 1 && s[0]!.filesSuccessfullyRestored === 0, 'the restore statistics report the file as failed', JSON.stringify(s));
+    check(s.length === 1 && s[0]!.restoreSuccess === true && s[0]!.filesSuccessfullyRestored === 1 && s[0]!.bytesSuccessfullyRestored === large.length, 'the statistics report one file and its size once', JSON.stringify(s));
 
-    // 2. Mixed, small first and large first (a second path must not drop the first pick).
+    // 2. Mixed, in both orders (a second path must not drop the first pick).
     for (const order of [['/Users/seed/Documents/small.txt', '/Users/seed/Big/large.bin'], ['/Users/seed/Big/large.bin', '/Users/seed/Documents/small.txt']]) {
-      to = path.join(tmp, `mp-mixed-${order[0]!.includes('Big') ? 'large-first' : 'small-first'}`);
+      const name = order[0]!.includes('Big') ? 'large-first' : 'small-first';
+      to = path.join(tmp, `mp-mixed-${name}`);
       r = await restore(to, ...order);
       const got = path.join(to, 'Users/seed/Documents/small.txt');
-      check(!r.ok && fs.existsSync(got) && fs.readFileSync(got).equals(small), `mixed selection (${order[0]!.split('/').at(-1)} first): the small file restores byte-exact`, r.out);
-      check(refusal.test(r.out) && !fs.existsSync(path.join(to, 'Users/seed/Big')), 'mixed selection: the large file is reported and not written', r.out);
-      check(Math.abs(fs.statSync(got).mtimeMs - 1_700_000_000_123) < 2000, 'mixed selection: the small file keeps its modification time');
-      check(walk(to).length === 1, 'mixed selection: nothing else is left in the folder', walk(to).join(' '));
+      check(r.ok && whole(to) && fs.existsSync(got) && fs.readFileSync(got).equals(small) && walk(to).length === 2, `mixed selection (${name}): both files restore byte-exact`, r.out);
     }
-    s = await stats();
-    check(s.at(-1)!.filesSuccessfullyRestored === 1 && s.at(-1)!.filesFailedToRestore === 1 && s.at(-1)!.restoreSuccess === false, 'mixed selection: the statistics say one restored, one failed');
 
-    // 3. Folders holding small and large files, two paths in one run: same split.
-    to = path.join(tmp, 'mp-folders');
-    r = await restore(to, '/Users/seed/Documents', '/Users/seed/Big');
-    check(!r.ok && refusal.test(r.out) && walk(to).length === 2 && !walk(to).some((f) => f.includes('large')), 'folders: the small files restore, the large one is refused', r.out + walk(to).join(' '));
+    // 3. A part that is cut short on the way: no file under the final name and no temporary.
+    to = path.join(tmp, 'mp-cut');
+    await setFaults({ faults: [{ path: '/api/download_b1_files_from_vault', status: 200, times: 5, mode: 'truncate' }] });
+    r = await restore(to, '/Users/seed/Big/large.bin');
+    check(!r.ok && walk(to).length === 0, 'a large file with a failed part leaves nothing', r.out + walk(to).join(' '));
+    await setFaults({ faults: [] });
+
+    // Recording the list: every line is saved, nothing is downloaded.
+    await resetDebug();
+    const list = path.join(tmp, 'mp-list.txt');
+    const reported = (await stats()).length;
+    r = bz(['restore-account', '--server', URL_, '--email', 'e2e@example.test', '--computer', a!.hguid, '--save-list', list, '/Users/seed/Big/large.bin'], await env());
+    const lines = fs.existsSync(list) ? fs.readFileSync(list, 'utf8').split('\n').filter(Boolean) : [];
+    check(r.ok && lines.length === 7 && lines[0]!.split('\t')[4] === 'k1_n00006' && lines.every((l) => l.split('\t').length === 11), '--save-list writes each candidate line with all columns', r.out);
+    check((await stats()).length === reported, '--save-list reports no restore', r.out);
 
     // 4. Local write safety, through the real client.
     const docs = '/Users/seed/Documents/small.txt';

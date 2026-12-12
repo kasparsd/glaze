@@ -40,7 +40,10 @@ async function checkRestoreAndRecovery(recoveryKey: string): Promise<void> {
   check(cat?.exists_locally === true && cat.deleted_at === null, 'ls --json marks a present file as local', r.out);
   if (entry) {
     const back = path.join(tmp, 'gone-back.txt');
+    const sibling = path.join(tmp, 'gone-back.bzclient-partial');
+    fs.writeFileSync(sibling, 'already here');
     r = bz(['restore', '--profile', 'photos', entry.path, '--to', back]);
+    check(fs.existsSync(sibling) && fs.readFileSync(sibling, 'utf8') === 'already here', 'a restore leaves an existing file beside the destination alone', r.out);
     check(r.ok && fs.readFileSync(back, 'utf8') === 'second version, longer\n', 'a deleted file restores (newest version)', r.out);
     const older = path.join(tmp, 'gone-old.txt');
     const oldest = entry.versions[entry.versions.length - 1]!;

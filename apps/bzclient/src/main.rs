@@ -32,7 +32,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod restore_account;
-mod restore_write;
 
 type AnyResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -178,6 +177,9 @@ enum Cmd {
         /// file, the new file's path. Nothing is overwritten.
         #[arg(long)]
         to: Option<PathBuf>,
+        /// Save the server's list of what a restore would download, and download nothing.
+        #[arg(long, value_name = "FILE", conflicts_with = "to")]
+        save_list: Option<PathBuf>,
         /// Files or folders to restore, as the server shows them (e.g. C:\users\me\a.txt).
         paths: Vec<String>,
     },
@@ -672,6 +674,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
         computer,
         browse,
         to,
+        save_list,
         paths,
     } = cli.cmd
     {
@@ -684,6 +687,7 @@ fn run(cli: Cli) -> AnyResult<ExitCode> {
             browse,
             paths,
             to,
+            save_list,
         });
     }
     if let Cmd::Inherit {

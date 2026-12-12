@@ -4,12 +4,13 @@
 //! server-side tree, have the server build a candidate list, download each file from the vault,
 //! check it against the list's SHA-1, and write it under `--to`. It needs no local backup state.
 
-use crate::restore_write::{self, Staged, WriteError};
 use crate::{Answers, AnyResult};
+use bzengine::restore_write::{self, Staged, WriteError};
 use bzkit::live_client::restore::{Computer, RestoreSession, RestoreStats, TreeFolder};
 use bzkit::live_client::{LiveClient, LiveEndpoints};
 use bzkit::restore::Candidate;
 use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,8 @@ pub struct Args {
     pub browse: Option<String>,
     pub paths: Vec<String>,
     pub to: Option<PathBuf>,
+    /// Save the server's candidate list here and download nothing.
+    pub save_list: Option<PathBuf>,
 }
 
 fn now_ms() -> u64 {
@@ -192,9 +195,9 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
         }
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    let to =
-        a.to.as_deref()
-            .ok_or("--to <destination> is required to restore")?;
+    if a.to.is_none() && a.save_list.is_none() {
+        return Err("--to <destination> is required to restore".into());
+    }
     if a.paths.is_empty() {
         return Err("name what to restore: one or more paths (see --browse)".into());
     }
@@ -229,6 +232,20 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
         }
     }
     let urls = urls.ok_or("the server did not finish the candidate list in two minutes")?;
+    if let Some(file) = &a.save_list {
+        let mut text = String::new();
+        for u in &urls {
+            text.push_str(&rt.block_on(client.fetch_candidate_text(u))?);
+        }
+        std::fs::write(file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+        println!(
+            "saved {} candidate lines to {}; nothing was downloaded",
+            text.lines().count(),
+            file.display()
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let to = a.to.as_deref().ok_or("--to <destination> is required")?;
     let mut cands = Vec::new();
     for u in &urls {
         cands.extend(rt.block_on(client.fetch_candidates(u))?);
@@ -237,47 +254,50 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
         return Err("nothing to restore: the selection holds no files".into());
     }
 
-    let plan = plan(&cands);
     let mut st = RestoreStats {
         start_ms: start,
-        selected_files: (plan.restore.len() + plan.refused.len()) as u64,
         ..RestoreStats::default()
     };
-    st.selected_bytes = cands.iter().map(|c| c.size).sum();
     let mut failures = Vec::new();
-    // Multipart files are refused up front, before any byte is written, and say so by name.
-    for r in &plan.refused {
-        st.failed_files += 1;
-        st.failed_bytes += r.bytes;
-        eprintln!("failed {}: {}", r.path, r.message());
-        failures.push(r.path.clone());
-    }
-    for c in plan.restore {
+    for file in plan(&cands) {
+        st.selected_files += 1;
+        st.selected_bytes += file.size;
         // As the Restore App: `--to` is a folder, and each file lands under its full path.
-        let rel = relative(&c.path);
-        match fetch_one(&rt, &client, &s, &hguid, c, to, &rel) {
-            Ok((n, warn)) => {
+        let rel = relative(file.path);
+        let result = match &file.shape {
+            Ok(shape) => restore_file(to, &rel, file.size, shape, |c| {
+                fetch_chunk(&rt, &client, &s, &hguid, c)
+            }),
+            Err(why) => Err((why.clone(), false)),
+        };
+        match result {
+            Ok(warn) => {
                 let dest = to.join(&rel);
                 if let Some(w) = warn {
                     eprintln!("warning: {}: {w}", dest.display());
                 }
                 st.restored_files += 1;
-                st.restored_bytes += n;
+                st.restored_bytes += file.size;
+                let verified = match &file.shape {
+                    Ok(Shape::Parts(p)) => format!("SHA-1 of each of {} parts verified", p.len()),
+                    _ => "SHA-1 verified".into(),
+                };
                 println!(
-                    "restored {} -> {} ({n} bytes, SHA-1 verified)",
-                    c.path,
-                    dest.display()
+                    "restored {} -> {} ({} bytes, {verified})",
+                    file.path,
+                    dest.display(),
+                    file.size
                 );
             }
             Err((e, corrupt)) => {
                 st.failed_files += 1;
-                st.failed_bytes += c.size;
+                st.failed_bytes += file.size;
                 if corrupt {
                     st.corrupted_files += 1;
-                    st.corrupted_bytes += c.size;
+                    st.corrupted_bytes += file.size;
                 }
-                eprintln!("failed {}: {e}", c.path);
-                failures.push(c.path.clone());
+                eprintln!("failed {}: {e}", file.path);
+                failures.push(file.path.to_string());
             }
         }
     }
@@ -288,103 +308,150 @@ pub fn run(a: Args) -> AnyResult<std::process::ExitCode> {
     if failures.is_empty() {
         Ok(std::process::ExitCode::SUCCESS)
     } else {
-        Err(format!(
-            "{} of {} files failed",
-            failures.len(),
-            st.selected_files
-        )
-        .into())
+        Err(format!("{} of {} files failed", failures.len(), st.selected_files).into())
     }
 }
 
-/// A file the candidate list holds in several entries, or as something other than a whole file.
-/// Restoring it needs the parts put back together, and how the server lists them is not settled
-/// (see [`plan`]), so it is refused instead of guessed.
-#[derive(Debug, PartialEq, Eq)]
-struct Refused {
-    path: String,
-    /// Candidate entries the list holds for the path.
-    entries: usize,
-    bytes: u64,
+/// How one file of the candidate list is put together.
+#[derive(Debug)]
+enum Shape<'a> {
+    /// One line with the whole file.
+    Whole(&'a Candidate),
+    /// A large file's parts, in order.
+    Parts(Vec<&'a Candidate>),
 }
 
-impl Refused {
-    fn message(&self) -> String {
-        format!(
-            "this file is stored in {} parts; multipart restore is not supported yet (nothing was written for it)",
-            self.entries
-        )
-    }
+struct PlannedFile<'a> {
+    path: &'a str,
+    size: u64,
+    /// Why the file cannot be restored, when its lines are not a shape the server is known to send.
+    shape: Result<Shape<'a>, String>,
 }
 
-struct Plan<'a> {
-    restore: Vec<&'a Candidate>,
-    refused: Vec<Refused>,
+/// The chunk column `k<type>_n<hex>`: its type and number.
+fn chunk_column(c: &Candidate) -> Option<(&str, u32)> {
+    let (kind, n) = c.chunk.split_once("_n")?;
+    Some((kind, u32::from_str_radix(n, 16).ok()?))
 }
 
-/// Split the candidate list into whole files to restore and multipart files to refuse.
-///
-/// A file over 100 MiB is uploaded as 10 MiB parts, each with its own fileId and fguid
-/// (docs/protocol/spec.md section 4), and production's list for a 200 MiB file held one candidate
-/// per part under the same path (observed 2026-12-12: 20 parts of one path; the list's order, the
-/// completion record and the total size are not captured, UNKNOWN). So a path is multipart when
-/// the list holds more than one entry for it, or when an entry's chunk column is not a whole
-/// file's `k0_...`. Anything doubtful is refused: writing one part under the final name looks
-/// like a complete file.
-fn plan(cands: &[Candidate]) -> Plan<'_> {
-    let mut order: Vec<&str> = Vec::new();
-    let mut groups: std::collections::HashMap<&str, Vec<&Candidate>> = Default::default();
-    for c in cands {
-        groups
-            .entry(c.path.as_str())
-            .or_insert_with(|| {
-                order.push(c.path.as_str());
-                Vec::new()
-            })
-            .push(c);
-    }
-    let mut out = Plan {
-        restore: Vec::new(),
-        refused: Vec::new(),
-    };
-    for path in order {
-        let g = &groups[path];
-        let whole = |c: &Candidate| c.chunk.split('_').next() == Some("k0");
-        if g.len() == 1 && whole(g[0]) {
-            out.restore.push(g[0]);
-        } else {
-            out.refused.push(Refused {
-                path: path.to_string(),
-                entries: g.len(),
-                bytes: g.iter().map(|c| c.size).sum(),
-            });
+/// The parts of a large file, in order, if `lines` are exactly what production lists for one
+/// (captured 2026-12-12, spec section 6): a header `k1_n<count>` with no fguid, and lines
+/// `k5_n<0..count>`, all with one fileId and the whole file's size.
+fn parts_of<'a>(lines: &[&'a Candidate]) -> Option<Vec<&'a Candidate>> {
+    let mut head = None;
+    let mut parts = Vec::new();
+    for c in lines {
+        match chunk_column(c)? {
+            ("k1", count) if head.is_none() => head = Some((*c, count)),
+            ("k5", n) => parts.push((n, *c)),
+            _ => return None,
         }
     }
-    out
+    let (head, count) = head?;
+    parts.sort_by_key(|p| p.0);
+    let complete = count > 0
+        && parts.len() == count as usize
+        && parts.iter().enumerate().all(|(i, (n, c))| {
+            *n as usize == i && c.file_id == head.file_id && c.size == head.size
+        });
+    complete.then(|| parts.into_iter().map(|p| p.1).collect())
 }
 
-/// Download one file, check its SHA-1 and size against the candidate record, and write it under
-/// `root` without overwriting anything (see `restore_write`). The error's flag says whether the
-/// bytes came back but did not match. On success: the size and a warning if the modification time
-/// could not be set.
-fn fetch_one(
+/// Group the candidate list by path. Anything that is neither one whole file (`k0`) nor a
+/// complete set of parts is refused: writing some of it under the final name would look like a
+/// complete file.
+fn plan(cands: &[Candidate]) -> Vec<PlannedFile<'_>> {
+    let mut groups: BTreeMap<&str, Vec<&Candidate>> = BTreeMap::new();
+    for c in cands {
+        groups.entry(&c.path).or_default().push(c);
+    }
+    groups
+        .into_iter()
+        .map(|(path, lines)| {
+            let shape = match lines.as_slice() {
+                [c] if matches!(chunk_column(c), Some(("k0", _))) => Ok(Shape::Whole(c)),
+                _ => parts_of(&lines).map(Shape::Parts).ok_or_else(|| {
+                    format!(
+                        "the restore list holds {} entries that are not one whole file or a complete set of parts; nothing was written for it",
+                        lines.len()
+                    )
+                }),
+            };
+            PlannedFile {
+                path,
+                // Every line of a file carries the whole file's size.
+                size: lines[0].size,
+                shape,
+            }
+        })
+        .collect()
+}
+
+/// Download, check and write one file under `root`, overwriting nothing (see
+/// `bzengine::restore_write`). It appears under its name only when every chunk has passed its
+/// SHA-1 and the size is the listed one. A large file is held in memory one part at a time. The
+/// error's flag says whether bytes came back but did not match. On success: a warning if the
+/// modification time could not be set.
+fn restore_file(
+    root: &Path,
+    rel: &Path,
+    size: u64,
+    shape: &Shape,
+    mut fetch: impl FnMut(&Candidate) -> Result<Vec<u8>, (String, bool)>,
+) -> Result<Option<String>, (String, bool)> {
+    let werr = |e: WriteError| (e.to_string(), false);
+    let wrong_size = || {
+        (
+            "the downloaded bytes do not match the size in the candidate list".to_string(),
+            true,
+        )
+    };
+    let chunks = match shape {
+        Shape::Whole(c) => std::slice::from_ref(c),
+        Shape::Parts(p) => p.as_slice(),
+    };
+    // Before the download: a name that is taken, or a linked folder on the way, ends it here.
+    restore_write::preflight(root, rel).map_err(werr)?;
+    let mut staged = Staged::create(root, rel).map_err(werr)?;
+    let mut written = 0u64;
+    for c in chunks {
+        let data = fetch(c)?;
+        if hex::encode(Sha1::digest(&data)) != c.sha1 {
+            return Err((
+                "the downloaded bytes do not match the SHA-1 in the candidate list".into(),
+                true,
+            ));
+        }
+        written += data.len() as u64;
+        if written > size {
+            return Err(wrong_size());
+        }
+        staged.write_all(&data).map_err(werr)?;
+    }
+    if written != size {
+        return Err(wrong_size());
+    }
+    // The modification time, as the Restore App restores it (Unix ms, CONFIRMED).
+    let when = u64::from_str_radix(&chunks[0].modified, 16)
+        .ok()
+        .map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
+    Ok(staged.commit(when).map_err(werr)?.mtime_warning)
+}
+
+/// Download one chunk (a whole file, or a part) from the vault.
+fn fetch_chunk(
     rt: &tokio::runtime::Runtime,
     c: &LiveClient,
     s: &RestoreSession,
     hguid: &str,
     cand: &Candidate,
-    root: &Path,
-    rel: &Path,
-) -> Result<(u64, Option<String>), (String, bool)> {
+) -> Result<Vec<u8>, (String, bool)> {
     let plain = |e: String| (e, false);
-    let werr = |e: WriteError| plain(format!("{e} (server path {:?})", cand.path));
-    // Before the download: a name that is taken, or a linked folder on the way, ends it here.
-    restore_write::preflight(root, rel).map_err(werr)?;
     let got = rt
         .block_on(c.download_from_vault(s, hguid, &[(cand.fguid.clone(), cand.sha1.clone())]))
         .map_err(|e| plain(e.to_string()))?;
     let f = got
-        .iter()
+        .into_iter()
         .find(|f| f.fguid == cand.fguid)
         .ok_or_else(|| plain("the vault did not answer for this file".into()))?;
     if !f.ok {
@@ -395,24 +462,8 @@ fn fetch_one(
             "the vault returned the file encrypted (private encryption key): not supported".into(),
         ));
     }
-    let data = f
-        .data
-        .as_ref()
-        .ok_or_else(|| plain("the vault reply holds no file".into()))?;
-    if data.len() as u64 != cand.size || hex::encode(Sha1::digest(data)) != cand.sha1 {
-        return Err((
-            "the downloaded bytes do not match the SHA-1 or size in the candidate list".into(),
-            true,
-        ));
-    }
-    // The modification time, as the Restore App restores it (Unix ms, CONFIRMED).
-    let when = u64::from_str_radix(&cand.modified, 16)
-        .ok()
-        .map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
-    let mut staged = Staged::create(root, rel).map_err(werr)?;
-    staged.write_all(data).map_err(werr)?;
-    let done = staged.commit(when).map_err(werr)?;
-    Ok((data.len() as u64, done.mtime_warning))
+    f.data
+        .ok_or_else(|| plain("the vault reply holds no file".into()))
 }
 
 #[cfg(test)]
@@ -433,60 +484,93 @@ mod dest_tests {
         );
     }
 
-    use super::{plan, Candidate};
+    use super::{plan, restore_file, Candidate, Shape};
+    use sha1::{Digest, Sha1};
 
-    fn cand(path: &str, chunk: &str, n: u8, size: u64) -> Candidate {
+    fn line(path: &str, chunk: &str, data: &[u8], size: u64) -> Candidate {
         Candidate {
-            file_id: format!("{n:016x}"),
+            file_id: "0".repeat(16),
             chunk: chunk.into(),
-            fguid: format!("g{n}"),
-            sha1: "ab".repeat(20),
+            fguid: String::from_utf8_lossy(data).into_owned(),
+            sha1: hex::encode(Sha1::digest(data)),
             create: "0".repeat(16),
-            modified: "0".repeat(16),
+            modified: "0000018bcfe5687b".into(),
             size,
             path: path.into(),
         }
     }
 
-    #[test]
-    fn whole_files_are_restored() {
-        let l = vec![
-            cand("/a.txt", "k0_n00000", 1, 10),
-            cand("/b.txt", "k0_n00000", 2, 20),
-        ];
-        let p = plan(&l);
-        assert_eq!(p.restore.len(), 2);
-        assert!(p.refused.is_empty());
+    /// The captured shape of a large file: a header, then the parts (here out of order).
+    fn large() -> Vec<Candidate> {
+        let mut header = line("/big", "k1_n00003", b"", 11);
+        header.sha1 = String::new();
+        vec![
+            header,
+            line("/big", "k5_n00002", b"end", 11),
+            line("/big", "k5_n00000", b"one.", 11),
+            line("/big", "k5_n00001", b"two.", 11),
+        ]
     }
 
-    /// 20 parts of one path (as production listed a 200 MiB file) are one refused file, however
-    /// the parts' chunk column is spelled, and the whole files beside it still restore.
     #[test]
-    fn multipart_is_refused_and_small_files_still_restore() {
-        let mut l = vec![cand("/small.txt", "k0_n00000", 1, 43)];
-        for i in 0..20u8 {
-            l.push(cand("/large.bin", &format!("k5_n{i:05x}"), 10 + i, 10_485_760));
-        }
-        let p = plan(&l);
-        assert_eq!(p.restore.len(), 1);
-        assert_eq!(p.restore[0].path, "/small.txt");
-        assert_eq!(p.refused.len(), 1);
-        assert_eq!(p.refused[0].entries, 20);
-        assert_eq!(p.refused[0].bytes, 20 * 10_485_760);
-        assert_eq!(
-            p.refused[0].message(),
-            "this file is stored in 20 parts; multipart restore is not supported yet (nothing was written for it)"
-        );
-        // Same path repeated with whole-file chunk columns is refused too: shape unknown.
-        let l2 = vec![
-            cand("/x", "k0_n00000", 1, 5),
-            cand("/x", "k0_n00000", 2, 5),
+    fn a_large_file_is_put_together_in_part_order() {
+        let d = tempfile::tempdir().unwrap();
+        let lines = large();
+        let files = plan(&lines);
+        assert_eq!((files.len(), files[0].size), (1, 11));
+        let shape = files[0].shape.as_ref().unwrap();
+        restore_file(d.path(), Path::new("big"), 11, shape, |c| {
+            Ok(c.fguid.clone().into_bytes())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(d.path().join("big")).unwrap(), b"one.two.end");
+    }
+
+    #[test]
+    fn a_failed_part_leaves_nothing() {
+        let lines = large();
+        let files = plan(&lines);
+        let shape = files[0].shape.as_ref().unwrap();
+        // A refused part, wrong bytes, and parts that do not add up to the listed size.
+        type Fetch = fn(&Candidate) -> Result<Vec<u8>, (String, bool)>;
+        let cases: [(Fetch, u64); 3] = [
+            (
+                |c| match c.chunk.as_str() {
+                    "k5_n00001" => Err(("refused".into(), false)),
+                    _ => Ok(c.fguid.clone().into_bytes()),
+                },
+                11,
+            ),
+            (|_| Ok(b"wrong".to_vec()), 11),
+            (|c| Ok(c.fguid.clone().into_bytes()), 12),
         ];
-        assert_eq!(plan(&l2).refused.len(), 1);
-        // A lone entry that is not a whole file (a part or a reassembly record) is refused.
-        for chunk in ["k5_n00000", "k1_n00014", "k-_n-----"] {
-            let l3 = vec![cand("/y", chunk, 1, 5)];
-            assert_eq!(plan(&l3).refused.len(), 1, "{chunk}");
+        for (fetch, size) in cases {
+            let d = tempfile::tempdir().unwrap();
+            assert!(restore_file(d.path(), Path::new("big"), size, shape, fetch).is_err());
+            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn whole_files_and_refused_shapes() {
+        let whole = [line("/a", "k0_n00000", b"x", 1)];
+        assert!(matches!(plan(&whole)[0].shape, Ok(Shape::Whole(_))));
+        let refused = |l: &[Candidate]| plan(l)[0].shape.is_err();
+        // A missing part, a repeated part, no header, a lone part, a part of another file.
+        let mut l = large();
+        l.remove(2);
+        assert!(refused(&l));
+        let mut l = large();
+        l[1].chunk = "k5_n00000".into();
+        assert!(refused(&l));
+        assert!(refused(&large()[1..]));
+        assert!(refused(&large()[1..2]));
+        let mut l = large();
+        l[3].file_id = "1".repeat(16);
+        assert!(refused(&l));
+        assert!(refused(&[
+            line("/a", "k0_n00000", b"x", 1),
+            line("/a", "k0_n00000", b"y", 1)
+        ]));
     }
 }

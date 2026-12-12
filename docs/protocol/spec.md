@@ -716,6 +716,13 @@ decrypted by the server and needs no key on the client.)
      The zip holds `candidate_list.txt`: one line per file, 11 tab-separated columns: `1`, `5`,
      `s--`, fileId (16 hex), `k0_n<5 hex>`, fguid (83 chars), SHA-1 (40 hex), create (16 hex),
      modification (16 hex), size, path. The two times are Unix milliseconds (CONFIRMED: the captured value is the file's mtime to the millisecond). A macOS host's tree has one top folder named `/`, and file names in tree replies are HTML-escaped (`-` as `&#45;`); folder names were not (production, 2026-12-11).
+     **A large file (uploaded in parts)** is 1 + n lines under one path, all with the path's
+     fileId and with the **whole file's** size (CONFIRMED, production list of a 200 MiB file,
+     2026-12-12): a header, column 3 `!--`, chunk `k1_n<n, 5 hex>`, empty fguid and SHA-1; then n
+     lines, column 3 `c--`, chunk `k5_n<part, 5 hex>` from 0, each with the part's own fguid and the
+     SHA-1 of the part's bytes (equal to the source's 10 MiB slices). Neither the part sizes nor a
+     whole-file SHA-1 is listed. `restore-account` requires the complete set, checks every part's
+     SHA-1 and the total size, and publishes the file only then.
   5. **`POST https://api003.backblazeb2.com/api/download_b1_files_from_vault`**: `{"accountId",
      "clusterNum","hguid","listOfFileIdsToRestore":[{"fguid","sha1"}],"version":"10.0.4.1081"}`.
      Reply `application/zip`: `<fguid>.dat` holding **the plain file bytes** (SHA-1 equal to the
@@ -748,7 +755,8 @@ decrypted by the server and needs no key on the client.)
     - To settle: experiment E4 in [capture-log.md section 9](capture-log.md#9-catalog-volume-and-restore-unknowns-2026-12-11).
   - **Still not known (UNKNOWN or ASSUMED).** How many files the app puts in one
     `listOfFileIdsToRestore` (one seen; Glaze sends one per request, ASSUMED to be accepted),
-    large files (parts: production listed one candidate per part under one path, 20 for a 200 MiB file, plus probably one extra entry the vault refused, 2026-12-12; the chunk column, the order, any completion record or total and the vault's grouping are UNKNOWN, so `restore-account` refuses them: capture the Restore App restoring a file over 100 MiB), a macOS host's tree root and path spelling, the `os` value for macOS,
+    whether the app downloads several parts of a large file in one request (Glaze asks for one per request),
+    a macOS host's tree root and path spelling, the `os` value for macOS,
     the Mac Restore App's `clientType`, and whether the candidate list ever has several hunks.
     The `has_private_encryption` field and the stats `systemInfo` keys beyond `exe.*` and
     `os.type` are filled only as far as `restore-account` knows them.

@@ -1,4 +1,4 @@
-//! Safe local writes for `restore-account`: a restored file is staged in a private, uniquely named,
+//! Safe local writes for `restore-account` and `restore`: a restored file is staged in a private, uniquely named,
 //! exclusively created temporary file in the destination directory, then published under its final
 //! name **without replacing anything**. Nothing that already exists is ever truncated, renamed away
 //! or overwritten, and no path component below the chosen folder may be a link.
@@ -155,6 +155,19 @@ impl Staged {
     }
 }
 
+impl std::io::Write for Staged {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.write_all(data)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        // `commit` flushes to disk.
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 mod imp {
     use super::{io, temp_name, Done, Kind, WriteError};
@@ -167,7 +180,8 @@ mod imp {
     use std::time::SystemTime;
 
     fn cstr(s: &OsStr) -> Result<CString, WriteError> {
-        CString::new(s.as_bytes()).map_err(|_| WriteError::BadName(s.to_string_lossy().into_owned()))
+        CString::new(s.as_bytes())
+            .map_err(|_| WriteError::BadName(s.to_string_lossy().into_owned()))
     }
 
     fn last_err() -> std::io::Error {
@@ -297,9 +311,8 @@ mod imp {
     impl Staged {
         pub fn create(root: &Path, comps: &[&OsStr]) -> Result<Staged, WriteError> {
             let shown = root.join(comps.iter().collect::<PathBuf>());
-            let dir = open_parent(root, comps, true)?.ok_or_else(|| {
-                WriteError::Io(format!("{}: folder disappeared", root.display()))
-            })?;
+            let dir = open_parent(root, comps, true)?
+                .ok_or_else(|| WriteError::Io(format!("{}: folder disappeared", root.display())))?;
             let fin = cstr(comps[comps.len() - 1])?;
             if kind_at(dir.as_raw_fd(), &fin)
                 .map_err(|e| io(&shown, &e))?
@@ -449,7 +462,8 @@ mod imp {
     fn kind(p: &Path) -> std::io::Result<Option<Kind>> {
         match std::fs::symlink_metadata(p) {
             Ok(m) => Ok(Some(
-                if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || m.file_type().is_symlink()
+                if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    || m.file_type().is_symlink()
                 {
                     Kind::Link
                 } else if m.is_dir() {
@@ -511,9 +525,8 @@ mod imp {
 
     impl Staged {
         pub fn create(root: &Path, comps: &[&OsStr]) -> Result<Staged, WriteError> {
-            let dir = walk(root, comps, true)?.ok_or_else(|| {
-                WriteError::Io(format!("{}: folder disappeared", root.display()))
-            })?;
+            let dir = walk(root, comps, true)?
+                .ok_or_else(|| WriteError::Io(format!("{}: folder disappeared", root.display())))?;
             let fin = dir.join(comps[comps.len() - 1]);
             if kind(&fin).map_err(|e| io(&fin, &e))?.is_some() {
                 return Err(WriteError::Exists(fin));
@@ -705,7 +718,10 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), t.path().join("real/deeper")).unwrap();
         for rel in ["Users/me/a.txt", "Users/a.txt", "real/deeper/x/a.txt"] {
             assert!(
-                matches!(preflight(t.path(), Path::new(rel)), Err(WriteError::Link(_))),
+                matches!(
+                    preflight(t.path(), Path::new(rel)),
+                    Err(WriteError::Link(_))
+                ),
                 "{rel}"
             );
             assert!(
@@ -770,7 +786,9 @@ mod tests {
         let b = Staged::create(t.path(), Path::new("b.txt")).unwrap();
         let names = leftovers(t.path());
         assert_eq!(names.len(), 2);
-        assert!(names.iter().all(|n| !n.contains("a.txt") && !n.contains("b.txt")));
+        assert!(names
+            .iter()
+            .all(|n| !n.contains("a.txt") && !n.contains("b.txt")));
         drop((a, b));
         assert!(leftovers(t.path()).is_empty());
     }

@@ -1394,9 +1394,15 @@ pub fn restore(
     if p.targets_backblaze() {
         return Err(err("restore is unsupported for Backblaze destinations. Use a self-hosted glaze server with this command."));
     }
-    if to.exists() {
-        return Err(err(format!("{}: already exists", to.display())));
-    }
+    let name = to
+        .file_name()
+        .ok_or_else(|| err(format!("{}: not a file name", to.display())))?;
+    let folder = match to.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let name = Path::new(name);
+    crate::restore_write::preflight(folder, name).map_err(|e| err(e.to_string()))?;
     let key = canonical_path(path).map_err(io_ctx("cannot resolve the path to restore", path))?;
     let key = key.to_str().ok_or_else(|| err("non-UTF-8 path"))?;
     let ix = p.index()?;
@@ -1428,34 +1434,25 @@ pub fn restore(
     let live = LiveClient::new(LiveEndpoints::default(), Some(p.identity()?))?;
     let hs = rt.block_on(live.sync_host_info("1234", "none", false))?;
 
-    let tmp = to.with_extension("bzclient-partial");
-    let mut out = std::io::BufWriter::new(
-        std::fs::File::create(&tmp).map_err(io_ctx("cannot create the restore output", &tmp))?,
-    );
+    // Dropping `staged` without committing removes its temporary file.
+    let mut staged =
+        crate::restore_write::Staged::create(folder, name).map_err(|e| err(e.to_string()))?;
+    let mut out = std::io::BufWriter::new(&mut staged);
     let fetch = |c: &crate::index::ChunkRecord| {
         rt.block_on(live.fetch_chunk(&hs, c.file_id, &c.stamp))
             .map_err(|e| err(e.to_string()))
     };
-    let r = match &chosen {
+    let n = match &chosen {
         None => upload::restore_file(&ix, key, &keys, fetch, &mut out),
         Some(v) => upload::restore_file_version(&ix, key, v, &keys, fetch, &mut out),
-    }
-    .and_then(|n| {
+    }?;
+    {
         use std::io::Write;
         out.flush()?;
-        Ok(n)
-    });
-    drop(out);
-    match r {
-        Ok(n) => {
-            std::fs::rename(&tmp, to).map_err(io_ctx("cannot move the restored file to", to))?;
-            Ok(n)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
     }
+    drop(out);
+    staged.commit(None).map_err(|e| err(e.to_string()))?;
+    Ok(n)
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 //! user agent `backblaze_agent/<version>`, as the app sends it.
 
 use super::{join, LiveClient};
-use crate::restore::{decode_hunk, parse_candidates, read_vault_zip, Candidate, VaultFile};
+use crate::restore::{candidate_text, decode_hunk, parse_candidates, read_vault_zip, Candidate, VaultFile};
 use crate::{livewire, BzError, Result};
 use serde_json::{json, Value};
 
@@ -532,6 +532,18 @@ impl LiveClient {
     /// # Errors
     /// On an HTTP failure or a bad hunk.
     pub async fn fetch_candidates(&self, url: &str) -> Result<Vec<Candidate>> {
+        parse_candidates(&self.fetch_hunk(url).await?)
+    }
+
+    /// The same download, as the list's text: every column, for recording what a server sends.
+    ///
+    /// # Errors
+    /// On an HTTP failure or a bad hunk.
+    pub async fn fetch_candidate_text(&self, url: &str) -> Result<String> {
+        candidate_text(&self.fetch_hunk(url).await?)
+    }
+
+    async fn fetch_hunk(&self, url: &str) -> Result<Vec<u8>> {
         let resp = self
             .http
             .get(url)
@@ -548,7 +560,7 @@ impl LiveClient {
         if status != 200 {
             return Err(BzError::Api(format!("hunk download HTTP {status}")));
         }
-        parse_candidates(&decode_hunk(&bytes)?)
+        decode_hunk(&bytes)
     }
 
     /// `POST <apiUrl>/api/download_b1_files_from_vault`: ask for `(fguid, sha1)` pairs; the reply

@@ -11,10 +11,9 @@
 // MODELLED: the file tree and the files come from what Glaze (or any client) uploaded. The server
 // opens each stored chunk with the host's registered private key, as production decrypts for a
 // host without a private encryption key. Chunks sealed to another key (a glaze-protocol backup on
-// a self-hosted server) cannot be opened and are not listed. A large file is modelled as production
-// listed one (2026-12-12): one candidate per part under the same path, each part with its own fileId
-// and fguid, chunk column `k5_n<part>`; the tree shows it once, under the path's fileId. Whether the
-// real list also holds a reassembly record, and in what order, is UNKNOWN (no capture).
+// a self-hosted server) cannot be opened and are not listed. A large file is listed as production
+// listed one (captured 2026-12-12): a header `!--` `k1_n<count>` with no fguid or SHA-1, then
+// `c--` `k5_n<part>` lines, all with the path's fileId and the whole file's size.
 // MODELLED, from a production symptom and not a capture: `load_tree` with `reload: true` drops the
 // session's selection (a run naming two paths restored only the last one).
 // The selection lives in a JSESSIONID server session, as on the real tree host (CONFIRMED).
@@ -261,8 +260,16 @@ function zip(entries: Array<[string, Buffer]>): Buffer {
 
 /** `bzhnk001t_aaaaaa`, `bzhnkZZA`+total, `bzhnk001`+zip length, `bzhnkZZB`, zip, `bzhnksha`+SHA-1 of the zip, `bzhnkend` (CONFIRMED). */
 function hunk(p: Pending): Buffer {
-  const text = p.entries.map((e) =>
-    ['1', '5', 's--', e.fileId, e.chunk, e.fguid, e.sha1, hex16(e.createMs), hex16(e.modMs), String(e.size), e.path].join('\t') + '\n').join('');
+  const line = (flags: string, id: string, chunk: string, fguid: string, sha1: string, e: Entry, size: number): string =>
+    ['1', '5', flags, id, chunk, fguid, sha1, hex16(e.createMs), hex16(e.modMs), String(size), e.path].join('\t') + '\n';
+  const isPart = (e: Entry): boolean => e.chunk.startsWith('k5_');
+  let text = '';
+  for (const e of p.entries.filter((x) => !isPart(x))) text += line('s--', e.fileId, e.chunk, e.fguid, e.sha1, e, e.size);
+  for (const file of rows(p.entries.filter(isPart))) {
+    const parts = p.entries.filter((e) => isPart(e) && e.treeId === file.treeId);
+    text += line('!--', file.treeId, `k1_n${parts.length.toString(16).padStart(5, '0')}`, '', '', file, file.size);
+    for (const e of parts) text += line('c--', e.treeId, e.chunk, e.fguid, e.sha1, e, file.size);
+  }
   const z = zip([['candidate_list.txt', Buffer.from(text)]]);
   const total = 16 + 8 + 16 + 8 + 16 + 8 + z.length + 8 + 40 + 8;
   const num = (n: number): string => String(n).padStart(16, '0');

@@ -43,6 +43,7 @@ pub mod privacy;
 pub mod profile;
 pub mod publish;
 pub mod recovery;
+pub mod restore_write;
 pub mod resume;
 pub mod scan;
 pub mod service;

@@ -90,17 +90,25 @@ pub fn decode_hunk(b: &[u8]) -> Result<Vec<u8>> {
     Ok(zip.to_vec())
 }
 
-/// Parse the hunk's `candidate_list.txt` (11 tab-separated columns per line).
+/// The hunk's `candidate_list.txt`, as the server wrote it.
 ///
 /// # Errors
-/// On a line with too few columns or a bad number.
-pub fn parse_candidates(zip: &[u8]) -> Result<Vec<Candidate>> {
+/// If the zip is bad or holds no list.
+pub fn candidate_text(zip: &[u8]) -> Result<String> {
     let entries = read_zip(zip)?;
     let (_, data) = entries
         .iter()
         .find(|(n, _)| n == "candidate_list.txt")
         .ok_or_else(|| bad("no candidate_list.txt in the hunk"))?;
-    let text = String::from_utf8_lossy(data);
+    Ok(String::from_utf8_lossy(data).into_owned())
+}
+
+/// Parse the hunk's `candidate_list.txt` (11 tab-separated columns per line).
+///
+/// # Errors
+/// On a line with too few columns or a bad number.
+pub fn parse_candidates(zip: &[u8]) -> Result<Vec<Candidate>> {
+    let text = candidate_text(zip)?;
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
         let c: Vec<&str> = line.splitn(11, '\t').collect();
